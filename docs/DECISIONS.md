@@ -1,0 +1,28 @@
+# TodoWow decisions
+
+## 2026-12-25
+
+| Question | Owner decision | Reason |
+| --- | --- | --- |
+| What are we making? | A personal Todoist replacement targeting roughly 90% of the experience, including Pro capabilities such as deadlines and notifications. | I want my everyday task manager on infrastructure I control. |
+| Which client comes first? | Website first, then the PWA, then a fast Rust desktop application. | I want the website working first and a quick desktop experience on my own computer. |
+| Where does data live? | Host the main service in Docker at home. Keep a local copy on every client so work can continue through outages. | My home server may be unreachable. |
+| What needs special attention? | Instagram links, frequent dictation and an easy MCP install for Antigravity, Claude and Codex. Agents need project and task creation and usable project links. | I capture things on the go and also work through agents. |
+| How should research work? | Codex and Antigravity should investigate independently. Give me detailed prompts to run in Antigravity. Reconcile results, ask reconstruction questions, research gaps, then build. | I want to compare both outputs and I like the depth of Antigravity research. |
+| What local work should inform it? | Read KRi8R OS, nearby projects and my existing Rust applications. | Reuse the lessons about PWA updates, sync and desktop behavior. |
+
+## 2026-12-25 clarification
+
+| Question | Owner decision | Reason |
+| --- | --- | --- |
+| Who uses it? | Me and a few people on shared projects. Include collaboration and team features in the parity target. | My use extends beyond a personal account. This expands the suggested personal-only scope. |
+| Which devices? | Test the installed PWA on my Galaxy S23 FE with Chrome. Build the Rust app only for Windows, targeting Windows 11 Home. Support every screen size in the design system. | My devices are test targets. Other window sizes still need to work. |
+| What happens during an outage? | Local edits are essential. Phone reminders can arrive late. | Keeping work safe matters more than a second alert service. |
+| How does my server connect? | I can point a Cloudflare subdomain at my existing Nginx reverse proxy and route to a Docker port. | Reuse my current home setup. No deployment authorized yet. |
+| Can we inspect the account? | Use a read-only walkthrough once I am signed in. | Learn my habits before deciding what to reproduce or import. |
+| How does dictation work? | Wispr Flow gives the app text. No recording, transcription or voice infrastructure. If the app splits text into tasks, give me Undo. | I already handle speech outside the app. |
+| What can an agent do? | Search, create projects and tasks, return links, edit, reschedule and complete without asking each time. | I want to manage tasks directly through Claude, Codex and Antigravity. |
+| How should Stash connect? | Preload a small map of saved links. Run `/stash` with my pasted links and instructions plus fresh links from a private TodoWow inbox via MCP. | I want one review flow without copying the library. |
+| What happens after review? | Mark processed, preserve the note, show “Already exists” on a duplicate and allow a separate task. Only I can see the inbox and duplicate checks. | An existing link can still need a new action. My collaborators should learn nothing about my library. |
+
+The folder name supplies the working name. The project is treated as a private quick build with full design review. Branding, the exact parity denominator, migration scope, vendors, stack and design remain open.

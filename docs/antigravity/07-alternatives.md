@@ -1,6 +1,6 @@
 # Find useful ideas beyond Todoist
 
-You are conducting independent research for TodoWow, a personal Todoist replacement aiming for roughly 90% feature coverage including Pro. Build order is website, installed PWA, then fast Rust desktop. The main service runs in Docker at home. Each client must save locally through outages. Instagram links, dictation and easy MCP access for Claude, Codex and Antigravity matter. This is planning only.
+Research TodoWow independently. Target about 90% of Todoist, including personal Pro, collaboration and team features for a small group. Website first, installed Chrome PWA next (Galaxy S23 FE), fast Rust desktop last (Windows 11 Home only). The design system must adapt to all screen sizes. Docker at home behind a Cloudflare subdomain and Nginx. Offline editing on every client is essential. Delayed alerts are acceptable. Wispr Flow supplies text. No transcription feature. Make splitting undoable. Agents can read, create, edit, reschedule and complete within granted access without per-action confirmation. Only the owner can see the private Stash inbox or duplicate results. Planning only.
 
 Work from `C:\Users\clash\Desktop\Codes\Web apps\todowow`. Read `docs/DECISIONS.md` if available. The brief above is enough if files are missing. Preserve any later owner decisions. Do your own investigation before reading any other research report. Use only public sources and the local source files specifically relevant below. Never inspect secrets, private data, account sessions, production logs or databases. No code changes, installation, commits, deployments, external messages or account actions.
 
@@ -9,6 +9,8 @@ Work from `C:\Users\clash\Desktop\Codes\Web apps\todowow`. Read `docs/DECISIONS.
 Study at least ten real products across personal task managers, self-hosted projects and bookmark tools. Start with Todoist, TickTick, Things, Amazing Marvin, Super Productivity, Vikunja, Tasks.org, Linkwarden, tududi and two small personal projects found on GitHub. Verify each exists and replace weak references. Look at public issue trackers and user discussions as well as product pages.
 
 Compare one concrete interaction per product. Prioritize dictation, inbox triage, resurfacing a saved idea, blocking dependencies, time budgets, recovery from overdue piles, keyboard speed, offline trust and handing a project to an agent. Look for failed approaches and maintenance burden. Collect direct public links to real screens for a later design-direction review. Do not select a system or create mockups.
+
+Also examine how Fluent 2, Material and two systems from ~/stash/reports/ready-made-design-systems.md handle density and resizing. Read that report only, no library data. Show how list, board, calendar, split panes and sheets adapt by usable width, touch and keyboard. Include 320 CSS pixels, tablet, snapped Windows windows, zoom, high DPI, long URLs and ultrawide layouts. Separate the 10 product references from design system candidates. No selection or implementation.
 
 ## What to return
 

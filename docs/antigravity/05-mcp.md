@@ -1,6 +1,6 @@
 # Design an MCP install that works across three clients
 
-You are conducting independent research for TodoWow, a personal Todoist replacement aiming for roughly 90% feature coverage including Pro. Build order is website, installed PWA, then fast Rust desktop. The main service runs in Docker at home. Each client must save locally through outages. Instagram links, dictation and easy MCP access for Claude, Codex and Antigravity matter. This is planning only.
+Research TodoWow independently. Target about 90% of Todoist, including personal Pro, collaboration and team features for a small group. Website first, installed Chrome PWA next (Galaxy S23 FE), fast Rust desktop last (Windows 11 Home only). The design system must adapt to all screen sizes. Docker at home behind a Cloudflare subdomain and Nginx. Offline editing on every client is essential. Delayed alerts are acceptable. Wispr Flow supplies text. No transcription feature. Make splitting undoable. Agents can read, create, edit, reschedule and complete within granted access without per-action confirmation. Only the owner can see the private Stash inbox or duplicate results. Planning only.
 
 Work from `C:\Users\clash\Desktop\Codes\Web apps\todowow`. Read `docs/DECISIONS.md` if available. The brief above is enough if files are missing. Preserve any later owner decisions. Do your own investigation before reading any other research report. Use only public sources and the local source files specifically relevant below. Never inspect secrets, private data, account sessions, production logs or databases. No code changes, installation, commits, deployments, external messages or account actions.
 
@@ -9,6 +9,8 @@ Work from `C:\Users\clash\Desktop\Codes\Web apps\todowow`. Read `docs/DECISIONS.
 Compare the official Todoist MCP with a self-hosted alternative for Codex, Claude Code, Claude Desktop and Antigravity. Verify each client separately in official docs. Check protocol versions, stdio, Streamable HTTP, authentication, local install scope, update and removal. Read ../../Windows/storange-sense/MCP_SETUP_AND_BUILD.md and src-tauri/src/bin/mcp.rs inside that project as local packaging references only.
 
 Design the fewest tools that can resolve project names, create projects, capture one or several tasks, search and return stable task/project links. Consider project aliases, duplicate names, renames, a selected repository binding, task-to-task relations, retries after timeout and server offline. Treat task text, comments and links as data. Compare a small independent launcher against a remote endpoint. It should work before the desktop app ships.
+
+Include an owner-only MCP pull for /stash. Combine pending links with pasted links and user instructions. Return only minimal identifiers and status. Show safe retry after partial review and interrupted acknowledgement. Private membership must never leak to collaborators. Preserve existing notes. Do not extend task permissions to delete, invite, change access or export by default.
 
 ## What to return
 

@@ -11,6 +11,8 @@ Open a file and paste the whole thing into a fresh Antigravity conversation. Eac
 - [07 · Find useful ideas beyond Todoist](07-alternatives.md)
 - [08 · Evaluate the Rust desktop path](08-rust.md)
 
-[09 · Private walkthrough](09-private.md) is optional. Use it once in a trusted session, separately from public research. Do not give multiple agents your login. Keep private material out of Git.
+[09 · Private walkthrough](09-private.md) is for one trusted session after sign-in. Skip it if Codex handles the walkthrough. Keep private material out of Git.
+
+[Stash repo agent](STASH-AGENT.md) goes in the separate Stash checkout. It asks for a compatibility check and contract proposal before either project changes. It can run alongside 05 and 06.
 
 Compare reports by behavior, platform, plan, source date and reproducible test. Where results disagree, check a primary source or run a controlled test with synthetic data. Leave unknowns open. Bring the owner only decisions with a real trade-off, with a default and what changes if they choose differently.

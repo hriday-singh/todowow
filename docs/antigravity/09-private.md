@@ -1,6 +1,6 @@
 # Optional private Todoist walkthrough
 
-You are studying how I use Todoist to plan TodoWow, my personal replacement. It will ship as a website, then PWA, then Rust desktop. I care about offline capture, reminders, Instagram, dictation and MCP. Your goal is to identify real habits that public research cannot show. Do this yourself in one session. No delegation or external research with personal information.
+You are studying how I use Todoist to plan TodoWow for myself and a few collaborators. It will ship as a website, then Chrome PWA on a Galaxy S23 FE, then Rust desktop on Windows 11 Home. I care about offline capture, reminders, private Stash links, Wispr Flow text and MCP. No transcription. Your goal is to identify real habits that public research cannot show. Do this yourself in one session. No delegation or external research with personal information.
 
 Use this prompt only when I explicitly select the data source and authorize this review. I will open a signed-in Todoist session, grant a read-only connection or provide redacted material. If none is available, stop and tell me what is missing. Never request a password, session cookie, token or MFA code. Do not open another account or look for files outside the chosen source. The project is at `C:\Users\clash\Desktop\Codes\Web apps\todowow`. No repository write is needed.
 

@@ -1,6 +1,6 @@
 # Inventory the Todoist product
 
-You are conducting independent research for TodoWow, a personal Todoist replacement aiming for roughly 90% feature coverage including Pro. Build order is website, installed PWA, then fast Rust desktop. The main service runs in Docker at home. Each client must save locally through outages. Instagram links, dictation and easy MCP access for Claude, Codex and Antigravity matter. This is planning only.
+Research TodoWow independently. Target about 90% of Todoist, including personal Pro, collaboration and team features for a small group. Website first, installed Chrome PWA next (Galaxy S23 FE), fast Rust desktop last (Windows 11 Home only). The design system must adapt to all screen sizes. Docker at home behind a Cloudflare subdomain and Nginx. Offline editing on every client is essential. Delayed alerts are acceptable. Wispr Flow supplies text. No transcription feature. Make splitting undoable. Agents can read, create, edit, reschedule and complete within granted access without per-action confirmation. Only the owner can see the private Stash inbox or duplicate results. Planning only.
 
 Work from `C:\Users\clash\Desktop\Codes\Web apps\todowow`. Read `docs/DECISIONS.md` if available. The brief above is enough if files are missing. Preserve any later owner decisions. Do your own investigation before reading any other research report. Use only public sources and the local source files specifically relevant below. Never inspect secrets, private data, account sessions, production logs or databases. No code changes, installation, commits, deployments, external messages or account actions.
 
@@ -9,6 +9,8 @@ Work from `C:\Users\clash\Desktop\Codes\Web apps\todowow`. Read `docs/DECISIONS.
 Build a defensible baseline for a personal Todoist replacement. Begin with todoist.com/pricing, the Help Center glossary, product updates, the integration directory and developer.todoist.com. Follow feature-specific documentation and record the plan and platform actually named. Blank pricing cells in extracted HTML can be lost checkmarks. Cross-check them.
 
 Map capture, Quick Add syntax, Inbox, task details, formatting, comments, files, priorities, labels, projects, subprojects, sections, subtasks, ordering, bulk actions, links, templates, favorites, filters and query grammar, search, keyboard, gestures, Today, Upcoming, scheduling, calendars, list/board/table, activity, completed history, goals, customization, accessibility, AI, email, API, MCP, automations, backups and import/export. Track teams, admin, billing, experiments, discontinued features, extensions and native-only tools separately. Count integration families separately from individual providers.
+
+Include a dedicated collaboration inventory covering personal sharing versus team projects, roles, invites, guests, access defaults, assignment, comments, filters, activity, reporting, folders, templates and access removal. Count personal Pro and team behavior separately, then together. Include paid, beta and platform-specific gaps explicitly even when the owner has excluded an equivalent feature such as transcription.
 
 ## What to return
 

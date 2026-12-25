@@ -1,6 +1,6 @@
 # Plan offline saves and home-server recovery
 
-You are conducting independent research for TodoWow, a personal Todoist replacement aiming for roughly 90% feature coverage including Pro. Build order is website, installed PWA, then fast Rust desktop. The main service runs in Docker at home. Each client must save locally through outages. Instagram links, dictation and easy MCP access for Claude, Codex and Antigravity matter. This is planning only.
+Research TodoWow independently. Target about 90% of Todoist, including personal Pro, collaboration and team features for a small group. Website first, installed Chrome PWA next (Galaxy S23 FE), fast Rust desktop last (Windows 11 Home only). The design system must adapt to all screen sizes. Docker at home behind a Cloudflare subdomain and Nginx. Offline editing on every client is essential. Delayed alerts are acceptable. Wispr Flow supplies text. No transcription feature. Make splitting undoable. Agents can read, create, edit, reschedule and complete within granted access without per-action confirmation. Only the owner can see the private Stash inbox or duplicate results. Planning only.
 
 Work from `C:\Users\clash\Desktop\Codes\Web apps\todowow`. Read `docs/DECISIONS.md` if available. The brief above is enough if files are missing. Preserve any later owner decisions. Do your own investigation before reading any other research report. Use only public sources and the local source files specifically relevant below. Never inspect secrets, private data, account sessions, production logs or databases. No code changes, installation, commits, deployments, external messages or account actions.
 
@@ -9,6 +9,8 @@ Work from `C:\Users\clash\Desktop\Codes\Web apps\todowow`. Read `docs/DECISIONS.
 Find the least complex way to keep edits through process crashes, server outages and concurrent changes. Compare a small PostgreSQL change log plus durable client operations with at least one maintained self-hostable sync engine and one document-replication alternative. Check licensing, maintenance, cost, runtime, Docker support, Rust compatibility and actual failure behavior.
 
 Inspect read-only under ../kri8r-os/kri8r-os (vite.config.ts, src/lib/queryPersist.ts, src/lib/pwaUpdate.ts, src/hooks/useRealtimeBookings.tsx), ../uni-guy/src/lib/offline.ts and tests, ../trendia/docs/PWA.md and ../tasks/src/websocket/hub.ts. Verify implementations beyond comments. Distinguish UI cache, persistent task data, pending writes, live updates and independent backups. Compare browser IndexedDB and desktop SQLite.
+
+Include a permission check on every replay and read. Trace a removed member reconnecting with unsent changes, a private project moved to a team, device sign-out and an old backup that predates revocation. Explain how to protect unsent edits without leaking data. Check the reverse proxy and external URL assumptions without inspecting any running service.
 
 ## What to return
 

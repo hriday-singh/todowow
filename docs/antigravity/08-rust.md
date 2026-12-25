@@ -1,6 +1,6 @@
 # Evaluate the Rust desktop path
 
-You are conducting independent research for TodoWow, a personal Todoist replacement aiming for roughly 90% feature coverage including Pro. Build order is website, installed PWA, then fast Rust desktop. The main service runs in Docker at home. Each client must save locally through outages. Instagram links, dictation and easy MCP access for Claude, Codex and Antigravity matter. This is planning only.
+Research TodoWow independently. Target about 90% of Todoist, including personal Pro, collaboration and team features for a small group. Website first, installed Chrome PWA next (Galaxy S23 FE), fast Rust desktop last (Windows 11 Home only). The design system must adapt to all screen sizes. Docker at home behind a Cloudflare subdomain and Nginx. Offline editing on every client is essential. Delayed alerts are acceptable. Wispr Flow supplies text. No transcription feature. Make splitting undoable. Agents can read, create, edit, reschedule and complete within granted access without per-action confirmation. Only the owner can see the private Stash inbox or duplicate results. Planning only.
 
 Work from `C:\Users\clash\Desktop\Codes\Web apps\todowow`. Read `docs/DECISIONS.md` if available. The brief above is enough if files are missing. Preserve any later owner decisions. Do your own investigation before reading any other research report. Use only public sources and the local source files specifically relevant below. Never inspect secrets, private data, account sessions, production logs or databases. No code changes, installation, commits, deployments, external messages or account actions.
 
@@ -9,6 +9,8 @@ Work from `C:\Users\clash\Desktop\Codes\Web apps\todowow`. Read `docs/DECISIONS.
 Plan the third client for a Windows desktop. Compare Tauri 2 with a bundled shared web UI and Rust core against at least one actively maintained Rust UI toolkit. Evaluate a lightweight desktop capture window separately from the full task workspace. Use official docs, maintained sample code and relevant issue threads.
 
 Read ../../Windows/storange-sense/README.md, src-tauri/Cargo.toml and src-tauri/src/bin/mcp.rs there, plus ../../Windows/water-reminder/src-tauri/src/lib.rs, tray.rs and engine.rs. Inspect only source. Trace SQLite ownership, single instance, tray, launch at login, hotkeys, focus return, DPI, Windows notification identity, sleep/resume, links, accessibility and updates. Identify what the website must keep portable now and what can wait.
+
+Target Windows 11 Home only. Account for snapped and very narrow windows, high DPI, multi-monitor changes, keyboard focus and touch. Measure against a responsive website baseline. Do not propose additional operating systems.
 
 ## What to return
 
