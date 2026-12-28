@@ -15,7 +15,7 @@ Antigravity marked work it would target, adapt or defer. Its counts are a propos
 | All active rows | 86 of 114 (75.4%) | 28 | 103 | A materially larger product |
 | Retired | 6 listed separately | — | — | Keep for migration context only |
 
-**Recommendation pending the owner’s answer.** Score personal and team outcomes separately. Require every essential owner workflow, including offline durability, private Stash access, Wispr Flow text with Undo and agent permissions, regardless of the percentages. Keep extra surfaces visible. If inbound email matters, [email to a project and email to an existing task](https://www.todoist.com/help/todoist/features/forward-emails-to-todoist-JPJ1V339) are two real outcomes. Under this grouping they would raise the proposed personal scope to 65 of 72. Do not add email or a vendor solely to meet a number.
+**Owner decision, 29 December.** Use the all-active row, including platform gaps. The original proposal below stays intact for comparison. See the [release plan](../RELEASE.md) for the current target. Offline durability, private Stash access, Wispr Flow text with Undo and agent permissions remain required.
 
 The counts remain provisional. For example, PLT-12 bundles an MCP server with a separate CLI and ADM-04 bundles account security with compliance. A working MCP server cannot earn CLI credit. Likewise the Windows application is essential here even though NAT-01 and NAT-02 sit outside the proposed core. Split bundled outcomes and agree which adaptations count before fixing a denominator. A plan-limit difference is not another feature.
 

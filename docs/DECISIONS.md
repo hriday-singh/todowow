@@ -25,4 +25,16 @@
 | How should Stash connect? | Preload a small map of saved links. Run `/stash` with my pasted links and instructions plus fresh links from a private TodoWow inbox via MCP. | I want one review flow without copying the library. |
 | What happens after review? | Mark processed, preserve the note, show “Already exists” on a duplicate and allow a separate task. Only I can see the inbox and duplicate checks. | An existing link can still need a new action. My collaborators should learn nothing about my library. |
 
-The folder name supplies the working name. The project is treated as a private quick build with full design review. Branding, the exact parity denominator, migration scope, vendors, stack and design remain open.
+## 2026-12-29 · Release scope
+
+| Question | Owner decision | Effect |
+| --- | --- | --- |
+| What counts toward 90%? | Measure the whole active product, including extra platforms. I declined separate personal and team targets. | Include platform gaps even when I have no plans to use those devices. The Windows-only desktop plan still stands. |
+| Where will agents run first? | Local Codex, Antigravity and Claude clients. | Give all three a local launcher. Keep the previously approved actions and project permissions. |
+| When do team features ship? | I want the full team workspace in the first website release. I declined the smaller sharing-first release. | Include discovery, permissions, workload and reporting in the release checks. |
+| What happens after access is revoked? | Clear shared edits on reconnect. No export. | Discard unsent work for the revoked project and remove cached shared data. Protect unrelated work. |
+| How late should an alert fire? | One hour, then summarize. | Use the latest relevant reminder within the hour. Summarize older missed alerts once with private wording. |
+| Which external integration comes first? | Prioritize Outlook Calendar. | Plan Outlook alongside web scheduling. Calendar access does not include mail. |
+| How do we bring over existing work? | Active work first, history later. | Rehearse with synthetic data. The read-only walkthrough gives no permission to download or import account data. |
+
+TodoWow remains a private quick build with full design review. See the [release plan](RELEASE.md) for proposed tests and unresolved choices.
