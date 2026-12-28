@@ -1,6 +1,6 @@
 # Independent research prompts
 
-Open a file and paste the whole thing into a fresh Antigravity conversation. Each prompt stands alone. Public prompts can run in any order across accounts. Start with 01 through 04 for the decisions most likely to affect the database. Each saves a different local Markdown report. Return the reports for comparison before picking the design or stack.
+Briefs 01–08 were dispatched as independent Antigravity tasks on 29 December 2026. Each writes its own Markdown report under `docs/research/antigravity/`. No manual rerun is needed unless an assigned task fails. For a retry, paste the full individual brief into a fresh Antigravity conversation.
 
 - [01 · Inventory the Todoist product](01-parity.md)
 - [02 · Reconstruct dates, recurrence and reminders](02-dates.md)

@@ -2,7 +2,7 @@
 
 ## Right now
 
-29 December 2026. The [independent research](research/README.md) is ready. No application exists yet. Next compare the returned [Antigravity reports](antigravity/README.md) and [Stash compatibility review](antigravity/STASH-AGENT.md) with these findings. No results were in the workspace at this checkpoint. A separate read-only account walkthrough waits for sign-in. Build the website first, then the installed PWA, then Windows Rust desktop.
+29 December 2026. The [Codex research](research/README.md) is ready. [Antigravity briefs 01–08](antigravity/README.md) were dispatched from this session. Verify each report in `docs/research/antigravity/` against its brief before reconciliation. The owner is handling the [separate Stash review](antigravity/STASH-AGENT.md). The private Todoist walkthrough waits for sign-in. Planning only, with website first, installed PWA second and Windows Rust desktop third.
 
 | ID | Priority | Owner | Outcome and check |
 | --- | --- | --- | --- |

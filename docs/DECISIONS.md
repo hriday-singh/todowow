@@ -8,7 +8,7 @@
 | Which client comes first? | Website first, then the PWA, then a fast Rust desktop application. | I want the website working first and a quick desktop experience on my own computer. |
 | Where does data live? | Host the main service in Docker at home. Keep a local copy on every client so work can continue through outages. | My home server may be unreachable. |
 | What needs special attention? | Instagram links, frequent dictation and an easy MCP install for Antigravity, Claude and Codex. Agents need project and task creation and usable project links. | I capture things on the go and also work through agents. |
-| How should research work? | Codex and Antigravity should investigate independently. Give me detailed prompts to run in Antigravity. Reconcile results, ask reconstruction questions, research gaps, then build. | I want to compare both outputs and I like the depth of Antigravity research. |
+| How should research work? Updated 2026-12-29 | Codex and Antigravity should investigate independently. Run TodoWow briefs 01–08 here as Antigravity subagents. I will handle the separate Stash repo prompt and return its findings. Reconcile results, ask reconstruction questions, research gaps, then build. | I want both research passes and will manage changes in the separate Stash project myself. |
 | What local work should inform it? | Read KRi8R OS, nearby projects and my existing Rust applications. | Reuse the lessons about PWA updates, sync and desktop behavior. |
 
 ## 2026-12-25 clarification

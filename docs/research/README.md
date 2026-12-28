@@ -11,7 +11,7 @@ This is the independent Codex pass. Read the [owner decisions](../DECISIONS.md) 
 
 ## Independent comparison
 
-Use the [paste-ready research prompts](../antigravity/README.md) in separate sessions. The first four can run in parallel. Ask the [Stash agent](../antigravity/STASH-AGENT.md) for its own source review. Keep the private walkthrough in one trusted session. No account data belongs in these reports.
+The [eight research prompts](../antigravity/README.md) have been assigned to independent Antigravity agents. The owner will bring back the [Stash agent](../antigravity/STASH-AGENT.md) review separately. Keep the private walkthrough in one trusted session. No account data belongs in these reports.
 
 | Returned prompt | Compare with | Resolve first |
 | --- | --- | --- |
