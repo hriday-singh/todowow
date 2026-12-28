@@ -2,7 +2,7 @@
 
 ## Right now
 
-29 December 2026. The [Codex research](research/README.md) is ready. [Antigravity briefs 01–08](antigravity/README.md) were dispatched from this session. Verify each report in `docs/research/antigravity/` against its brief before reconciliation. The owner is handling the [separate Stash review](antigravity/STASH-AGENT.md). The private Todoist walkthrough waits for sign-in. Planning only, with website first, installed PWA second and Windows Rust desktop third.
+29 December 2026. [Codex research](research/README.md) is ready. [Brief 03 sync comparison](research/05-sync-review.md) and the [owner-supplied Stash review](research/06-stash-review.md) are recorded. Reconcile the remaining [Antigravity briefs](antigravity/README.md) as results arrive. Stash implementation stays with the owner. The private walkthrough waits for sign-in. Planning only, with website first, installed PWA second and Windows Rust desktop third.
 
 | ID | Priority | Owner | Outcome and check |
 | --- | --- | --- | --- |
