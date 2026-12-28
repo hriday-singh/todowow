@@ -1,5 +1,7 @@
 # Checked planning tasks
 
+- [x] D01a · P0 [AUTO] 29 Dec 2026 · 08962a0 · Saved seven decisions. Checked 103 of 114 threshold, 28 original gaps and 20 web team checks.
+- [x] R05 · P0 [RESEARCH] 29 Dec 2026 · 1a0a434 and 08962a0 · Verified team roles, insights and Outlook documentation. Live permissions and sync remain untested.
 - [x] R01 · P0 [RESEARCH] 29 Dec 2026 · 95b78aa and 34d3b25 · Reconciled 114 active and six retired Antigravity rows against 108 original checks. Owner scope and account-specific observations remain open.
 - [x] R03 · P0 [RESEARCH] 29 Dec 2026 · 55ca5bd and 0d33092 · Compared capture, Stash, MCP, design references and Windows approaches. Hardware and real client checks remain pending.
 - [x] R02b · P0 [RESEARCH] 29 Dec 2026 · 49d5456, adb0720, cdce7a6 and 55ca5bd · Compared scheduling, sync and phone research. R02 tracks actual device validation.
