@@ -2,7 +2,7 @@
 
 ## Right now
 
-Paused at the owner's request during planning. [Resume here](handovers/2026-12-25-planning.md). The build order is website, installed PWA, then Windows Rust desktop. No application exists yet. Finish the independent Codex research using the handover notes, then compare with any returned [Antigravity reports](antigravity/README.md). The private walkthrough waits for sign-in.
+29 December 2026. The [independent research](research/README.md) is ready. No application exists yet. Next compare the returned [Antigravity reports](antigravity/README.md) and [Stash compatibility review](antigravity/STASH-AGENT.md) with these findings. No results were in the workspace at this checkpoint. A separate read-only account walkthrough waits for sign-in. Build the website first, then the installed PWA, then Windows Rust desktop.
 
 | ID | Priority | Owner | Outcome and check |
 | --- | --- | --- | --- |
