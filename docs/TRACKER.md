@@ -2,13 +2,11 @@
 
 ## Right now
 
-29 December 2026. [Briefs 02–08 compared](research/07-comparison.md), including the [Stash review](research/06-stash-review.md). Next reconcile brief 01 against the [workflow inventory](research/01-inventory.md) before scoring. The private walkthrough waits for sign-in. Stash implementation stays with the owner. Website first, installed PWA second and Windows Rust desktop third.
+29 December 2026. All eight public briefs are compared in the [feature cross-reference](research/08-parity-review.md) and [technical comparison](research/07-comparison.md), including the [Stash review](research/06-stash-review.md). Next resolve the owner questions and confirm personal workflows during the signed-in read-only walkthrough. No implementation score exists. Stash implementation stays with the owner. Website first, installed PWA second and Windows Rust desktop third.
 
 | ID | Priority | Owner | Outcome and check |
 | --- | --- | --- | --- |
-| R01 | P0 | [RESEARCH] | Reconcile public feature inventories, versions and plans. Personal Pro and team workflows each need a source and a test. |
-| R02 | P0 | [RESEARCH] | Validate scheduling, offline writes, phone alerts, hosting and restore options against the actual devices. |
-| R03 | P0 | [RESEARCH] | Check voice, links, MCP, comparable tools and Rust choices. Compare both research passes and flag disagreements. |
+| R02 | P0 | [RESEARCH] | Validate scheduling, offline writes, phone alerts, hosting and restore options on actual devices once there is a testable build. Use synthetic fixtures only. |
 | R04 | P1 | [YOU] | Open Todoist signed in for one read-only walkthrough. Confirm anonymized patterns. Decide migration separately. |
 | D01 | P0 | [TALK] | Resolve remaining questions together. Approve scope, exclusions, parity measure, milestones and technical choices before implementation. |
 | D02 | P0 | [TALK] | Review data model, sync rules and recovery tests, then select design direction, system, first components and showcase. |

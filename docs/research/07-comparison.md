@@ -30,4 +30,4 @@ The main open choice is where agents run. An agent on a PC can launch a small lo
 
 ## Verification limits
 
-Checked the report structure and case counts, representative calendar calculations and selected official sources. No claim of exhaustive link verification, live Todoist observation, package compatibility, device delivery or desktop benchmarks. The feature inventory comparison and the read-only account walkthrough remain separate inputs before final scoring.
+Checked the report structure and case counts, representative calendar calculations and selected official sources. No claim of exhaustive link verification, live Todoist observation, package compatibility, device delivery or desktop benchmarks. The [feature comparison](08-parity-review.md) is complete. The read-only account walkthrough is still pending.

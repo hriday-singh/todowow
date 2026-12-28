@@ -1,6 +1,6 @@
 # TodoWow research · 29 December 2026
 
-Start with the [second-pass comparison](07-comparison.md) for briefs 02–08. The original findings below remain the independent baseline.
+All eight reports have been received. Start with the [feature comparison and 114-row cross-reference](08-parity-review.md) and [technical comparison](07-comparison.md). The findings below remain the original independent baseline.
 
 This is the independent Codex pass. Read the [owner decisions](../DECISIONS.md) first. The recommendations below are open for comparison. No code, account inspection, design selection, installation or deployment was part of this pass.
 
