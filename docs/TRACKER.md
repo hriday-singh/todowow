@@ -2,12 +2,11 @@
 
 ## Right now
 
-29 December 2026. The website now opens sign-in and a personal Inbox built from the approved design system. Quick Add, private links, local drafts, sync and completion work with synthetic accounts. See [local setup](WEBSITE.md), [checks](ARCHIVE.md) and the [new handover](handovers/2026-12-29-private-inbox.md). Next, prove an edit on a restricted project. No installation yet. Real Galaxy tests and a backup destination remain open. See the [release plan](RELEASE.md), [architecture](ARCHITECTURE.md) and [parity counts](PARITY.md).
+29 December 2026. The website opens sign-in, a personal Inbox, and restricted shared projects using the approved design system. Quick Add, private links, local drafts, sync, completion, versioned conflict resolution, and offline revocation purging work with synthetic accounts. See [local setup](WEBSITE.md), [checks](ARCHIVE.md), and the [latest handover](handovers/2026-12-29-shared-projects.md). Next, start W01 Milestone 1 with List, Board, and built-in Calendar plus the next SQLite schema. No installation yet. Real Galaxy tests and a backup destination remain open. See the [release plan](RELEASE.md), [architecture](ARCHITECTURE.md), and [parity counts](PARITY.md).
 
 | ID | Priority | Owner | Outcome and check |
 | --- | --- | --- | --- |
 | R02 | P0 | [RESEARCH] | Validate scheduling, offline writes, phone alerts, hosting and restore options on actual devices once there is a testable build. Use synthetic fixtures only. |
-| W01d | P0 | [AUTO] | Prove a shared edit through authenticated sync with explicit versioned grants. Check two authorized browsers, an outsider, offline revocation and rejoining. Preserve unrelated drafts and private links. |
 | H01 | P0 | [AUTO] | Before installation confirm a local persistent volume and separate backup device. Prove invite-only email sign-in, a disk-loss restore within the one-hour data loss limit and contention tests on the host. |
 | W01 | P0 | [AUTO] | Follow the [website milestones](RELEASE.md#website-milestones). List, Board and built-in Calendar first, then Table immediately afterward. Prove Quick Add, Wispr Flow text, local save, server acknowledgement, cross-device read and completion. Check [screenshot attachments and access](RELEASE.md#behavior-checks-agreed-on-29-december). Expand into the approved web workflows. |
 | W02 | P0 | [AUTO] | Complete all [team workspace checks](RELEASE.md) before the first web release, including guest isolation, revocation and reporting. |
