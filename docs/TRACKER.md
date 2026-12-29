@@ -2,13 +2,12 @@
 
 ## Right now
 
-29 December 2026. The [first website priorities and checks](RELEASE.md) are current. Both 90% targets apply long term. R04 and D01 are complete. Review the [D02 database and sync proposal](ARCHITECTURE.md) next, then choose the design direction. Implementation waits for the remaining decisions and approvals. The [research handover](handovers/2026-12-29-research.md), [owner decisions](DECISIONS.md), [release plan](RELEASE.md) and [both parity counts](PARITY.md) are current. No implementation yet. The [Stash maintenance prompt](antigravity/STASH-MAINTENANCE.md) is ready for the owner to run separately.
+29 December 2026. The [first website priorities and checks](RELEASE.md) are current. Both 90% targets apply long term. R04, D01 and the [D02 architecture approval](ARCHITECTURE.md) are complete. Choose one primary reference from the [ten-product comparison](design/direction.html) before shortlisting systems. Implementation waits for the remaining decisions and approvals. The [research handover](handovers/2026-12-29-research.md), [owner decisions](DECISIONS.md), [release plan](RELEASE.md) and [both parity counts](PARITY.md) are current. No implementation yet. The [Stash maintenance prompt](antigravity/STASH-MAINTENANCE.md) is ready for the owner to run separately.
 
 | ID | Priority | Owner | Outcome and check |
 | --- | --- | --- | --- |
 | R02 | P0 | [RESEARCH] | Validate scheduling, offline writes, phone alerts, hosting and restore options on actual devices once there is a testable build. Use synthetic fixtures only. |
-| D02 | P0 | [TALK] | Review the [model and proposed defaults](ARCHITECTURE.md#approval-points) including Undo retention, schedule conflicts, clock changes and backup cadence. Get owner approval before design selection. |
-| D03 | P0 | [TALK] | Compare about ten real product screens from the [existing references](research/antigravity/07-alternatives.md). Owner chooses the direction. |
+| D03 | P0 | [TALK] | Owner chooses the visual direction from [ten real products](design/direction.html). Todoist is the recommendation. Linear and TickTick emphasize team boards and calendar planning respectively. No direction is locked. |
 | D04 | P0 | [TALK] | Preview ready-made systems from Stash, the local systems report and Better Design. Owner chooses the system and branding. |
 | D05 | P0 | [TALK] | After authorization for component work, get owner approval of five or six finished components, then the responsive light and dark showcase before pages. |
 | H01 | P0 | [AUTO] | Before installation confirm a local persistent volume and separate backup device. Prove invite-only email sign-in, a disk-loss restore within the one-hour data loss limit and contention tests on the host. |

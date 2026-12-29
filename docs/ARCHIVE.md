@@ -1,5 +1,8 @@
 # Checked planning tasks
 
+- [x] D03a · P0 [AUTO] 29 Dec 2026 · 2c6c757 · [Local comparison](design/direction.html) with 23 public images across ten products. Verified image files, view changes and widths from 320 to 1728 px. Owner choice remains open.
+- [x] D02 · P0 [TALK] 29 Dec 2026 · 622ba77 · [Architecture and four defaults](ARCHITECTURE.md#approval-points) approved. Backup destination still needed before installation.
+
 - [x] D02a · P0 [AUTO] 29 Dec 2026 · 2e780a2 · [Architecture draft](ARCHITECTURE.md) checked against the agreed access, capture, sync and reminder decisions. D02 approval and all implementation tests remain open.
 
 - [x] D01 / D01e · P0 [TALK] 29 Dec 2026 · 8d11a5a · [Website milestones](RELEASE.md#website-milestones), private URLs, bulk Stash actions and the three-day alert test agreed. Device validation remains open.
