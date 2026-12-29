@@ -2,7 +2,7 @@
 
 29 December 2026 · Planning only · [Confirmed decisions](../DECISIONS.md)
 
-The main open choice is where agents run. An agent on a PC can launch a small local adapter to the home API. A cloud client that cannot start that process needs a reachable remote endpoint. Both can use the same task service, permissions and retry rules. No client settings were changed.
+This comparison predates the choice of local agents, SQLite and a one-hour alert cutoff. See the [planning review](12-planning-review.md) for current recommendations. An agent on a PC can launch a small local adapter to the home API. A cloud client that cannot start that process needs a reachable remote endpoint. Both can use the same task service, permissions and retry rules. No client settings were changed.
 
 ## Findings by brief
 

@@ -19,7 +19,7 @@
 | Which devices? | Test the installed PWA on my Galaxy S23 FE with Chrome. Build the Rust app only for Windows, targeting Windows 11 Home. Support every screen size in the design system. | My devices are test targets. Other window sizes still need to work. |
 | What happens during an outage? | Local edits are essential. Phone reminders can arrive late. | Keeping work safe matters more than a second alert service. |
 | How does my server connect? | I can point a Cloudflare subdomain at my existing Nginx reverse proxy and route to a Docker port. | Reuse my current home setup. No deployment authorized yet. |
-| Can we inspect the account? | Use a read-only walkthrough once I am signed in. | Learn my habits before deciding what to reproduce or import. |
+| Can we inspect the account? | Use one read-only walkthrough once I confirm a signed-in personal tab, or use the sanitized result I provide. Keep observations in chat only. Updated 2026-12-29. | Learn my habits before deciding what to reproduce or import. |
 | How does dictation work? | Wispr Flow gives the app text. No recording, transcription or voice infrastructure. If the app splits text into tasks, give me Undo. | I already handle speech outside the app. |
 | What can an agent do? | Search, create projects and tasks, return links, edit, reschedule and complete without asking each time. | I want to manage tasks directly through Claude, Codex and Antigravity. |
 | How should Stash connect? | Preload a small map of saved links. Run `/stash` with my pasted links and instructions plus fresh links from a private TodoWow inbox via MCP. | I want one review flow without copying the library. |
@@ -49,4 +49,4 @@
 | How much server work can I lose? | Up to one hour after disk failure. | Verify recovery from a separate device. Check the age of the data that can actually be restored. |
 | How should people sign in? | Invite-only email and password with Better Auth. | Keep Google Calendar access optional and independent from login. |
 
-TodoWow remains a private quick build with full design review. See the [release plan](RELEASE.md) for proposed tests and unresolved choices.
+TodoWow remains a private quick build with full design review. On 29 December the owner confirmed that implementation waits for the remaining decisions and approvals. The [research review](research/12-planning-review.md) separates proposals from approved scope. See the [release plan](RELEASE.md) for proposed tests and unresolved choices.

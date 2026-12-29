@@ -1,6 +1,6 @@
 # TodoWow research · 29 December 2026
 
-Use the [current scoring register](../PARITY.md), [SQLite decision](10-server-storage.md) and [Google Calendar plan](11-google-calendar.md) for the release. All eight reports have been received. Start with the [feature comparison and 114-row cross-reference](08-parity-review.md) and [technical comparison](07-comparison.md). The findings below remain the original independent baseline.
+Start with the [planning review and coverage limits](12-planning-review.md). Use the [current scoring register](../PARITY.md), [SQLite decision](10-server-storage.md) and [Google Calendar plan](11-google-calendar.md) for the release. All eight reports have been received. For details see the [feature comparison and 114-row cross-reference](08-parity-review.md) and [technical comparison](07-comparison.md). The findings below remain the original independent baseline.
 
 This is the independent Codex pass. Read the [owner decisions](../DECISIONS.md) first. The recommendations below are open for comparison. No code, account inspection, design selection, installation or deployment was part of this pass.
 
