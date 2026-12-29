@@ -6,7 +6,6 @@
 
 | ID | Priority | Owner | Outcome and check |
 | --- | --- | --- | --- |
-| D01d | P0 | [TALK] | Confirm where screenshots go and whether the deferred capture work refers to email forwarding. Keep OCR for later. |
 | R02 | P0 | [RESEARCH] | Validate scheduling, offline writes, phone alerts, hosting and restore options on actual devices once there is a testable build. Use synthetic fixtures only. |
 | R04 | P1 | [YOU] | The owner is handling the [private walkthrough](antigravity/09-private.md) in another session. Use the sanitized result once, in chat only. Do not open Todoist or repeat the walkthrough here. |
 | D01 | P0 | [TALK] | After R04 map workflows to [feature IDs](PARITY.md) in chat. Propose first-web milestones and one round of outstanding choices with defaults and consequences. Record only approved decisions and synthetic tests. |
@@ -15,7 +14,7 @@
 | D04 | P0 | [TALK] | Preview ready-made systems from Stash, the local systems report and Better Design. Owner chooses the system and branding. |
 | D05 | P0 | [TALK] | After authorization for component work, get owner approval of five or six finished components, then the responsive light and dark showcase before pages. |
 | H01 | P0 | [AUTO] | Before installation confirm a local persistent volume and separate backup device. Prove invite-only email sign-in, a disk-loss restore within the one-hour data loss limit and contention tests on the host. |
-| W01 | P0 | [AUTO] | Website first. Prove capture, local save, server acknowledgement, cross-device read and completion. Expand into the approved web workflows. |
+| W01 | P0 | [AUTO] | Website first. Prove Quick Add, Wispr Flow text, local save, server acknowledgement, cross-device read and completion. Check [screenshot attachments and access](RELEASE.md#behavior-checks-agreed-on-29-december). Expand into the approved web workflows. |
 | W02 | P0 | [AUTO] | Complete all [team workspace checks](RELEASE.md) before the first web release, including guest isolation, revocation and reporting. |
 | W04 | P1 | [AUTO] | Verify the five [additional website checks](RELEASE.md#additional-website-checks) for daily capacity, private Ideas in use, overdue review, project aliases and repository binding. |
 | W03 | P0 | [AUTO] | Run [Google Calendar tests](research/11-google-calendar.md) for private events, optional two-way task times in a separate calendar and phone reminders alongside PWA alerts. |

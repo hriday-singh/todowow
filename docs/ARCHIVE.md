@@ -1,5 +1,7 @@
 # Checked planning tasks
 
+- [x] D01d · P0 [TALK] 29 Dec 2026 · d03d762 · Confirmed [screenshot and direct capture scope](DECISIONS.md). Checked release criteria against CAP-05, CAP-07, CAP-08, TSK-10 and ORG-04. OCR, Stash screenshot intake and inbound email are deferred.
+
 - [x] D01c · P0 [AUTO] 29 Dec 2026 · 113afff · [Website priorities](RELEASE.md) and defaults. Checked the five additions, 28 original gap IDs and updated coverage scenario.
 - [x] S00 · P1 [AUTO] 29 Dec 2026 · 74f912e · [Stash maintenance handoff](antigravity/STASH-MAINTENANCE.md). Verified scope, safety boundaries and synthetic regression cases. Stash work itself remains separate.
 
