@@ -1,0 +1,751 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import type {
+  InboxScope,
+  LabelColor,
+  Priority,
+  WorkspaceConflictDraft,
+  WorkspaceLabel,
+  WorkspaceOperation,
+  WorkspaceProjectGrant,
+} from "@todowow/shared";
+import {
+  openWorkspace,
+  sortWorkspaceProjects,
+  WorkspaceSyncError,
+  type LocalWorkspaceProject,
+  type WorkspaceBroadcastMessage,
+  type WorkspaceView,
+} from "@/lib/workspace";
+
+type Status = "loading" | "syncing" | "synced" | "offline" | "blocked" | "storage";
+type Store = Awaited<ReturnType<typeof openWorkspace>>;
+
+export function useWorkspace(scope: InboxScope, onSignedOut: () => void) {
+  const { ownerId, generation } = scope;
+  const [projects, setProjects] = useState<LocalWorkspaceProject[]>([]);
+  const [personalLabels, setPersonalLabels] = useState<WorkspaceLabel[]>([]);
+  const [inboxDraft, setInboxDraft] = useState("");
+  const [inboxDraftLoaded, setInboxDraftLoaded] = useState(false);
+  const [selectedView, setSelectedView] = useState<WorkspaceView>({ kind: "inbox" });
+  const [status, setStatus] = useState<Status>("loading");
+  const [attempt, setAttempt] = useState(0);
+
+  const controller = useRef<{ store: Store; sync: () => void } | null>(null);
+  const currentView = useRef<WorkspaceView>(selectedView);
+  const logout = useRef(onSignedOut);
+
+  useEffect(() => {
+    logout.current = onSignedOut;
+  }, [onSignedOut]);
+
+  useEffect(() => {
+    let closed = false;
+    let running = false;
+    let queued = false;
+    let delay = 1000;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let store: Store | undefined;
+
+    function fallbackIfRevoked(rows: LocalWorkspaceProject[]) {
+      const view = currentView.current;
+      if (view.kind === "project" && !rows.some(row => row.grantId === view.grantId)) {
+        const next: WorkspaceView = { kind: "inbox" };
+        currentView.current = next;
+        setSelectedView(next);
+      }
+    }
+
+    function display(rows: LocalWorkspaceProject[], labels: WorkspaceLabel[]) {
+      if (closed) return;
+      const sorted = sortWorkspaceProjects(rows);
+      setProjects(sorted);
+      setPersonalLabels(labels);
+      fallbackIfRevoked(sorted);
+    }
+
+    async function refreshFromLocal() {
+      if (!store || closed) return;
+      try {
+        const snapshot = await store.getState();
+        if (closed) return;
+        setProjects(snapshot.projects);
+        setPersonalLabels(snapshot.meta.personalLabels);
+        setInboxDraft(snapshot.meta.inboxDraft);
+        setInboxDraftLoaded(true);
+        fallbackIfRevoked(snapshot.projects);
+      } catch {
+        // Ignore transient local read errors during teardown.
+      }
+    }
+
+    async function sync() {
+      clearTimeout(timer);
+      if (closed || !store) return;
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        setStatus("offline");
+        return;
+      }
+      if (running) {
+        queued = true;
+        return;
+      }
+      running = true;
+      queued = false;
+      setStatus("syncing");
+      let wait = 30_000;
+      try {
+        await store.sync(currentView.current, display, () => !closed);
+        delay = 1000;
+        if (!closed) {
+          setStatus(typeof navigator === "undefined" || navigator.onLine ? "synced" : "offline");
+        }
+      } catch (error) {
+        if (closed) return;
+        if (error instanceof WorkspaceSyncError && error.message === "session") {
+          logout.current();
+          return;
+        }
+        if (error instanceof WorkspaceSyncError && error.message === "blocked") {
+          setStatus("blocked");
+          return;
+        }
+        setStatus("offline");
+        wait = delay;
+        delay = Math.min(delay * 2, 30_000);
+      } finally {
+        running = false;
+        if (closed) store.close();
+      }
+      if (closed) return;
+      if (queued) {
+        void sync();
+      } else if (!document.hidden && (typeof navigator === "undefined" || navigator.onLine)) {
+        timer = setTimeout(() => {
+          void sync();
+        }, wait);
+      }
+    }
+
+    function resume() {
+      clearTimeout(timer);
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        setStatus("offline");
+      } else if (!document.hidden) {
+        void sync();
+      }
+    }
+
+    openWorkspace({ ownerId, generation })
+      .then(async opened => {
+        if (closed) {
+          opened.close();
+          return;
+        }
+        store = opened;
+        controller.current = { store, sync };
+
+        if (store.channel) {
+          store.channel.onmessage = (event: MessageEvent<WorkspaceBroadcastMessage>) => {
+            if (closed) return;
+            const data = event.data;
+            if (!data || typeof data !== "object") return;
+            if (data.type === "revoked" && Array.isArray(data.grantIds)) {
+              const removed = new Set(data.grantIds);
+              setProjects(rows => {
+                const kept = rows.filter(row => !removed.has(row.grantId));
+                fallbackIfRevoked(kept);
+                return kept;
+              });
+              const view = currentView.current;
+              if (view.kind === "project" && removed.has(view.grantId)) {
+                const next: WorkspaceView = { kind: "inbox" };
+                currentView.current = next;
+                setSelectedView(next);
+              }
+            } else if (data.type === "changed") {
+              void refreshFromLocal();
+            }
+          };
+        }
+
+        await refreshFromLocal();
+        if (!closed) void sync();
+      })
+      .catch(() => {
+        if (!closed) {
+          setInboxDraftLoaded(true);
+          setStatus("storage");
+        }
+      });
+
+    for (const event of ["online", "offline", "focus"]) {
+      window.addEventListener(event, resume);
+    }
+    document.addEventListener("visibilitychange", resume);
+
+    return () => {
+      closed = true;
+      clearTimeout(timer);
+      controller.current = null;
+      if (!running) store?.close();
+      for (const event of ["online", "offline", "focus"]) {
+        window.removeEventListener(event, resume);
+      }
+      document.removeEventListener("visibilitychange", resume);
+    };
+  }, [ownerId, generation, attempt]);
+
+  const requireActive = useCallback(() => {
+    const active = controller.current;
+    if (!active) throw new Error("Workspace closed");
+    return active;
+  }, []);
+
+  const syncLocalState = useCallback(async (active: { store: Store; sync: () => void }) => {
+    const snapshot = await active.store.getState();
+    if (active !== controller.current) return;
+    setProjects(snapshot.projects);
+    setPersonalLabels(snapshot.meta.personalLabels);
+    setInboxDraft(snapshot.meta.inboxDraft);
+  }, []);
+
+  const selectView = useCallback((view: WorkspaceView) => {
+    currentView.current = view;
+    setSelectedView(view);
+    controller.current?.sync();
+  }, []);
+
+  const retry = useCallback(() => {
+    if (controller.current) controller.current.sync();
+    else {
+      setInboxDraftLoaded(false);
+      setAttempt(value => value + 1);
+    }
+  }, []);
+
+  const saveInboxDraft = useCallback(
+    async (value: string) => {
+      const active = requireActive();
+      await active.store.updateMeta(meta => {
+        meta.inboxDraft = value;
+      });
+      if (active === controller.current) setInboxDraft(value);
+    },
+    [requireActive],
+  );
+
+  const captureInbox = useCallback(
+    async (titles: string[], privateUrls: string[] = []) => {
+      const active = requireActive();
+      const { projects: stored } = await active.store.getState();
+      const inbox = stored.find(project => project.kind === "inbox");
+      if (!inbox) throw new Error("Inbox is not ready");
+      const { project } = await active.store.captureInbox(inbox.grantId, titles, privateUrls);
+      if (active !== controller.current) return;
+      setInboxDraft("");
+      setProjects(rows => sortWorkspaceProjects(rows.map(row => (row.grantId === project.grantId ? project : row))));
+      active.sync();
+    },
+    [requireActive],
+  );
+
+  const createProject = useCallback(
+    async (input: { name: string; parentId: string | null; description?: string }) => {
+      const active = requireActive();
+      const { projects: stored } = await active.store.getState();
+      const projectId = crypto.randomUUID();
+      const grantId = crypto.randomUUID();
+      const op: WorkspaceOperation = {
+        id: crypto.randomUUID(),
+        kind: "project.create",
+        projectId,
+        grantId,
+        name: input.name,
+        parentId: input.parentId,
+        ...(input.description !== undefined ? { description: input.description } : {}),
+      };
+      const grant: WorkspaceProjectGrant = {
+        projectId,
+        grantId,
+        name: input.name,
+        kind: "personal",
+        ownerId,
+        parentId: input.parentId,
+        description: input.description ?? "",
+        sortOrder: stored.length + 1,
+        archived: false,
+        version: 1,
+        openTaskCount: 0,
+      };
+      const { project } = await active.store.enqueueAccountOp(op, grant);
+      await syncLocalState(active);
+      active.sync();
+      if (!project) throw new Error("Failed to create local project");
+      return project;
+    },
+    [ownerId, requireActive, syncLocalState],
+  );
+
+  const updateProject = useCallback(
+    async (
+      grantId: string,
+      input: {
+        baseVersion: number;
+        name?: string;
+        description?: string;
+        parentId?: string | null;
+        archived?: boolean;
+      },
+    ) => {
+      const active = requireActive();
+      const { projects: stored } = await active.store.getState();
+      const project = stored.find(row => row.grantId === grantId);
+      if (!project) throw new WorkspaceSyncError("revoked");
+      const op: WorkspaceOperation = {
+        id: crypto.randomUUID(),
+        kind: "project.update",
+        projectId: project.projectId,
+        baseVersion: input.baseVersion,
+        ...(input.name !== undefined ? { name: input.name } : {}),
+        ...(input.description !== undefined ? { description: input.description } : {}),
+        ...(input.parentId !== undefined ? { parentId: input.parentId } : {}),
+        ...(input.archived !== undefined ? { archived: input.archived } : {}),
+      };
+      await active.store.enqueueProjectOp(grantId, op);
+      await syncLocalState(active);
+      active.sync();
+    },
+    [requireActive, syncLocalState],
+  );
+
+  const createSection = useCallback(
+    async (grantId: string, input: { name: string; description?: string }) => {
+      const active = requireActive();
+      const { projects: stored } = await active.store.getState();
+      const project = stored.find(row => row.grantId === grantId);
+      if (!project) throw new WorkspaceSyncError("revoked");
+      const op: WorkspaceOperation = {
+        id: crypto.randomUUID(),
+        kind: "section.create",
+        sectionId: crypto.randomUUID(),
+        projectId: project.projectId,
+        name: input.name,
+        ...(input.description !== undefined ? { description: input.description } : {}),
+      };
+      await active.store.enqueueProjectOp(grantId, op);
+      await syncLocalState(active);
+      active.sync();
+    },
+    [requireActive, syncLocalState],
+  );
+
+  const updateSection = useCallback(
+    async (
+      grantId: string,
+      input: {
+        sectionId: string;
+        baseVersion: number;
+        name?: string;
+        description?: string;
+        collapsed?: boolean;
+        archived?: boolean;
+        sortOrder?: number;
+      },
+    ) => {
+      const active = requireActive();
+      const { projects: stored } = await active.store.getState();
+      const project = stored.find(row => row.grantId === grantId);
+      if (!project) throw new WorkspaceSyncError("revoked");
+      const op: WorkspaceOperation = {
+        id: crypto.randomUUID(),
+        kind: "section.update",
+        sectionId: input.sectionId,
+        projectId: project.projectId,
+        baseVersion: input.baseVersion,
+        ...(input.name !== undefined ? { name: input.name } : {}),
+        ...(input.description !== undefined ? { description: input.description } : {}),
+        ...(input.collapsed !== undefined ? { collapsed: input.collapsed } : {}),
+        ...(input.archived !== undefined ? { archived: input.archived } : {}),
+        ...(input.sortOrder !== undefined ? { sortOrder: input.sortOrder } : {}),
+      };
+      await active.store.enqueueProjectOp(grantId, op);
+      await syncLocalState(active);
+      active.sync();
+    },
+    [requireActive, syncLocalState],
+  );
+
+  const createLabel = useCallback(
+    async (input: { projectId: string | null; grantId?: string; name: string; color?: LabelColor }) => {
+      const active = requireActive();
+      const labelId = crypto.randomUUID();
+      const color: LabelColor = input.color ?? "slate";
+      const label: WorkspaceLabel = {
+        id: labelId,
+        name: input.name,
+        color,
+        projectId: input.projectId,
+        archived: false,
+      };
+      const op: WorkspaceOperation = {
+        id: crypto.randomUUID(),
+        kind: "label.create",
+        labelId,
+        projectId: input.projectId,
+        name: input.name,
+        color,
+      };
+      if (input.projectId === null) {
+        await active.store.enqueueAccountOp(op, undefined, label);
+      } else {
+        let targetGrantId = input.grantId;
+        if (!targetGrantId) {
+          const { projects: stored } = await active.store.getState();
+          targetGrantId = stored.find(row => row.projectId === input.projectId)?.grantId;
+        }
+        if (!targetGrantId) throw new WorkspaceSyncError("revoked");
+        await active.store.enqueueProjectOp(targetGrantId, op);
+      }
+      await syncLocalState(active);
+      active.sync();
+      return label;
+    },
+    [requireActive, syncLocalState],
+  );
+
+  const updateLabel = useCallback(
+    async (input: {
+      labelId: string;
+      projectId: string | null;
+      grantId?: string;
+      name?: string;
+      color?: LabelColor;
+      archived?: boolean;
+    }) => {
+      const active = requireActive();
+      const op: WorkspaceOperation = {
+        id: crypto.randomUUID(),
+        kind: "label.update",
+        labelId: input.labelId,
+        ...(input.name !== undefined ? { name: input.name } : {}),
+        ...(input.color !== undefined ? { color: input.color } : {}),
+        ...(input.archived !== undefined ? { archived: input.archived } : {}),
+      };
+      if (input.projectId === null) {
+        const { meta } = await active.store.getState();
+        const existing = meta.personalLabels.find(label => label.id === input.labelId);
+        const optimisticLabel = existing
+          ? {
+              ...existing,
+              ...(input.name !== undefined ? { name: input.name } : {}),
+              ...(input.color !== undefined ? { color: input.color } : {}),
+              ...(input.archived !== undefined ? { archived: input.archived } : {}),
+            }
+          : undefined;
+        await active.store.enqueueAccountOp(op, undefined, optimisticLabel);
+      } else {
+        let targetGrantId = input.grantId;
+        if (!targetGrantId) {
+          const { projects: stored } = await active.store.getState();
+          targetGrantId = stored.find(row => row.projectId === input.projectId)?.grantId;
+        }
+        if (!targetGrantId) throw new WorkspaceSyncError("revoked");
+        await active.store.enqueueProjectOp(targetGrantId, op);
+      }
+      await syncLocalState(active);
+      active.sync();
+    },
+    [requireActive, syncLocalState],
+  );
+
+  const createTask = useCallback(
+    async (
+      grantId: string,
+      input: {
+        title: string;
+        sectionId?: string | null;
+        description?: string;
+        priority?: Priority;
+        labelIds?: string[];
+        privateUrls?: string[];
+      },
+    ) => {
+      const active = requireActive();
+      const { projects: stored } = await active.store.getState();
+      const project = stored.find(row => row.grantId === grantId);
+      if (!project) throw new WorkspaceSyncError("revoked");
+      const taskId = crypto.randomUUID();
+      const op: WorkspaceOperation = {
+        id: crypto.randomUUID(),
+        kind: "task.create",
+        taskId,
+        projectId: project.projectId,
+        title: input.title,
+        ...(input.sectionId !== undefined ? { sectionId: input.sectionId } : {}),
+        ...(input.description !== undefined ? { description: input.description } : {}),
+        ...(input.priority !== undefined ? { priority: input.priority } : {}),
+        ...(input.labelIds !== undefined ? { labelIds: input.labelIds } : {}),
+        ...(input.privateUrls !== undefined ? { privateUrls: input.privateUrls } : {}),
+      };
+      await active.store.enqueueProjectOp(grantId, op);
+      await syncLocalState(active);
+      active.sync();
+      return taskId;
+    },
+    [requireActive, syncLocalState],
+  );
+
+  const updateTask = useCallback(
+    async (
+      grantId: string,
+      input: Omit<Extract<WorkspaceOperation, { kind: "task.update" }>, "id" | "kind" | "projectId">,
+    ) => {
+      const active = requireActive();
+      const { projects: stored } = await active.store.getState();
+      const project = stored.find(row => row.grantId === grantId);
+      if (!project) throw new WorkspaceSyncError("revoked");
+      const op: WorkspaceOperation = {
+        id: crypto.randomUUID(),
+        kind: "task.update",
+        projectId: project.projectId,
+        ...input,
+      };
+      await active.store.enqueueProjectOp(grantId, op);
+      await syncLocalState(active);
+      active.sync();
+    },
+    [requireActive, syncLocalState],
+  );
+
+  const setTaskLabels = useCallback(
+    async (
+      grantId: string,
+      taskId: string,
+      addLabelIds?: string[],
+      removeLabelIds?: string[],
+    ) => {
+      const active = requireActive();
+      const { projects: stored } = await active.store.getState();
+      const project = stored.find(row => row.grantId === grantId);
+      if (!project) throw new WorkspaceSyncError("revoked");
+      const op: WorkspaceOperation = {
+        id: crypto.randomUUID(),
+        kind: "task.setLabels",
+        taskId,
+        projectId: project.projectId,
+        ...(addLabelIds !== undefined ? { addLabelIds } : {}),
+        ...(removeLabelIds !== undefined ? { removeLabelIds } : {}),
+      };
+      await active.store.enqueueProjectOp(grantId, op);
+      await syncLocalState(active);
+      active.sync();
+    },
+    [requireActive, syncLocalState],
+  );
+
+  const moveTask = useCallback(
+    async (
+      fromGrantId: string,
+      toGrantId: string,
+      taskId: string,
+      toSectionId?: string | null,
+    ) => {
+      const active = requireActive();
+      const { projects: stored } = await active.store.getState();
+      const fromProject = stored.find(row => row.grantId === fromGrantId);
+      const toProject = stored.find(row => row.grantId === toGrantId);
+      if (!fromProject || !toProject) throw new WorkspaceSyncError("revoked");
+      const op: WorkspaceOperation = {
+        id: crypto.randomUUID(),
+        kind: "task.move",
+        taskId,
+        fromProjectId: fromProject.projectId,
+        toProjectId: toProject.projectId,
+        toGrantId: toProject.grantId,
+        ...(toSectionId !== undefined ? { toSectionId } : {}),
+      };
+      await active.store.enqueueProjectOp(fromGrantId, op);
+      await syncLocalState(active);
+      active.sync();
+    },
+    [requireActive, syncLocalState],
+  );
+
+  const deleteTask = useCallback(
+    async (grantId: string, taskId: string) => {
+      const active = requireActive();
+      const { projects: stored } = await active.store.getState();
+      const project = stored.find(row => row.grantId === grantId);
+      if (!project) throw new WorkspaceSyncError("revoked");
+      const op: WorkspaceOperation = {
+        id: crypto.randomUUID(),
+        kind: "task.delete",
+        taskId,
+        projectId: project.projectId,
+      };
+      await active.store.enqueueProjectOp(grantId, op);
+      await syncLocalState(active);
+      active.sync();
+    },
+    [requireActive, syncLocalState],
+  );
+
+  const resolveConflict = useCallback(
+    async (
+      grantId: string,
+      taskId: string,
+      resolution: "keep-server" | "use-local" | "save-as-new" | "discard",
+      localOverrides?: Partial<WorkspaceConflictDraft>,
+    ) => {
+      const active = requireActive();
+      const { projects: stored } = await active.store.getState();
+      const project = stored.find(row => row.grantId === grantId);
+      if (!project) throw new WorkspaceSyncError("revoked");
+      const conflict = project.conflicts[taskId];
+      if (!conflict && resolution !== "keep-server" && resolution !== "discard") return;
+      const merged: WorkspaceConflictDraft | undefined = conflict
+        ? { ...conflict, ...localOverrides }
+        : undefined;
+      const serverTask = project.tasks.find(task => task.id === taskId);
+
+      let followupOp: WorkspaceOperation | undefined;
+      if (resolution === "use-local" && merged && !merged.deleted && serverTask) {
+        followupOp = {
+          id: crypto.randomUUID(),
+          kind: "task.update",
+          taskId,
+          projectId: project.projectId,
+          ...(merged.localTitle !== undefined
+            ? { title: { value: merged.localTitle, baseVersion: serverTask.titleVersion } }
+            : {}),
+          ...(merged.localDescription !== undefined
+            ? {
+                description: {
+                  value: merged.localDescription,
+                  baseVersion: serverTask.descriptionVersion,
+                },
+              }
+            : {}),
+          ...(merged.localPriority !== undefined
+            ? {
+                priority: {
+                  value: merged.localPriority,
+                  baseVersion: serverTask.priorityVersion,
+                },
+              }
+            : {}),
+          ...(merged.localSectionId !== undefined
+            ? {
+                sectionId: {
+                  value: merged.localSectionId,
+                  baseVersion: serverTask.sectionVersion,
+                },
+              }
+            : {}),
+          ...(merged.localCompleted !== undefined
+            ? {
+                completed: {
+                  value: merged.localCompleted,
+                  baseVersion: serverTask.completedVersion,
+                },
+              }
+            : {}),
+        };
+      } else if (
+        (resolution === "save-as-new" ||
+          (resolution === "use-local" && (!serverTask || merged?.deleted))) &&
+        merged
+      ) {
+        const allowPrivateUrls = project.kind === "inbox" || project.kind === "personal";
+        followupOp = {
+          id: crypto.randomUUID(),
+          kind: "task.create",
+          taskId: crypto.randomUUID(),
+          projectId: project.projectId,
+          title: merged.localTitle ?? serverTask?.title ?? "Untitled task",
+          ...(merged.localDescription !== undefined || serverTask?.description
+            ? { description: merged.localDescription ?? serverTask?.description ?? "" }
+            : {}),
+          ...(merged.localPriority !== undefined || serverTask?.priority !== undefined
+            ? { priority: merged.localPriority ?? serverTask?.priority ?? 4 }
+            : {}),
+          ...(merged.localSectionId !== undefined
+            ? { sectionId: merged.localSectionId }
+            : serverTask?.sectionId !== undefined
+              ? { sectionId: serverTask.sectionId }
+              : {}),
+          ...(serverTask?.labelIds.length ? { labelIds: [...serverTask.labelIds] } : {}),
+          ...(allowPrivateUrls && serverTask?.privateUrls?.length
+            ? { privateUrls: [...serverTask.privateUrls] }
+            : {}),
+        };
+      }
+
+      await active.store.updateProject(grantId, current => {
+        delete current.conflicts[taskId];
+        delete current.drafts[taskId];
+        if (followupOp) {
+          current.pending = [...current.pending, followupOp];
+        }
+      });
+
+      await syncLocalState(active);
+      if (followupOp) active.sync();
+    },
+    [requireActive, syncLocalState],
+  );
+
+  const saveSharedDraft = useCallback(
+    async (grantId: string, key: string, draft: { title: string; baseVersion: number }) => {
+      const active = requireActive();
+      const updated = await active.store.updateProject(grantId, current => {
+        current.drafts[key] = draft;
+      });
+      if (active !== controller.current) return;
+      setProjects(rows => rows.map(row => (row.grantId === grantId ? updated : row)));
+    },
+    [requireActive],
+  );
+
+  const clearSharedDraft = useCallback(
+    async (grantId: string, key: string) => {
+      const active = requireActive();
+      const updated = await active.store.updateProject(grantId, current => {
+        delete current.drafts[key];
+      });
+      if (active !== controller.current) return;
+      setProjects(rows => rows.map(row => (row.grantId === grantId ? updated : row)));
+    },
+    [requireActive],
+  );
+
+  return {
+    projects,
+    inboxProject: projects.find(project => project.kind === "inbox"),
+    personalLabels,
+    selectedView,
+    selectView,
+    status,
+    retry,
+    inboxDraft,
+    inboxDraftLoaded,
+    saveInboxDraft,
+    captureInbox,
+    createProject,
+    updateProject,
+    createSection,
+    updateSection,
+    createLabel,
+    updateLabel,
+    createTask,
+    updateTask,
+    setTaskLabels,
+    moveTask,
+    deleteTask,
+    resolveConflict,
+    saveSharedDraft,
+    clearSharedDraft,
+  };
+}

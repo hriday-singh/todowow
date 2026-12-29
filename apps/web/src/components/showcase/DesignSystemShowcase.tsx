@@ -24,6 +24,11 @@ import {
   type ProjectTreeNode,
   type ShowcaseDataState,
   type ShowcaseTask,
+  type WorkspaceConflictDraft,
+  type WorkspaceLabel,
+  type WorkspaceProjectGrant,
+  type WorkspaceSection,
+  type WorkspaceTask,
 } from "@todowow/shared";
 import {
   AdaptiveSelect,
@@ -36,12 +41,14 @@ import {
   DurationPicker,
   EmptyState,
   FocusTimerStrip,
+  ProjectDialog,
   ProjectTree,
   QuickAddBar,
   ReminderPicker,
   ResponsiveDialog,
   ScheduleDateTimePicker,
   SignInForm,
+  TaskDetailPanel,
   TaskTree,
   ViewControls,
   type CreatedTaskDraft,
@@ -88,6 +95,129 @@ const PRIORITY_SWATCHES = [
   { label: "Priority 3", className: "border-priority-3 text-priority-3" },
   { label: "Priority 4", className: "border-priority-4 text-priority-4" },
 ];
+
+const SHOWCASE_WORKSPACE_PROJECTS: WorkspaceProjectGrant[] = [
+  {
+    projectId: "ws-inbox",
+    grantId: "grant-inbox",
+    name: "Inbox",
+    kind: "inbox",
+    ownerId: "synthetic-owner",
+    parentId: null,
+    description: "",
+    sortOrder: 0,
+    archived: false,
+    version: 1,
+    openTaskCount: 3,
+  },
+  {
+    projectId: "ws-personal",
+    grantId: "grant-personal",
+    name: "Synthetic Errands",
+    kind: "personal",
+    ownerId: "synthetic-owner",
+    parentId: null,
+    description: "Personal planning notes",
+    sortOrder: 1,
+    archived: false,
+    version: 1,
+    openTaskCount: 2,
+  },
+  {
+    projectId: "ws-shared",
+    grantId: "grant-shared",
+    name: "Synthetic Launch",
+    kind: "restricted",
+    ownerId: "synthetic-owner",
+    parentId: null,
+    description: "Restricted sample project",
+    sortOrder: 2,
+    archived: false,
+    version: 2,
+    openTaskCount: 4,
+  },
+];
+
+const SHOWCASE_WORKSPACE_SECTIONS: WorkspaceSection[] = [
+  {
+    id: "ws-sec-1",
+    projectId: "ws-inbox",
+    name: "Today focus",
+    description: "",
+    sortOrder: 0,
+    collapsed: false,
+    archived: false,
+    version: 1,
+  },
+  {
+    id: "ws-sec-2",
+    projectId: "ws-inbox",
+    name: "Later this week",
+    description: "",
+    sortOrder: 1,
+    collapsed: false,
+    archived: false,
+    version: 1,
+  },
+];
+
+const SHOWCASE_PERSONAL_LABELS: WorkspaceLabel[] = [
+  { id: "ws-lbl-1", name: "Reading", color: "cobalt", projectId: null, archived: false },
+  { id: "ws-lbl-2", name: "Private follow-up", color: "amber", projectId: null, archived: false },
+];
+
+const SHOWCASE_SHARED_LABELS: WorkspaceLabel[] = [
+  { id: "ws-lbl-s1", name: "Release check", color: "emerald", projectId: "ws-shared", archived: false },
+];
+
+const SHOWCASE_NORMAL_TASK: WorkspaceTask = {
+  id: "ws-task-normal",
+  projectId: "ws-inbox",
+  sectionId: "ws-sec-1",
+  parentId: null,
+  sortOrder: 0,
+  title: "Review synthetic architecture notes",
+  titleVersion: 1,
+  description: "Check offline queue edge cases before Friday.",
+  descriptionVersion: 1,
+  priority: 2,
+  priorityVersion: 1,
+  sectionVersion: 1,
+  completed: false,
+  completedVersion: 1,
+  completedAt: null,
+  deleted: false,
+  labelIds: ["ws-lbl-1"],
+  privateUrls: ["https://example.test/synthetic-brief"],
+};
+
+const SHOWCASE_LINK_MOVE_TASK: WorkspaceTask = {
+  id: "ws-task-link-move",
+  projectId: "ws-inbox",
+  sectionId: null,
+  parentId: null,
+  sortOrder: 1,
+  title: "Check https://example.test/notes before sharing",
+  titleVersion: 1,
+  description: "Remove the link text before moving to a restricted project.",
+  descriptionVersion: 1,
+  priority: 3,
+  priorityVersion: 1,
+  sectionVersion: 1,
+  completed: false,
+  completedVersion: 1,
+  completedAt: null,
+  deleted: false,
+  labelIds: ["ws-lbl-2"],
+  privateUrls: ["https://example.test/private-reference"],
+};
+
+const SHOWCASE_DELETED_CONFLICT: WorkspaceConflictDraft = {
+  fields: ["deleted"],
+  deleted: true,
+  localTitle: "Recovered synthetic draft title",
+  localDescription: "Draft edits preserved after remote delete.",
+};
 
 function toggleTaskCompleted(list: ShowcaseTask[], targetId: string): ShowcaseTask[] {
   return list.map((task) => {
@@ -186,6 +316,17 @@ export function DesignSystemShowcase() {
   const [tallDialogOpen, setTallDialogOpen] = useState(false);
   const [demoSelectValue, setDemoSelectValue] = useState("label");
   const [syncingDemo, setSyncingDemo] = useState(false);
+
+  // Section 9: TaskDetailPanel and ProjectDialog preview state
+  const [detailPreview, setDetailPreview] = useState<"normal" | "move-warning" | "deleted" | null>(
+    null,
+  );
+  const [detailTaskState, setDetailTaskState] = useState<WorkspaceTask>(SHOWCASE_NORMAL_TASK);
+  const [detailLabels, setDetailLabels] = useState<WorkspaceLabel[]>(SHOWCASE_PERSONAL_LABELS);
+  const [projectDialogPreview, setProjectDialogPreview] = useState<
+    "project-create" | "section-create" | "label-create" | null
+  >(null);
+  const [section9Status, setSection9Status] = useState<string | null>(null);
 
   // Rolling number demo state
   const [demoCount, setDemoCount] = useState(12);
@@ -1046,6 +1187,229 @@ export function DesignSystemShowcase() {
                 </div>
               </div>
             </div>
+          </section>
+
+          {/* 10 · Task detail panel and project dialog */}
+          <section aria-labelledby="sec-detail-dialog" className="space-y-4">
+            <h2
+              id="sec-detail-dialog"
+              className="text-lg font-semibold tracking-tight text-foreground"
+            >
+              9. Task detail panel and project dialog
+            </h2>
+
+            <div className="grid gap-4 rounded-xl border border-border bg-card p-4 lg:grid-cols-2">
+              <div className="space-y-3">
+                <div>
+                  <h3 className="text-sm font-semibold text-foreground">Task detail panel</h3>
+                  <p className="text-xs text-muted-foreground">
+                    Opens as a modal on desktop and an expandable bottom sheet on phones.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDetailTaskState(SHOWCASE_NORMAL_TASK);
+                      setDetailPreview("normal");
+                    }}
+                    className="inline-flex min-h-11 items-center justify-center rounded-lg border border-border bg-background px-3.5 text-sm font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                  >
+                    Open normal task
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDetailTaskState(SHOWCASE_LINK_MOVE_TASK);
+                      setDetailPreview("move-warning");
+                    }}
+                    className="inline-flex min-h-11 items-center justify-center rounded-lg border border-border bg-background px-3.5 text-sm font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                  >
+                    Open shared move warning
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDetailTaskState(SHOWCASE_NORMAL_TASK);
+                      setDetailPreview("deleted");
+                    }}
+                    className="inline-flex min-h-11 items-center justify-center rounded-lg border border-border bg-background px-3.5 text-sm font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                  >
+                    Open deleted conflict
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-3">
+                <div>
+                  <h3 className="text-sm font-semibold text-foreground">Project dialog</h3>
+                  <p className="text-xs text-muted-foreground">
+                    Create personal projects, sections, and personal or shared labels.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setProjectDialogPreview("project-create")}
+                    className="inline-flex min-h-11 items-center justify-center rounded-lg border border-border bg-background px-3.5 text-sm font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                  >
+                    Create personal project
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setProjectDialogPreview("section-create")}
+                    className="inline-flex min-h-11 items-center justify-center rounded-lg border border-border bg-background px-3.5 text-sm font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                  >
+                    Create section
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setProjectDialogPreview("label-create")}
+                    className="inline-flex min-h-11 items-center justify-center rounded-lg border border-border bg-background px-3.5 text-sm font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                  >
+                    Create label
+                  </button>
+                </div>
+              </div>
+
+              {section9Status && (
+                <p
+                  role="status"
+                  className="text-xs font-medium text-success [overflow-wrap:anywhere] lg:col-span-2"
+                >
+                  {section9Status}
+                </p>
+              )}
+            </div>
+
+            <TaskDetailPanel
+              open={detailPreview !== null}
+              onOpenChange={(next) => {
+                if (!next) setDetailPreview(null);
+              }}
+              task={detailPreview !== null ? detailTaskState : null}
+              project={SHOWCASE_WORKSPACE_PROJECTS[0]}
+              projects={SHOWCASE_WORKSPACE_PROJECTS}
+              sections={SHOWCASE_WORKSPACE_SECTIONS}
+              personalLabels={detailLabels}
+              sharedLabels={SHOWCASE_SHARED_LABELS}
+              conflict={detailPreview === "deleted" ? SHOWCASE_DELETED_CONFLICT : undefined}
+              onSaveDetails={(patch) => {
+                setDetailTaskState((prev) => ({
+                  ...prev,
+                  ...patch,
+                  titleVersion: patch.title !== undefined ? prev.titleVersion + 1 : prev.titleVersion,
+                  descriptionVersion:
+                    patch.description !== undefined
+                      ? prev.descriptionVersion + 1
+                      : prev.descriptionVersion,
+                  priorityVersion:
+                    patch.priority !== undefined ? prev.priorityVersion + 1 : prev.priorityVersion,
+                  sectionVersion:
+                    patch.sectionId !== undefined ? prev.sectionVersion + 1 : prev.sectionVersion,
+                }));
+                setSection9Status("Saved synthetic task details.");
+              }}
+              onToggleComplete={(completed) => {
+                setDetailTaskState((prev) => ({
+                  ...prev,
+                  completed,
+                  completedVersion: prev.completedVersion + 1,
+                }));
+                setSection9Status(
+                  completed ? "Marked synthetic task complete." : "Reopened synthetic task.",
+                );
+              }}
+              onSetLabels={(addIds, removeIds) => {
+                setDetailTaskState((prev) => {
+                  const next = new Set(prev.labelIds);
+                  for (const id of removeIds) next.delete(id);
+                  for (const id of addIds) next.add(id);
+                  return { ...prev, labelIds: Array.from(next) };
+                });
+                setSection9Status("Updated synthetic task labels.");
+              }}
+              onMoveProject={(toGrantId) => {
+                const target = SHOWCASE_WORKSPACE_PROJECTS.find((item) => item.grantId === toGrantId);
+                setSection9Status(`Moved synthetic task to ${target?.name ?? "target project"}.`);
+                setDetailPreview(null);
+              }}
+              onDelete={() => {
+                setSection9Status("Deleted synthetic task.");
+                setDetailPreview(null);
+              }}
+              onQuickCreateLabel={(input) => {
+                const newLabel: WorkspaceLabel = {
+                  id: `ws-lbl-custom-${Date.now()}`,
+                  name: input.name,
+                  color: input.color,
+                  projectId: input.shared ? "ws-shared" : null,
+                  archived: false,
+                };
+                setDetailLabels((prev) => [...prev, newLabel]);
+                setDetailTaskState((prev) => ({
+                  ...prev,
+                  labelIds: [...prev.labelIds, newLabel.id],
+                }));
+                setSection9Status(`Created synthetic label "${input.name}".`);
+              }}
+              onResolveConflict={(resolution) => {
+                setSection9Status(`Resolved synthetic conflict: ${resolution}.`);
+                setDetailPreview(null);
+              }}
+            />
+
+            {projectDialogPreview === "project-create" && (
+              <ProjectDialog
+                open
+                onOpenChange={(next) => {
+                  if (!next) setProjectDialogPreview(null);
+                }}
+                mode={{
+                  kind: "project-create",
+                  parentOptions: [
+                    { value: "ws-personal", label: "Synthetic Errands" },
+                  ],
+                  onSubmit: (input) => {
+                    setSection9Status(`Created synthetic project "${input.name}".`);
+                  },
+                }}
+              />
+            )}
+
+            {projectDialogPreview === "section-create" && (
+              <ProjectDialog
+                open
+                onOpenChange={(next) => {
+                  if (!next) setProjectDialogPreview(null);
+                }}
+                mode={{
+                  kind: "section-create",
+                  projectName: "Synthetic Errands",
+                  onSubmit: (input) => {
+                    setSection9Status(`Created synthetic section "${input.name}".`);
+                  },
+                }}
+              />
+            )}
+
+            {projectDialogPreview === "label-create" && (
+              <ProjectDialog
+                open
+                onOpenChange={(next) => {
+                  if (!next) setProjectDialogPreview(null);
+                }}
+                mode={{
+                  kind: "label-create",
+                  sharedProjectName: "Synthetic Launch",
+                  onSubmit: (input) => {
+                    setSection9Status(
+                      `Created synthetic ${input.shared ? "shared" : "personal"} label "${input.name}".`,
+                    );
+                  },
+                }}
+              />
+            )}
           </section>
         </main>
       </div>

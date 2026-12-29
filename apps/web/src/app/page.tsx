@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import type { InboxScope } from "@todowow/shared";
 import { EmptyState } from "@/components/ds/EmptyState";
 import { SignInForm } from "@/components/ds/SignInForm";
-import { Inbox } from "@/components/Inbox";
+import { Workspace } from "@/components/Workspace";
 import { inboxRemote, InboxRemoteError } from "@/lib/inbox-remote";
 
 async function authenticate(action: string, body: object) {
@@ -59,7 +59,7 @@ export default function HomePage() {
   }, [attempt]);
 
   if (typeof session === "object") {
-    return <Inbox key={JSON.stringify(session)} scope={session}
+    return <Workspace key={JSON.stringify(session)} scope={session}
       onSignedOut={() => setSession("signed-out")}
       signOut={async () => {
         await authenticate("sign-out", {});

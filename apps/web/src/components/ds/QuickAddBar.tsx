@@ -58,7 +58,7 @@ export interface CreatedTaskDraft {
 
 export interface QuickAddBarProps {
   onAdd: (draft: CreatedTaskDraft) => void | Promise<void>;
-  inbox?: { initialDraft?: string; saveDraft(value: string): Promise<void> };
+  inbox?: { initialDraft?: string; saveDraft(value: string): Promise<void>; audienceLabel?: string };
   simulateError?: boolean;
   className?: string;
 }
@@ -646,7 +646,7 @@ export function QuickAddBar({ onAdd, inbox, simulateError = false, className }: 
 
       {/* Footer: samples + width-stable submit */}
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
-        {inbox ? <span className="text-xs text-muted-foreground">Private Inbox</span> : (
+        {inbox ? <span className="text-xs text-muted-foreground">{inbox.audienceLabel ?? "Private Inbox"}</span> : (
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"

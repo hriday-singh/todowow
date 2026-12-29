@@ -40,6 +40,7 @@ export interface TaskTreeProps {
   onMoveTask?: (taskId: string, direction: "up" | "down") => void;
   onStartFocus?: (task: ShowcaseTask) => void;
   onEdit?: (task: ShowcaseTask) => void;
+  showProjectName?: boolean;
   onCreateFirstTask?: () => void;
   onRetry?: () => void;
   retrying?: boolean;
@@ -149,6 +150,7 @@ function TaskRowNode({
   onOpenActions,
   onStartFocus,
   onEdit,
+  showProjectName = false,
 }: {
   task: ShowcaseTask;
   depth: number;
@@ -165,6 +167,7 @@ function TaskRowNode({
   onOpenActions: (task: ShowcaseTask, index: number, siblingCount: number) => void;
   onStartFocus?: (task: ShowcaseTask) => void;
   onEdit?: (task: ShowcaseTask) => void;
+  showProjectName?: boolean;
 }) {
   const reduced = useIconReducedMotion();
   const hasSubtasks = task.subtasks.length > 0;
@@ -328,6 +331,11 @@ function TaskRowNode({
                   {task.assigneeName ?? task.projectName}
                 </span>
               )}
+              {!task.shared && showProjectName && task.projectName && (
+                <span className="inline-flex min-w-0 items-center gap-1 [overflow-wrap:anywhere]">
+                  {task.projectName}
+                </span>
+              )}
               {task.hasPrivateLink && !rowPrivateLinks.provided && (
                 <span className="inline-flex items-center gap-1 text-muted-foreground">
                   <Lock className="size-3 shrink-0" aria-hidden="true" />
@@ -441,6 +449,7 @@ function TaskRowNode({
                 onOpenActions={onOpenActions}
                 onStartFocus={onStartFocus}
                 onEdit={onEdit}
+                showProjectName={showProjectName}
               />
             ))}
           </motion.ul>
@@ -463,6 +472,7 @@ export function TaskTree({
   onMoveTask,
   onStartFocus,
   onEdit,
+  showProjectName = false,
   onCreateFirstTask,
   onRetry,
   retrying = false,
@@ -649,6 +659,7 @@ export function TaskTree({
                   }
                   onStartFocus={onStartFocus}
                   onEdit={onEdit}
+                  showProjectName={showProjectName}
                 />
               ))}
             </ul>

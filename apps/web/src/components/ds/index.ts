@@ -15,6 +15,8 @@ export {
   type QuickAddBarProps,
 } from "./QuickAddBar";
 export { SharedTaskEditor, type SharedTaskEditorProps } from "./SharedTaskEditor";
+export { TaskDetailPanel, type TaskDetailPanelProps } from "./TaskDetailPanel";
+export { ProjectDialog, type ProjectDialogProps } from "./ProjectDialog";
 export { SignInForm, type SignInFormProps } from "./SignInForm";
 export { ViewControls, type ViewControlsProps } from "./ViewControls";
 export { FocusTimerStrip, type FocusTimerStripProps } from "./FocusTimerStrip";

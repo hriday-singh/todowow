@@ -224,6 +224,121 @@ paths:
                   outcome: { enum: [applied, conflict] }
         '403': { $ref: '#/components/responses/Revoked' }
         default: { $ref: '#/components/responses/Error' }
+  /api/workspace/grants:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [scope, after]
+              properties:
+                scope: { $ref: '#/components/schemas/Scope' }
+                after: { type: [string, 'null'], format: uuid }
+      responses:
+        '200':
+          description: Auto-creates the personal Inbox project on first call and returns up to 50 grants ordered by project ID.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [projects, more]
+                properties:
+                  more: { type: boolean }
+                  projects:
+                    type: array
+                    maxItems: 50
+                    items: { $ref: '#/components/schemas/WorkspaceProjectGrant' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/workspace/labels:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [scope]
+              properties:
+                scope: { $ref: '#/components/schemas/Scope' }
+      responses:
+        '200':
+          description: Returns the caller personal labels only.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [labels]
+                properties:
+                  labels:
+                    type: array
+                    items: { $ref: '#/components/schemas/WorkspaceLabel' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/workspace/snapshot:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [scope, after]
+              properties:
+                scope: { $ref: '#/components/schemas/ProjectScope' }
+                after: { type: [string, 'null'], format: uuid }
+      responses:
+        '200':
+          description: Ordered by task ID. Includes sections and shared project labels on the first page.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WorkspaceSnapshotPage' }
+        '403': { $ref: '#/components/responses/Revoked' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/workspace/operations:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [scope, operation]
+              properties:
+                scope:
+                  oneOf:
+                    - { $ref: '#/components/schemas/ProjectScope' }
+                    - { $ref: '#/components/schemas/Scope' }
+                operation:
+                  type: object
+                  required: [id, kind]
+                  properties:
+                    id: { type: string, format: uuid }
+                    kind:
+                      enum:
+                        - project.create
+                        - project.update
+                        - section.create
+                        - section.update
+                        - label.create
+                        - label.update
+                        - task.create
+                        - task.update
+                        - task.setLabels
+                        - task.move
+                        - task.delete
+      responses:
+        '200':
+          description: Per-field conflicts preserve current server values; deleted-task edits return conflicts containing deleted without restoring the task.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WorkspaceReceipt' }
+        '403': { $ref: '#/components/responses/Revoked' }
+        default: { $ref: '#/components/responses/Error' }
 components:
   securitySchemes:
     session:
@@ -268,6 +383,81 @@ components:
       properties:
         ownerId: { type: string }
         generation: { type: string }
+    WorkspaceProjectGrant:
+      type: object
+      required: [projectId, grantId, name, kind, ownerId, parentId, description, sortOrder, archived, version, openTaskCount]
+      properties:
+        projectId: { type: string, format: uuid }
+        grantId: { type: string, format: uuid }
+        name: { type: string, maxLength: 120 }
+        kind: { enum: [inbox, personal, restricted, team] }
+        ownerId: { type: string }
+        parentId: { type: [string, 'null'], format: uuid }
+        description: { type: string, maxLength: 16384 }
+        sortOrder: { type: integer }
+        archived: { type: boolean }
+        version: { type: integer, minimum: 1 }
+        openTaskCount: { type: integer, minimum: 0 }
+    WorkspaceSection:
+      type: object
+      required: [id, projectId, name, description, sortOrder, collapsed, archived, version]
+      properties:
+        id: { type: string, format: uuid }
+        projectId: { type: string, format: uuid }
+        name: { type: string, maxLength: 120 }
+        description: { type: string, maxLength: 16384 }
+        sortOrder: { type: integer }
+        collapsed: { type: boolean }
+        archived: { type: boolean }
+        version: { type: integer, minimum: 1 }
+    WorkspaceLabel:
+      type: object
+      required: [id, name, color, projectId, archived]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string, maxLength: 60 }
+        color: { enum: [vermilion, amber, cobalt, emerald, violet, slate] }
+        projectId: { type: [string, 'null'], format: uuid }
+        archived: { type: boolean }
+    WorkspaceTask:
+      type: object
+      required: [id, projectId, sectionId, parentId, sortOrder, title, titleVersion, description, descriptionVersion, priority, priorityVersion, sectionVersion, completed, completedVersion, completedAt, deleted, labelIds]
+      properties:
+        id: { type: string, format: uuid }
+        projectId: { type: string, format: uuid }
+        sectionId: { type: [string, 'null'], format: uuid }
+        parentId: { type: [string, 'null'], format: uuid }
+        sortOrder: { type: integer }
+        title: { type: string }
+        titleVersion: { type: integer, minimum: 1 }
+        description: { type: string }
+        descriptionVersion: { type: integer, minimum: 1 }
+        priority: { enum: [1, 2, 3, 4] }
+        priorityVersion: { type: integer, minimum: 1 }
+        sectionVersion: { type: integer, minimum: 1 }
+        completed: { type: boolean }
+        completedVersion: { type: integer, minimum: 1 }
+        completedAt: { type: [string, 'null'] }
+        deleted: { type: boolean }
+        labelIds: { type: array, items: { type: string, format: uuid } }
+        privateUrls: { $ref: '#/components/schemas/PrivateLinks' }
+    WorkspaceSnapshotPage:
+      type: object
+      required: [tasks, sections, labels, more]
+      properties:
+        tasks: { type: array, maxItems: 50, items: { $ref: '#/components/schemas/WorkspaceTask' } }
+        sections: { type: array, items: { $ref: '#/components/schemas/WorkspaceSection' } }
+        labels: { type: array, items: { $ref: '#/components/schemas/WorkspaceLabel' } }
+        more: { type: boolean }
+    WorkspaceReceipt:
+      type: object
+      required: [receipt, outcome]
+      properties:
+        receipt: { type: string, format: uuid }
+        outcome: { enum: [applied, conflict] }
+        conflicts:
+          type: array
+          items: { enum: [title, description, priority, sectionId, completed, deleted] }
     PrivateLinks:
       type: array
       description: Author-private HTTP(S) links. Text and links together may use 65,536 UTF-16 code units.

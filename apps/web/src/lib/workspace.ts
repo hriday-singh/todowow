@@ -1,0 +1,1079 @@
+import {
+  validInboxText,
+  validLabelColor,
+  validPriority,
+  validPrivateUrls,
+  validSharedTitle,
+  type InboxScope,
+  type ProjectScope,
+  type WorkspaceConflictDraft,
+  type WorkspaceConflictField,
+  type WorkspaceLabel,
+  type WorkspaceOperation,
+  type WorkspaceProjectGrant,
+  type WorkspaceProjectKind,
+  type WorkspaceReceipt,
+  type WorkspaceSection,
+  type WorkspaceTask,
+} from "@todowow/shared";
+import { read } from "./inbox";
+
+export type WorkspaceView =
+  | { kind: "inbox" }
+  | { kind: "project"; grantId: string }
+  | { kind: "label"; labelId: string };
+
+export interface LocalWorkspaceProject extends WorkspaceProjectGrant {
+  tasks: WorkspaceTask[];
+  sections: WorkspaceSection[];
+  labels: WorkspaceLabel[];
+  loaded: boolean;
+  pending: WorkspaceOperation[];
+  drafts: Record<string, { title: string; baseVersion: number }>;
+  conflicts: Record<string, WorkspaceConflictDraft>;
+}
+
+export interface WorkspaceMetaState {
+  personalLabels: WorkspaceLabel[];
+  accountPending: WorkspaceOperation[];
+  inboxDraft: string;
+}
+
+export type WorkspaceSyncErrorKind = "session" | "revoked" | "blocked" | "offline";
+
+export class WorkspaceSyncError extends Error {
+  declare message: WorkspaceSyncErrorKind;
+
+  constructor(kind: WorkspaceSyncErrorKind) {
+    super(kind);
+    this.name = "WorkspaceSyncError";
+  }
+}
+
+export type WorkspaceBroadcastMessage =
+  | { type: "revoked"; grantIds: string[] }
+  | { type: "changed" };
+
+type MetaRow =
+  | { key: "personalLabels"; value: WorkspaceLabel[] }
+  | { key: "accountPending"; value: WorkspaceOperation[] }
+  | { key: "inboxDraft"; value: string };
+
+const PROJECT_KINDS = new Set<WorkspaceProjectKind>(["inbox", "personal", "restricted", "team"]);
+const CONFLICT_FIELDS = new Set<WorkspaceConflictField>([
+  "title",
+  "description",
+  "priority",
+  "sectionId",
+  "completed",
+  "deleted",
+]);
+const PAGE_LIMIT = 50;
+
+function validGrant(row: unknown): row is WorkspaceProjectGrant {
+  if (!row || typeof row !== "object") return false;
+  const grant = row as Partial<WorkspaceProjectGrant>;
+  return (
+    typeof grant.projectId === "string" &&
+    grant.projectId.length > 0 &&
+    typeof grant.grantId === "string" &&
+    grant.grantId.length > 0 &&
+    typeof grant.name === "string" &&
+    typeof grant.kind === "string" &&
+    PROJECT_KINDS.has(grant.kind as WorkspaceProjectKind) &&
+    typeof grant.ownerId === "string" &&
+    (grant.parentId === null || typeof grant.parentId === "string") &&
+    typeof grant.description === "string" &&
+    typeof grant.sortOrder === "number" &&
+    Number.isFinite(grant.sortOrder) &&
+    typeof grant.archived === "boolean" &&
+    Number.isSafeInteger(grant.version) &&
+    (grant.version ?? 0) > 0 &&
+    Number.isSafeInteger(grant.openTaskCount) &&
+    (grant.openTaskCount ?? -1) >= 0
+  );
+}
+
+function validSection(row: unknown): row is WorkspaceSection {
+  if (!row || typeof row !== "object") return false;
+  const section = row as Partial<WorkspaceSection>;
+  return (
+    typeof section.id === "string" &&
+    section.id.length > 0 &&
+    typeof section.projectId === "string" &&
+    section.projectId.length > 0 &&
+    typeof section.name === "string" &&
+    typeof section.description === "string" &&
+    typeof section.sortOrder === "number" &&
+    Number.isFinite(section.sortOrder) &&
+    typeof section.collapsed === "boolean" &&
+    typeof section.archived === "boolean" &&
+    Number.isSafeInteger(section.version) &&
+    (section.version ?? 0) > 0
+  );
+}
+
+function validLabel(row: unknown): row is WorkspaceLabel {
+  if (!row || typeof row !== "object") return false;
+  const label = row as Partial<WorkspaceLabel>;
+  return (
+    typeof label.id === "string" &&
+    label.id.length > 0 &&
+    typeof label.name === "string" &&
+    validLabelColor(label.color) &&
+    (label.projectId === null || typeof label.projectId === "string") &&
+    typeof label.archived === "boolean"
+  );
+}
+
+function validVersion(value: unknown): value is number {
+  return Number.isSafeInteger(value) && (value as number) > 0;
+}
+
+function validTask(row: unknown, kind: WorkspaceProjectKind): row is WorkspaceTask {
+  if (!row || typeof row !== "object") return false;
+  const task = row as Partial<WorkspaceTask>;
+  const personal = kind === "inbox" || kind === "personal";
+  const titleValid = personal ? validInboxText(task.title) : validSharedTitle(task.title);
+  return (
+    typeof task.id === "string" &&
+    task.id.length > 0 &&
+    typeof task.projectId === "string" &&
+    task.projectId.length > 0 &&
+    (task.sectionId === null || typeof task.sectionId === "string") &&
+    (task.parentId === null || typeof task.parentId === "string") &&
+    typeof task.sortOrder === "number" &&
+    Number.isFinite(task.sortOrder) &&
+    titleValid &&
+    validVersion(task.titleVersion) &&
+    typeof task.description === "string" &&
+    validVersion(task.descriptionVersion) &&
+    validPriority(task.priority) &&
+    validVersion(task.priorityVersion) &&
+    validVersion(task.sectionVersion) &&
+    typeof task.completed === "boolean" &&
+    validVersion(task.completedVersion) &&
+    (task.completedAt === null || typeof task.completedAt === "string") &&
+    typeof task.deleted === "boolean" &&
+    Array.isArray(task.labelIds) &&
+    task.labelIds.every(id => typeof id === "string") &&
+    (task.privateUrls === undefined ||
+      (Array.isArray(task.privateUrls) && task.privateUrls.every(url => typeof url === "string")))
+  );
+}
+
+async function post(resource: string, body: object) {
+  let response: Response;
+  try {
+    response = await fetch("/api/workspace/" + resource, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      cache: "no-store",
+      credentials: "same-origin",
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(15000),
+    });
+  } catch {
+    throw new WorkspaceSyncError("offline");
+  }
+  if (response.status === 401) throw new WorkspaceSyncError("session");
+  if (response.status === 403) {
+    let payload: { error?: unknown } | null = null;
+    try {
+      payload = (await response.json()) as { error?: unknown };
+    } catch {
+      payload = null;
+    }
+    if (payload?.error === "revoked") throw new WorkspaceSyncError("revoked");
+    throw new WorkspaceSyncError("blocked");
+  }
+  if (response.status === 400 || response.status === 409) throw new WorkspaceSyncError("blocked");
+  if (response.status === 429 || response.status >= 500 || !response.ok) {
+    throw new WorkspaceSyncError("offline");
+  }
+  try {
+    return await response.json();
+  } catch {
+    throw new WorkspaceSyncError("blocked");
+  }
+}
+
+async function fetchGrants(scope: InboxScope): Promise<WorkspaceProjectGrant[]> {
+  const rows: WorkspaceProjectGrant[] = [];
+  let after: string | null = null;
+  for (;;) {
+    const page = (await post("grants", { scope, after })) as {
+      projects?: unknown;
+      more?: unknown;
+    };
+    if (
+      !Array.isArray(page?.projects) ||
+      typeof page.more !== "boolean" ||
+      page.projects.length > PAGE_LIMIT ||
+      (page.more && page.projects.length === 0)
+    ) {
+      throw new WorkspaceSyncError("blocked");
+    }
+    for (const item of page.projects) {
+      if (!validGrant(item) || item.projectId <= (after ?? "")) {
+        throw new WorkspaceSyncError("blocked");
+      }
+      rows.push(item);
+      after = item.projectId;
+    }
+    if (!page.more) return rows;
+  }
+}
+
+async function fetchPersonalLabels(scope: InboxScope): Promise<WorkspaceLabel[]> {
+  const payload = (await post("labels", { scope })) as { labels?: unknown };
+  if (!Array.isArray(payload?.labels) || !payload.labels.every(validLabel)) {
+    throw new WorkspaceSyncError("blocked");
+  }
+  return payload.labels;
+}
+
+async function fetchSnapshot(scope: ProjectScope, kind: WorkspaceProjectKind) {
+  const tasks: WorkspaceTask[] = [];
+  let sections: WorkspaceSection[] = [];
+  let labels: WorkspaceLabel[] = [];
+  let after: string | null = null;
+  for (;;) {
+    const page = (await post("snapshot", { scope, after })) as {
+      tasks?: unknown;
+      sections?: unknown;
+      labels?: unknown;
+      more?: unknown;
+    };
+    if (
+      !Array.isArray(page?.tasks) ||
+      typeof page.more !== "boolean" ||
+      page.tasks.length > PAGE_LIMIT ||
+      (page.more && page.tasks.length === 0)
+    ) {
+      throw new WorkspaceSyncError("blocked");
+    }
+    if (after === null) {
+      if (
+        !Array.isArray(page.sections) ||
+        !page.sections.every(validSection) ||
+        !Array.isArray(page.labels) ||
+        !page.labels.every(validLabel)
+      ) {
+        throw new WorkspaceSyncError("blocked");
+      }
+      sections = page.sections;
+      labels = page.labels;
+    }
+    for (const item of page.tasks) {
+      if (!validTask(item, kind) || item.id <= (after ?? "")) {
+        throw new WorkspaceSyncError("blocked");
+      }
+      tasks.push(item);
+      after = item.id;
+    }
+    if (!page.more) return { tasks, sections, labels };
+  }
+}
+
+function toLocalProject(grant: WorkspaceProjectGrant | LocalWorkspaceProject): LocalWorkspaceProject {
+  if ("tasks" in grant && Array.isArray(grant.tasks)) {
+    return {
+      ...grant,
+      tasks: [...grant.tasks],
+      sections: [...grant.sections],
+      labels: [...grant.labels],
+      pending: [...grant.pending],
+      drafts: { ...grant.drafts },
+      conflicts: { ...grant.conflicts },
+    };
+  }
+  return {
+    ...grant,
+    tasks: [],
+    sections: [],
+    labels: [],
+    loaded: true,
+    pending: [],
+    drafts: {},
+    conflicts: {},
+  };
+}
+
+function mergeGrantFields(
+  existing: LocalWorkspaceProject,
+  grant: WorkspaceProjectGrant,
+): LocalWorkspaceProject {
+  return {
+    ...existing,
+    projectId: grant.projectId,
+    grantId: grant.grantId,
+    name: grant.name,
+    kind: grant.kind,
+    ownerId: grant.ownerId,
+    parentId: grant.parentId,
+    description: grant.description,
+    sortOrder: grant.sortOrder,
+    archived: grant.archived,
+    version: grant.version,
+    openTaskCount: grant.openTaskCount,
+  };
+}
+
+function mergeConflictDraft(
+  existing: WorkspaceConflictDraft | undefined,
+  op: WorkspaceOperation,
+  rawFields: WorkspaceConflictField[],
+): WorkspaceConflictDraft | undefined {
+  if (op.kind !== "task.update" && op.kind !== "task.move" && op.kind !== "task.delete") {
+    return existing;
+  }
+  const fields = new Set<WorkspaceConflictField>(existing?.fields ?? []);
+  for (const field of rawFields) fields.add(field);
+  const deleted = existing?.deleted === true || fields.has("deleted");
+  const draft: WorkspaceConflictDraft = {
+    ...existing,
+    fields: [...fields],
+    deleted,
+  };
+  if (op.kind === "task.update") {
+    const keepAll = rawFields.length === 0 || deleted;
+    if (op.title !== undefined && (keepAll || fields.has("title"))) {
+      draft.localTitle = op.title.value;
+      draft.titleBaseVersion = op.title.baseVersion;
+      if (rawFields.length === 0) fields.add("title");
+    }
+    if (op.description !== undefined && (keepAll || fields.has("description"))) {
+      draft.localDescription = op.description.value;
+      draft.descriptionBaseVersion = op.description.baseVersion;
+      if (rawFields.length === 0) fields.add("description");
+    }
+    if (op.priority !== undefined && (keepAll || fields.has("priority"))) {
+      draft.localPriority = op.priority.value;
+      draft.priorityBaseVersion = op.priority.baseVersion;
+      if (rawFields.length === 0) fields.add("priority");
+    }
+    if (op.sectionId !== undefined && (keepAll || fields.has("sectionId"))) {
+      draft.localSectionId = op.sectionId.value;
+      draft.sectionBaseVersion = op.sectionId.baseVersion;
+      if (rawFields.length === 0) fields.add("sectionId");
+    }
+    if (op.completed !== undefined && (keepAll || fields.has("completed"))) {
+      draft.localCompleted = op.completed.value;
+      draft.completedBaseVersion = op.completed.baseVersion;
+      if (rawFields.length === 0) fields.add("completed");
+    }
+    draft.fields = [...fields];
+  }
+  return draft;
+}
+
+function projectTaskMap(project: LocalWorkspaceProject): Map<string, WorkspaceTask> {
+  const tasks = new Map(
+    project.tasks.map(task => [task.id, { ...task, labelIds: [...task.labelIds] }]),
+  );
+  for (const op of project.pending) {
+    if (op.kind === "task.create") {
+      tasks.set(op.taskId, {
+        id: op.taskId,
+        projectId: op.projectId,
+        sectionId: op.sectionId ?? null,
+        parentId: null,
+        sortOrder: tasks.size + 1,
+        title: op.title,
+        titleVersion: 1,
+        description: op.description ?? "",
+        descriptionVersion: 1,
+        priority: op.priority ?? 4,
+        priorityVersion: 1,
+        sectionVersion: 1,
+        completed: false,
+        completedVersion: 1,
+        completedAt: null,
+        deleted: false,
+        labelIds: op.labelIds ? [...op.labelIds] : [],
+        ...(op.privateUrls?.length ? { privateUrls: [...op.privateUrls] } : {}),
+      });
+    } else if (op.kind === "task.update") {
+      const task = tasks.get(op.taskId);
+      if (!task) continue;
+      if (op.title !== undefined) task.title = op.title.value;
+      if (op.description !== undefined) task.description = op.description.value;
+      if (op.priority !== undefined) task.priority = op.priority.value;
+      if (op.sectionId !== undefined) task.sectionId = op.sectionId.value;
+      if (op.completed !== undefined) {
+        task.completed = op.completed.value;
+        task.completedAt = op.completed.value ? (task.completedAt ?? new Date().toISOString()) : null;
+      }
+    } else if (op.kind === "task.setLabels") {
+      const task = tasks.get(op.taskId);
+      if (!task) continue;
+      const next = new Set(task.labelIds);
+      for (const id of op.removeLabelIds ?? []) next.delete(id);
+      for (const id of op.addLabelIds ?? []) next.add(id);
+      task.labelIds = [...next];
+    } else if (op.kind === "task.move") {
+      if (op.fromProjectId === project.projectId) tasks.delete(op.taskId);
+    } else if (op.kind === "task.delete") {
+      const task = tasks.get(op.taskId);
+      if (task) task.deleted = true;
+    }
+  }
+  return tasks;
+}
+
+export function visibleWorkspaceTasks(
+  project: LocalWorkspaceProject,
+  includeCompleted = false,
+): WorkspaceTask[] {
+  const tasks = projectTaskMap(project);
+  return [...tasks.values()].filter(task => !task.deleted && (includeCompleted || !task.completed));
+}
+
+export function sortWorkspaceProjects(projects: LocalWorkspaceProject[]): LocalWorkspaceProject[] {
+  return [...projects].sort((a, b) => {
+    const aInbox = a.kind === "inbox" ? 0 : 1;
+    const bInbox = b.kind === "inbox" ? 0 : 1;
+    if (aInbox !== bInbox) return aInbox - bInbox;
+    if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
+    const byName = a.name.localeCompare(b.name);
+    if (byName !== 0) return byName;
+    return a.projectId.localeCompare(b.projectId);
+  });
+}
+
+function getPendingCreateProjectIds(ops: WorkspaceOperation[]): Set<string> {
+  const ids = new Set<string>();
+  for (const op of ops) {
+    if (op.kind === "project.create") ids.add(op.projectId);
+  }
+  return ids;
+}
+
+function getPendingCreateGrantIds(ops: WorkspaceOperation[]): Set<string> {
+  const ids = new Set<string>();
+  for (const op of ops) {
+    if (op.kind === "project.create") ids.add(op.grantId);
+  }
+  return ids;
+}
+
+function getPendingPersonalLabelIds(ops: WorkspaceOperation[]): Set<string> {
+  const ids = new Set<string>();
+  for (const op of ops) {
+    if (op.kind === "label.create" && op.projectId === null) ids.add(op.labelId);
+  }
+  return ids;
+}
+
+function referencesAnyLabel(op: WorkspaceOperation, labelIds: Set<string>): boolean {
+  if (labelIds.size === 0) return false;
+  if (op.kind === "task.create" && op.labelIds?.some(id => labelIds.has(id))) return true;
+  if (op.kind === "task.setLabels") {
+    if (op.addLabelIds?.some(id => labelIds.has(id))) return true;
+    if (op.removeLabelIds?.some(id => labelIds.has(id))) return true;
+  }
+  if (op.kind === "label.update" && labelIds.has(op.labelId)) return true;
+  return false;
+}
+
+function verifyReceipt(result: unknown, expectedId: string): WorkspaceReceipt {
+  if (!result || typeof result !== "object") throw new WorkspaceSyncError("blocked");
+  const receipt = result as Partial<WorkspaceReceipt>;
+  if (
+    receipt.receipt !== expectedId ||
+    (receipt.outcome !== "applied" && receipt.outcome !== "conflict")
+  ) {
+    throw new WorkspaceSyncError("blocked");
+  }
+  return {
+    receipt: receipt.receipt,
+    outcome: receipt.outcome,
+    conflicts: Array.isArray(receipt.conflicts)
+      ? receipt.conflicts.filter((f): f is WorkspaceConflictField =>
+          typeof f === "string" && CONFLICT_FIELDS.has(f as WorkspaceConflictField),
+        )
+      : undefined,
+  };
+}
+
+function projectOpMatchesProject(op: WorkspaceOperation, projectId: string): boolean {
+  if (op.kind === "task.move") return op.fromProjectId === projectId;
+  if (op.kind === "label.update") return true;
+  if (op.kind === "label.create") return op.projectId === projectId;
+  return op.projectId === projectId;
+}
+
+export async function openWorkspace(scope: InboxScope) {
+  if (!scope.ownerId || !scope.generation) throw new Error("Missing workspace scope");
+  const name = "todowow:workspace:" + JSON.stringify([scope.ownerId, scope.generation]);
+  const request = indexedDB.open(name, 1);
+  request.onupgradeneeded = () => {
+    const db = request.result;
+    if (!db.objectStoreNames.contains("projects")) {
+      db.createObjectStore("projects", { keyPath: "grantId" });
+    }
+    if (!db.objectStoreNames.contains("meta")) {
+      db.createObjectStore("meta", { keyPath: "key" });
+    }
+  };
+  const db = await read(request);
+  db.onversionchange = () => db.close();
+
+  const channel: BroadcastChannel | null =
+    typeof BroadcastChannel === "function" ? new BroadcastChannel(name) : null;
+
+  function broadcast(message: WorkspaceBroadcastMessage) {
+    try {
+      channel?.postMessage(message);
+    } catch {
+      // Ignore closed channel errors during teardown.
+    }
+  }
+
+  async function withLock<T>(work: () => Promise<T>): Promise<T> {
+    const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
+    if (locks && typeof locks.request === "function") {
+      return locks.request(name, work);
+    }
+    return work();
+  }
+
+  async function transaction<T>(
+    storeNames: string[],
+    mode: IDBTransactionMode,
+    work: (tx: IDBTransaction) => Promise<T>,
+  ): Promise<T> {
+    const tx = db.transaction(storeNames, mode, { durability: "strict" });
+    const done = new Promise<void>((resolve, reject) => {
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error ?? new Error("Local save aborted"));
+    });
+    try {
+      const value = await work(tx);
+      await done;
+      return value;
+    } catch (error) {
+      try {
+        tx.abort();
+      } catch {
+        // Already aborted by IndexedDB.
+      }
+      await done.catch(() => {});
+      throw error;
+    }
+  }
+
+  async function readMetaFromTx(metaStore: IDBObjectStore): Promise<WorkspaceMetaState> {
+    const rows = (await read(metaStore.getAll())) as MetaRow[];
+    const state: WorkspaceMetaState = {
+      personalLabels: [],
+      accountPending: [],
+      inboxDraft: "",
+    };
+    for (const row of rows) {
+      if (row.key === "personalLabels" && Array.isArray(row.value)) {
+        state.personalLabels = row.value;
+      } else if (row.key === "accountPending" && Array.isArray(row.value)) {
+        state.accountPending = row.value;
+      } else if (row.key === "inboxDraft" && typeof row.value === "string") {
+        state.inboxDraft = row.value;
+      }
+    }
+    return state;
+  }
+
+  async function writeMetaToTx(metaStore: IDBObjectStore, state: WorkspaceMetaState) {
+    await read(metaStore.put({ key: "personalLabels", value: state.personalLabels } satisfies MetaRow));
+    await read(metaStore.put({ key: "accountPending", value: state.accountPending } satisfies MetaRow));
+    await read(metaStore.put({ key: "inboxDraft", value: state.inboxDraft } satisfies MetaRow));
+  }
+
+  async function getState(): Promise<{ projects: LocalWorkspaceProject[]; meta: WorkspaceMetaState }> {
+    return transaction(["projects", "meta"], "readonly", async tx => {
+      const projects = (await read(tx.objectStore("projects").getAll())) as LocalWorkspaceProject[];
+      const meta = await readMetaFromTx(tx.objectStore("meta"));
+      return { projects: sortWorkspaceProjects(projects), meta };
+    });
+  }
+
+  async function updateProject(
+    grantId: string,
+    edit: (project: LocalWorkspaceProject) => void,
+  ): Promise<LocalWorkspaceProject> {
+    return transaction(["projects"], "readwrite", async tx => {
+      const store = tx.objectStore("projects");
+      const current = (await read(store.get(grantId))) as LocalWorkspaceProject | undefined;
+      if (!current) throw new WorkspaceSyncError("revoked");
+      edit(current);
+      await read(store.put(current));
+      return current;
+    });
+  }
+
+  async function updateMeta(edit: (meta: WorkspaceMetaState) => void): Promise<WorkspaceMetaState> {
+    return transaction(["meta"], "readwrite", async tx => {
+      const metaStore = tx.objectStore("meta");
+      const current = await readMetaFromTx(metaStore);
+      edit(current);
+      await writeMetaToTx(metaStore, current);
+      return current;
+    });
+  }
+
+  async function enqueueAccountOp(
+    op: WorkspaceOperation,
+    optimisticProject?: WorkspaceProjectGrant | LocalWorkspaceProject,
+    optimisticLabel?: WorkspaceLabel,
+  ): Promise<{ meta: WorkspaceMetaState; project?: LocalWorkspaceProject }> {
+    const result = await transaction(["projects", "meta"], "readwrite", async tx => {
+      const projectsStore = tx.objectStore("projects");
+      const metaStore = tx.objectStore("meta");
+      const meta = await readMetaFromTx(metaStore);
+      meta.accountPending = [...meta.accountPending, op];
+
+      if (optimisticLabel) {
+        const index = meta.personalLabels.findIndex(label => label.id === optimisticLabel.id);
+        if (index >= 0) {
+          const next = [...meta.personalLabels];
+          next[index] = optimisticLabel;
+          meta.personalLabels = next;
+        } else {
+          meta.personalLabels = [...meta.personalLabels, optimisticLabel];
+        }
+      }
+      await writeMetaToTx(metaStore, meta);
+
+      let project: LocalWorkspaceProject | undefined;
+      if (optimisticProject) {
+        project = toLocalProject(optimisticProject);
+        await read(projectsStore.put(project));
+      }
+      return { meta, project };
+    });
+    broadcast({ type: "changed" });
+    return result;
+  }
+
+  async function enqueueProjectOp(
+    grantId: string,
+    op: WorkspaceOperation,
+  ): Promise<{ source: LocalWorkspaceProject; destination?: LocalWorkspaceProject }> {
+    const result = await transaction(["projects"], "readwrite", async tx => {
+      const projectsStore = tx.objectStore("projects");
+      const source = (await read(projectsStore.get(grantId))) as LocalWorkspaceProject | undefined;
+      if (!source) throw new WorkspaceSyncError("revoked");
+
+      let destination: LocalWorkspaceProject | undefined;
+      if (op.kind === "task.move") {
+        const currentTasks = projectTaskMap(source);
+        const movingTask = currentTasks.get(op.taskId);
+        source.pending = [...source.pending, op];
+        if (movingTask && !movingTask.completed && !movingTask.deleted && source.openTaskCount > 0) {
+          source.openTaskCount -= 1;
+        }
+        if (op.toGrantId !== grantId) {
+          const target = (await read(projectsStore.get(op.toGrantId))) as
+            | LocalWorkspaceProject
+            | undefined;
+          if (target && movingTask) {
+            const movedTask: WorkspaceTask = {
+              ...movingTask,
+              projectId: op.toProjectId,
+              sectionId: op.toSectionId ?? null,
+            };
+            const existingIdx = target.tasks.findIndex(task => task.id === movingTask.id);
+            if (existingIdx >= 0) {
+              target.tasks = target.tasks.map((task, idx) => (idx === existingIdx ? movedTask : task));
+            } else {
+              target.tasks = [...target.tasks, movedTask];
+            }
+            if (!movingTask.completed && !movingTask.deleted) {
+              target.openTaskCount += 1;
+            }
+            await read(projectsStore.put(target));
+            destination = target;
+          }
+        }
+      } else {
+        source.pending = [...source.pending, op];
+        if (op.kind === "section.create") {
+          source.sections = [
+            ...source.sections,
+            {
+              id: op.sectionId,
+              projectId: op.projectId,
+              name: op.name,
+              description: op.description ?? "",
+              sortOrder: source.sections.length + 1,
+              collapsed: false,
+              archived: false,
+              version: 1,
+            },
+          ];
+        } else if (op.kind === "section.update") {
+          source.sections = source.sections.map(section =>
+            section.id === op.sectionId
+              ? {
+                  ...section,
+                  ...(op.name !== undefined ? { name: op.name } : {}),
+                  ...(op.description !== undefined ? { description: op.description } : {}),
+                  ...(op.collapsed !== undefined ? { collapsed: op.collapsed } : {}),
+                  ...(op.archived !== undefined ? { archived: op.archived } : {}),
+                  ...(op.sortOrder !== undefined ? { sortOrder: op.sortOrder } : {}),
+                }
+              : section,
+          );
+        } else if (op.kind === "label.create" && op.projectId !== null) {
+          source.labels = [
+            ...source.labels,
+            {
+              id: op.labelId,
+              name: op.name,
+              color: op.color ?? "slate",
+              projectId: op.projectId,
+              archived: false,
+            },
+          ];
+        } else if (op.kind === "label.update") {
+          source.labels = source.labels.map(label =>
+            label.id === op.labelId
+              ? {
+                  ...label,
+                  ...(op.name !== undefined ? { name: op.name } : {}),
+                  ...(op.color !== undefined ? { color: op.color } : {}),
+                  ...(op.archived !== undefined ? { archived: op.archived } : {}),
+                }
+              : label,
+          );
+        } else if (op.kind === "project.update") {
+          if (op.name !== undefined) source.name = op.name;
+          if (op.description !== undefined) source.description = op.description;
+          if (op.parentId !== undefined) source.parentId = op.parentId;
+          if (op.archived !== undefined) source.archived = op.archived;
+        }
+      }
+
+      await read(projectsStore.put(source));
+      return { source, destination };
+    });
+    broadcast({ type: "changed" });
+    return result;
+  }
+
+  async function captureInbox(grantId: string, titles: string[], privateUrls: string[] = []) {
+    if (!titles.length || titles.some(title => !validInboxText(title))) {
+      throw new Error("Enter a task of up to 65,536 characters.");
+    }
+    if (privateUrls.length && (titles.length !== 1 || !validPrivateUrls(privateUrls, titles[0]))) {
+      throw new Error("Check the links. Use up to 100 web links and 65,536 characters in total.");
+    }
+    const createdIds: string[] = [];
+    const updated = await transaction(["projects", "meta"], "readwrite", async tx => {
+      const projectsStore = tx.objectStore("projects");
+      const metaStore = tx.objectStore("meta");
+      const inbox = (await read(projectsStore.get(grantId))) as LocalWorkspaceProject | undefined;
+      if (!inbox) throw new WorkspaceSyncError("revoked");
+      const meta = await readMetaFromTx(metaStore);
+      const ops: WorkspaceOperation[] = titles.map(title => {
+        const taskId = crypto.randomUUID();
+        createdIds.push(taskId);
+        return {
+          id: crypto.randomUUID(),
+          kind: "task.create",
+          taskId,
+          projectId: inbox.projectId,
+          title,
+          ...(privateUrls.length ? { privateUrls: [...privateUrls] } : {}),
+        };
+      });
+      inbox.pending = [...inbox.pending, ...ops];
+      meta.inboxDraft = "";
+      await read(projectsStore.put(inbox));
+      await writeMetaToTx(metaStore, meta);
+      return inbox;
+    });
+    broadcast({ type: "changed" });
+    return { project: updated, taskIds: createdIds };
+  }
+
+  async function reconcileGrants(): Promise<{
+    projects: LocalWorkspaceProject[];
+    personalLabels: WorkspaceLabel[];
+    removed: string[];
+  }> {
+    const grants = await fetchGrants(scope);
+    return transaction(["projects", "meta"], "readwrite", async tx => {
+      const projectsStore = tx.objectStore("projects");
+      const meta = await readMetaFromTx(tx.objectStore("meta"));
+      const pendingCreateGrantIds = getPendingCreateGrantIds(meta.accountPending);
+      const allowed = new Set(grants.map(grant => grant.grantId));
+      const removed: string[] = [];
+      const keys = await read(projectsStore.getAllKeys());
+      for (const rawKey of keys) {
+        const key = String(rawKey);
+        if (!allowed.has(key) && !pendingCreateGrantIds.has(key)) {
+          await read(projectsStore.delete(rawKey));
+          removed.push(key);
+        }
+      }
+      for (const grant of grants) {
+        const existing = (await read(projectsStore.get(grant.grantId))) as
+          | LocalWorkspaceProject
+          | undefined;
+        const next: LocalWorkspaceProject = existing
+          ? mergeGrantFields(existing, grant)
+          : {
+              ...grant,
+              tasks: [],
+              sections: [],
+              labels: [],
+              loaded: false,
+              pending: [],
+              drafts: {},
+              conflicts: {},
+            };
+        await read(projectsStore.put(next));
+      }
+      const allProjects = (await read(projectsStore.getAll())) as LocalWorkspaceProject[];
+      return {
+        projects: sortWorkspaceProjects(allProjects),
+        personalLabels: meta.personalLabels,
+        removed,
+      };
+    });
+  }
+
+  async function removeRevokedGrant(grantId: string) {
+    await transaction(["projects"], "readwrite", async tx => {
+      await read(tx.objectStore("projects").delete(grantId));
+    });
+    broadcast({ type: "revoked", grantIds: [grantId] });
+  }
+
+  async function refreshProject(
+    project: LocalWorkspaceProject,
+    unsentLabelIds: Set<string>,
+    active: () => boolean,
+  ): Promise<{ movedToGrantIds: string[] }> {
+    const targetScope: ProjectScope = {
+      ...scope,
+      projectId: project.projectId,
+      grantId: project.grantId,
+    };
+    const opsToSend = [...project.pending];
+    const sentIds = new Set<string>();
+    const conflictEntries: { op: WorkspaceOperation; fields: WorkspaceConflictField[] }[] = [];
+    const movedToGrantIds: string[] = [];
+
+    for (const op of opsToSend) {
+      if (!active()) return { movedToGrantIds };
+      if (!projectOpMatchesProject(op, project.projectId)) {
+        throw new WorkspaceSyncError("blocked");
+      }
+      if (referencesAnyLabel(op, unsentLabelIds)) {
+        throw new WorkspaceSyncError("offline");
+      }
+      const raw = await post("operations", { scope: targetScope, operation: op });
+      const receipt = verifyReceipt(raw, op.id);
+      sentIds.add(op.id);
+      if (receipt.outcome === "conflict") {
+        conflictEntries.push({ op, fields: receipt.conflicts ?? [] });
+      } else if (op.kind === "task.move") {
+        movedToGrantIds.push(op.toGrantId);
+      }
+    }
+
+    if (!active()) return { movedToGrantIds };
+    const snapshot = await fetchSnapshot(targetScope, project.kind);
+    if (!active()) return { movedToGrantIds };
+
+    // Commit refreshed snapshot, drop only receipted operations, and merge conflict drafts atomically.
+    await transaction(["projects"], "readwrite", async tx => {
+      const store = tx.objectStore("projects");
+      const current = (await read(store.get(project.grantId))) as LocalWorkspaceProject | undefined;
+      if (!current) throw new WorkspaceSyncError("revoked");
+      current.tasks = snapshot.tasks;
+      current.sections = snapshot.sections;
+      current.labels = snapshot.labels;
+      current.loaded = true;
+      current.pending = current.pending.filter(op => !sentIds.has(op.id));
+      for (const entry of conflictEntries) {
+        if (
+          entry.op.kind === "task.update" ||
+          entry.op.kind === "task.move" ||
+          entry.op.kind === "task.delete"
+        ) {
+          const merged = mergeConflictDraft(
+            current.conflicts[entry.op.taskId],
+            entry.op,
+            entry.fields,
+          );
+          if (merged) current.conflicts[entry.op.taskId] = merged;
+        }
+      }
+      await read(store.put(current));
+    });
+
+    return { movedToGrantIds };
+  }
+
+  async function sync(
+    selectedView: WorkspaceView,
+    display: (projects: LocalWorkspaceProject[], personalLabels: WorkspaceLabel[]) => void,
+    active: () => boolean,
+  ): Promise<void> {
+    await withLock(async () => {
+      if (!active()) return;
+
+      // 1 & 2. Reconcile ALL grant pages first before sending any pending project operations.
+      const reconciled = await reconcileGrants();
+      const removedSet = new Set(reconciled.removed);
+      if (reconciled.removed.length > 0) {
+        broadcast({ type: "revoked", grantIds: reconciled.removed });
+      }
+      if (!active()) return;
+
+      let currentProjects = reconciled.projects;
+      let currentLabels = reconciled.personalLabels;
+      display(currentProjects, currentLabels);
+
+      let failure: unknown;
+
+      // 3. Flush accountPending sequentially before project operations.
+      const initialMeta = (await getState()).meta;
+      const sentAccountIds = new Set<string>();
+      let createdProject = false;
+      for (const op of initialMeta.accountPending) {
+        if (!active()) return;
+        try {
+          const raw = await post("operations", { scope, operation: op });
+          verifyReceipt(raw, op.id);
+          sentAccountIds.add(op.id);
+          if (op.kind === "project.create") createdProject = true;
+        } catch (error) {
+          if (error instanceof WorkspaceSyncError && error.message === "session") throw error;
+          failure = error;
+          break;
+        }
+      }
+
+      const latestMeta = await updateMeta(meta => {
+        if (sentAccountIds.size > 0) {
+          meta.accountPending = meta.accountPending.filter(op => !sentAccountIds.has(op.id));
+        }
+      });
+
+      const unsentProjectIds = getPendingCreateProjectIds(latestMeta.accountPending);
+      const unsentLabelIds = getPendingPersonalLabelIds(latestMeta.accountPending);
+
+      if (!active()) return;
+
+      if (createdProject) {
+        try {
+          const afterCreate = await reconcileGrants();
+          if (afterCreate.removed.length > 0) {
+            for (const id of afterCreate.removed) removedSet.add(id);
+            broadcast({ type: "revoked", grantIds: afterCreate.removed });
+          }
+          currentProjects = afterCreate.projects;
+        } catch (error) {
+          if (error instanceof WorkspaceSyncError && error.message === "session") throw error;
+          failure ??= error;
+        }
+      }
+
+      if (!active()) return;
+
+      try {
+        const freshLabels = await fetchPersonalLabels(scope);
+        const savedMeta = await updateMeta(meta => {
+          meta.personalLabels = freshLabels;
+        });
+        currentLabels = savedMeta.personalLabels;
+      } catch (error) {
+        if (error instanceof WorkspaceSyncError && error.message === "session") throw error;
+        failure ??= error;
+      }
+
+      if (!active()) return;
+
+      // 4. Refresh relevant projects and flush pending project operations.
+      const latestState = await getState();
+      currentProjects = latestState.projects;
+
+      const needsTargetRefresh = new Set<string>();
+      const refreshedGrants = new Set<string>();
+
+      const shouldRefresh = (project: LocalWorkspaceProject): boolean => {
+        if (removedSet.has(project.grantId)) return false;
+        if (unsentProjectIds.has(project.projectId)) return false;
+        if (project.pending.length > 0) return true;
+        if (needsTargetRefresh.has(project.grantId)) return true;
+        if (selectedView.kind === "label") return true;
+        if (selectedView.kind === "project" && selectedView.grantId === project.grantId) return true;
+        if (selectedView.kind === "inbox" && project.kind === "inbox") return true;
+        return false;
+      };
+
+      const runProjectPass = async (projectsToCheck: LocalWorkspaceProject[]) => {
+        for (const project of projectsToCheck) {
+          if (!active()) return;
+          if (!shouldRefresh(project)) continue;
+          if (refreshedGrants.has(project.grantId) && !needsTargetRefresh.has(project.grantId)) {
+            continue;
+          }
+          needsTargetRefresh.delete(project.grantId);
+          try {
+            const { movedToGrantIds } = await refreshProject(project, unsentLabelIds, active);
+            refreshedGrants.add(project.grantId);
+            for (const targetGrantId of movedToGrantIds) {
+              if (!removedSet.has(targetGrantId)) needsTargetRefresh.add(targetGrantId);
+            }
+          } catch (error) {
+            if (error instanceof WorkspaceSyncError && error.message === "revoked") {
+              await removeRevokedGrant(project.grantId);
+              removedSet.add(project.grantId);
+              currentProjects = currentProjects.filter(row => !removedSet.has(row.grantId));
+              if (active()) display(currentProjects, currentLabels);
+            } else if (error instanceof WorkspaceSyncError && error.message === "session") {
+              throw error;
+            } else {
+              failure ??= error;
+            }
+          }
+        }
+      };
+
+      await runProjectPass(currentProjects);
+
+      // Refresh any move target grants that were dirtied after their initial loop position.
+      if (active() && needsTargetRefresh.size > 0) {
+        const refreshedState = await getState();
+        await runProjectPass(refreshedState.projects.filter(p => needsTargetRefresh.has(p.grantId)));
+      }
+
+      if (active()) {
+        const finalState = await getState();
+        if (active()) display(finalState.projects, finalState.meta.personalLabels);
+      }
+
+      if (failure) throw failure;
+    });
+  }
+
+  return {
+    channel,
+    getState,
+    updateProject,
+    updateMeta,
+    enqueueAccountOp,
+    enqueueProjectOp,
+    captureInbox,
+    sync,
+    close() {
+      channel?.close();
+      db.close();
+    },
+  };
+}

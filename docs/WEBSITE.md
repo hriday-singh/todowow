@@ -1,6 +1,6 @@
 # Local website setup
 
-Use Node 24 and pnpm. Work from apps/web. No migration runs on startup. The owner applies [001](../apps/web/migrations/001-private-inbox.sql), [002](../apps/web/migrations/002-auth.sql) and [003](../apps/web/migrations/003-private-links.sql), then [004](../apps/web/migrations/004-projects.sql) to a local SQLite file outside the checkout. Use a fresh disposable database for development. Never put an account database in a public directory.
+Use Node 24 and pnpm. Work from apps/web. No migration runs on startup. The owner applies [001](../apps/web/migrations/001-private-inbox.sql), [002](../apps/web/migrations/002-auth.sql), [003](../apps/web/migrations/003-private-links.sql), [004](../apps/web/migrations/004-projects.sql), and [005](../apps/web/migrations/005-workspace.sql) in order to a local SQLite file outside the checkout. Use a fresh disposable database for development. Never put an account database in a public directory.
 
 Copy [.env.example](../apps/web/.env.example) to .env.local. Set the absolute database path, the exact site origin without a trailing slash and a unique random secret. Use HTTPS outside loopback. Run `pnpm dev` locally. The showcase remains at /design-system.
 
@@ -24,5 +24,11 @@ node --env-file=.env.local scripts/project.mjs grant $project member@example.tes
 Select Studio in the project switcher. The selected project's members see saved titles and completions. Enter inserts a newline. Save with the button or Ctrl/Cmd+Enter. Link text stays in the local draft until removed. Use the personal Inbox for private link capture. A pending task must finish syncing before another rename. Conflicts show the server title alongside the local draft.
 
 To remove that member run `node --env-file=.env.local scripts/project.mjs revoke $project member@example.test`. Removal blocks server access immediately. The removed member loses local project data and unsent edits when access is checked again. A new grant starts fresh. This does not change the account or its other projects. The project owner cannot be removed with this command.
+
+## Workspace organization
+
+Migration 005 adds unified `tasks`, `project_sections`, `labels`, `task_labels`, `task_private_links`, and `workspace_receipts` tables alongside columns for nested personal projects. Each account receives a non-shareable Inbox project automatically on first workspace load. Use the sidebar (or navigation bottom sheet on phones) to add nested personal projects up to four levels deep, add sections inside projects, and filter tasks across accessible projects by label without moving them.
+
+Labels stay personal by default. On restricted shared projects, mark a label as shared only when project members should see it. Moving a task from Inbox or a personal project to a shared project requires removing link text from the title and description first; author-private links captured in Inbox remain owner-only. Task details support editing title, description, priority (`P1` to `P4`), section, labels, completion and reopening, and inline delete confirmation.
 
 See the [REST contract](openapi.yaml). The service uses database-backed per-minute limits shared across this small installation. It does not trust client forwarding headers. Before real users, test limits behind the home proxy and settle account recovery, retention, export, device cleanup, backups and restore reconciliation. Do not enable live use yet.
