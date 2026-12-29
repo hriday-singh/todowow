@@ -1,5 +1,7 @@
 # Checked planning tasks
 
+- [x] P05 · P0 [AUTO] 29 Dec 2026 · 496804b · [Planning review](research/12-planning-review.md). Verified all 114 row IDs, 249 outcomes and six cumulative coverage scenarios. No private account access.
+
 - [x] P04 · P0 [AUTO] 29 Dec 2026 · e32f819 · [Research handover](handovers/2026-12-29-research.md) and private walkthrough prompt. Verified 28 links, eight commit references and eight reports.
 - [x] D01b · P0 [AUTO] 29 Dec 2026 · 64f1eb1 · Recorded updated choices and verified all 114 original IDs, 249 outcomes and both thresholds.
 - [x] R06 · P0 [RESEARCH] 29 Dec 2026 · 9d9caae and 230147d · Checked SQLite and Google Calendar documentation. Host and phone tests remain open.
