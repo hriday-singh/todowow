@@ -1,5 +1,7 @@
 # Checked planning tasks
 
+- [x] D01b · P0 [AUTO] 29 Dec 2026 · 64f1eb1 · Recorded updated choices and verified all 114 original IDs, 249 outcomes and both thresholds.
+- [x] R06 · P0 [RESEARCH] 29 Dec 2026 · 9d9caae and 230147d · Checked SQLite and Google Calendar documentation. Host and phone tests remain open.
 - [x] D01a · P0 [AUTO] 29 Dec 2026 · 08962a0 · Saved seven decisions. Checked 103 of 114 threshold, 28 original gaps and 20 web team checks.
 - [x] R05 · P0 [RESEARCH] 29 Dec 2026 · 1a0a434 and 08962a0 · Verified team roles, insights and Outlook documentation. Live permissions and sync remain untested.
 - [x] R01 · P0 [RESEARCH] 29 Dec 2026 · 95b78aa and 34d3b25 · Reconciled 114 active and six retired Antigravity rows against 108 original checks. Owner scope and account-specific observations remain open.
