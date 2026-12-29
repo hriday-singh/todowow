@@ -2,7 +2,7 @@
 
 ## Right now
 
-29 December 2026. The [first website priorities and checks](RELEASE.md) are current. Both 90% targets apply long term. R04, D01, the [D02 architecture approval](ARCHITECTURE.md), D04b (focus timer, hierarchy and phone layouts) and D04 (ReUI with Base UI, warm vermilion branding and six starter components) are complete. Todoist is the sole visual reference. Next, build and review the D05 six-component light and dark showcase before starting application pages. The [research handover](handovers/2026-12-29-research.md), [owner decisions](DECISIONS.md), [release plan](RELEASE.md) and [both parity counts](PARITY.md) are current. The [Stash maintenance prompt](antigravity/STASH-MAINTENANCE.md) is ready for the owner to run separately.
+29 December 2026. The [first website priorities and checks](RELEASE.md) are current. Both 90% targets apply long term. R04, D01, the [D02 architecture approval](ARCHITECTURE.md), D04b (focus timer, hierarchy and phone layouts) and D04 (ReUI with Base UI, warm vermilion branding and six starter components) are complete. Todoist is the sole visual reference. The D05 six-component light and dark showcase is built and verified with tests, typecheck, lint, production build, Playwright at 320, 390 and 1280 px, and Better Design checks. Next, owner reviews and approves D05 before application pages start. Real Galaxy S23 FE hardware testing remains pending. The [research handover](handovers/2026-12-29-research.md), [owner decisions](DECISIONS.md), [release plan](RELEASE.md) and [both parity counts](PARITY.md) are current. The [Stash maintenance prompt](antigravity/STASH-MAINTENANCE.md) is ready for the owner to run separately.
 
 | ID | Priority | Owner | Outcome and check |
 | --- | --- | --- | --- |

@@ -1,0 +1,16 @@
+{
+  "name": "todowow",
+  "private": true,
+  "version": "0.1.0",
+  "packageManager": "pnpm@12.8.1",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @todowow/web dev",
+    "build": "pnpm --filter @todowow/web build",
+    "lint": "pnpm --filter @todowow/web lint",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test"
+  }
+}
