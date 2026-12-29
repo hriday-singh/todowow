@@ -2,7 +2,7 @@
 
 The [independent proposal](antigravity/03-sync.md) and [initial research](02-reliability.md) agree on the first experiment. Save an edit and its pending operation together, keep them through ordinary restarts, and send them to one permission-checked service. Use a PostgreSQL change feed, IndexedDB on the web and SQLite later on Windows. Test foreground catch-up first. A live notification channel can wait.
 
-This is a recommendation. No database, sync engine, retention period or external service has been approved.
+Historical proposal. The [server storage decision](10-server-storage.md) selects SQLite on the home server. Use one write transaction for publication. The PostgreSQL-specific comparison below applies if the database changes later.
 
 ## What the second pass changes
 
@@ -12,7 +12,7 @@ This is a recommendation. No database, sync engine, retention period or external
 | Can the feed reveal private activity? | Keep the global sequence internal. Return an opaque, account-bound cursor and generic wake-up hints. A teammate must see no private IDs, Stash changes or global count gaps. A newly granted project needs its current snapshot. After revocation deliver a targeted removal without returning old content. Test changes in membership between pages. |
 | Can independent edits replay together? | Yes, except where one depends on another. Send a new project before tasks that require it. Never replay a completion against a different recurrence. Require a stable operation ID, bind it to actor and payload, recheck current access before returning even a prior success, and reject mismatched reuse. |
 | What happens after a failed write? | Pause for reauthentication on 401, back off on [429](https://www.rfc-editor.org/rfc/rfc6585#section-4), refresh an expired cursor, and resolve version conflicts separately. A permanent validation rejection should block only dependent edits. Treating every 4xx alike would lose retries. |
-| Can a removed member export a draft? | **Owner decision.** The agent proposes local recovery. A queued edit can include existing shared content. Default to no raw export or replay after revocation. Remove shared data when the device learns of revocation. Consider recovery only for demonstrably separate, newly authored text if approved. Disconnected devices cannot learn of removal immediately. |
+| Can a removed member export a draft? | **Owner decision.** Discard affected edits without export. A queued edit can include existing shared content. Default to no raw export or replay after revocation. Remove shared data when the device learns of revocation. Disconnected devices cannot learn of removal immediately. |
 | Is a backup plus a revocation file sufficient? | Only if later removals can be established. A file captured alongside the old backup can miss the same changes. Keep external access closed until grants are independently reconciled or explicitly reapproved. Invalidate old sessions, change the sync generation and refresh authorized state. Reconcile stale operations before replay because the restored server may have lost their receipts. |
 | Does normal CouchDB compaction erase deletion history? | The comparison overstates this. [Compaction](https://docs.couchdb.org/en/stable/maintenance/compaction.html) and [explicit purge](https://docs.couchdb.org/en/stable/cluster/purging.html) are different. Evaluate replication on actual conflict and retention requirements. |
 
