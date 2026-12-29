@@ -1,5 +1,8 @@
 # Checked planning tasks
 
+- [x] D04a · P0 [AUTO] 29 Dec 2026 · 4ffdd02 · [Design system shortlist](design/systems.md) with live demos and 14 public example captures. Phone widths were simulated. No installation or device trial.
+- [x] D03 · P0 [TALK] 29 Dec 2026 · 23b8e7b · [Todoist selected](DECISIONS.md) as the sole visual reference. Other products can inform individual features.
+
 - [x] D03a · P0 [AUTO] 29 Dec 2026 · 2c6c757 · [Local comparison](design/direction.html) with 23 public images across ten products. Verified image files, view changes and widths from 320 to 1728 px. Owner choice remains open.
 - [x] D02 · P0 [TALK] 29 Dec 2026 · 622ba77 · [Architecture and four defaults](ARCHITECTURE.md#approval-points) approved. Backup destination still needed before installation.
 
