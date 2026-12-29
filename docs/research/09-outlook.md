@@ -1,6 +1,6 @@
 # Outlook Calendar · 29 December 2026
 
-The owner chose Outlook first. No Microsoft account was connected. The account type, sync direction and permission grant remain open.
+Superseded on 29 December by [Google Calendar](11-google-calendar.md). Keep this comparison for inventory coverage only. No Microsoft account was connected.
 
 ## What to reproduce
 
