@@ -1,6 +1,6 @@
 # Independent research prompts
 
-Briefs 01–08 were dispatched as independent Antigravity tasks on 29 December 2026. Each writes its own Markdown report under `docs/research/antigravity/`. No manual rerun is needed unless an assigned task fails. For a retry, paste the full individual brief into a fresh Antigravity conversation.
+Briefs 01–08 were completed and compared on 29 December 2026. Read the [current handover](../handovers/2026-12-29-research.md) and [research index](../research/README.md). The links below are the original assignments. No reruns are needed.
 
 - [01 · Inventory the Todoist product](01-parity.md)
 - [02 · Reconstruct dates, recurrence and reminders](02-dates.md)
@@ -13,6 +13,6 @@ Briefs 01–08 were dispatched as independent Antigravity tasks on 29 December 2
 
 [09 · Private walkthrough](09-private.md) is for one trusted session after sign-in. Skip it if Codex handles the walkthrough. Keep private material out of Git.
 
-[Stash repo agent](STASH-AGENT.md) goes in the separate Stash checkout. It asks for a compatibility check and contract proposal before either project changes. It can run alongside 05 and 06.
+The owner returned the [Stash investigation](STASH-AGENT.md). Read the [compatibility review](../research/06-stash-review.md). The owner handles changes in the separate Stash checkout.
 
 Compare reports by behavior, platform, plan, source date and reproducible test. Where results disagree, check a primary source or run a controlled test with synthetic data. Leave unknowns open. Bring the owner only decisions with a real trade-off, with a default and what changes if they choose differently.
