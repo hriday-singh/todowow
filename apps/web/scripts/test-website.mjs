@@ -130,6 +130,244 @@ async function editTitleViaPanel(page, before, after) {
   await button(page, "Edit " + after).waitFor();
 }
 
+async function checkProjectSharing(owner) {
+  const viewer = await client(390);
+  const editor = await client(1440);
+  try {
+    await enroll(viewer, "viewer@example.test");
+    await enroll(editor, "editor@example.test");
+
+    await owner.reload();
+    await synced(owner);
+
+    // Create personal project and nested child.
+    await button(owner, "Add project").click();
+    await owner.getByLabel("Project name", { exact: true }).fill("Share Alpha");
+    await owner.getByLabel("Description", { exact: true }).fill("Project ref https://example.test/proj");
+    await button(owner, "Create project").click();
+    await owner.getByRole("heading", { name: "Share Alpha", exact: true }).waitFor();
+    await synced(owner);
+
+    await button(owner, "Add project").click();
+    await owner.getByLabel("Project name", { exact: true }).fill("Private Child");
+    await owner.getByLabel("Parent project").click();
+    await owner.getByRole("radio", { name: /Share Alpha/ }).click();
+    await button(owner, "Create project").click();
+    await owner.getByRole("heading", { name: "Private Child", exact: true }).waitFor();
+    await synced(owner);
+
+    await selectProject(owner, "Share Alpha");
+
+    // Add section with URL, task with glued URL + desc URL, blocked www. task, and project image.
+    await button(owner, "Add section").click();
+    await owner.getByLabel("Section name", { exact: true }).fill("Research");
+    await owner.getByLabel("Description", { exact: true }).fill("Notes https://example.test/sec");
+    await button(owner, "Create section").click();
+    await synced(owner);
+
+    await owner.getByLabel("Task capture").fill("Readhttps://example.test/spec?v=2");
+    await button(owner, "Add task").click();
+    await synced(owner);
+    await button(owner, /Edit Read/).click();
+    await owner.getByLabel("Description", { exact: true }).fill("Details https://example.test/desc");
+    await button(owner, "Save changes").click();
+    await synced(owner);
+
+    await owner.getByLabel("Task capture").fill("Visit www.example.test");
+    await button(owner, "Add task").click();
+    await synced(owner);
+
+    const png = await owner.evaluate(() => {
+      const c = document.createElement("canvas");
+      c.width = c.height = 32;
+      c.getContext("2d").fillRect(0, 0, 16, 16);
+      return c.toDataURL().split(",")[1];
+    });
+    await button(owner, "Project images").click();
+    const imgPanel = owner.getByRole("region", { name: "Image attachments" });
+    const chooser = owner.waitForEvent("filechooser");
+    await button(imgPanel, "Attach image").click();
+    await (await chooser).setFiles({ name: "shot.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") });
+    await button(imgPanel, "Open preview for shot.png").waitFor();
+    await button(owner.getByRole("dialog", { name: "Project images" }), "Close").click();
+
+    // Open Share dialog: blocked item must prevent sending invitation.
+    await button(owner, "Share").click();
+    const shareDialog = owner.getByRole("dialog", { name: "Share project" });
+    await shareDialog.getByText("Resolve these items before sharing").waitFor();
+    await shareDialog.getByText(/1 sub-project stays private at the top level/).waitFor();
+    await shareDialog.getByText(/1 image: originals keep location and camera details/).waitFor();
+    assert.equal(await button(shareDialog, "Send invitation").isDisabled(), true);
+    await fits(owner);
+    await button(shareDialog, "Close").last().click();
+
+    // Fix blocked task title.
+    await button(owner, "Edit Visit www.example.test").click();
+    await owner.getByLabel("Title", { exact: true }).fill("Visit vendor office");
+    await button(owner, "Save changes").click();
+    await synced(owner);
+
+    // Re-open Share dialog, confirm URL review, invite Viewer and Editor.
+    await button(owner, "Share").click();
+    await shareDialog.getByText("Check word boundary").waitFor();
+    assert.equal(await button(shareDialog, "Send invitation").isDisabled(), true);
+    await shareDialog.getByRole("checkbox", { name: /Confirm moving these links/ }).click();
+    await shareDialog.getByLabel("Email address").fill("viewer@example.test");
+    await shareDialog.getByRole("radio", { name: /Viewer/ }).click();
+    await button(shareDialog, "Send invitation").click();
+    await shareDialog.getByText("viewer@example.test").waitFor();
+    await shareDialog.getByLabel("Email address").fill("editor@example.test");
+    await shareDialog.getByRole("radio", { name: /Editor/ }).click();
+    await button(shareDialog, "Send invitation").click();
+    await shareDialog.getByText("editor@example.test").waitFor();
+    await shareDialog.getByRole("link", { name: "https://example.test/proj" }).waitFor();
+    await shareDialog.getByRole("link", { name: "https://example.test/sec" }).waitFor();
+    await button(shareDialog, "Close").last().click();
+    await synced(owner);
+
+    // Verify nested child stayed personal and top-level in SQLite.
+    const childRow = db.prepare("SELECT kind, parent_id FROM projects WHERE name = 'Private Child'").get();
+    assert.equal(childRow.kind, "personal");
+    assert.equal(childRow.parent_id, null);
+
+    // Viewer accepts invitation on phone (390px) and verifies read-only access + download + leave.
+    await focus(viewer);
+    const nav = await navRoot(viewer);
+    await nav.getByRole("button", { name: /Invitations/ }).click();
+    const invDialog = viewer.getByRole("dialog", { name: "Project invitations" });
+    await invDialog.getByText("Share Alpha").waitFor();
+    await fits(viewer);
+    await button(invDialog, "Accept").click();
+    await invDialog.getByText("No pending invitations").waitFor();
+    await button(invDialog, "Close").last().click();
+    await synced(viewer);
+
+    await selectProject(viewer, "Share Alpha");
+    await viewer.getByText("Viewer", { exact: true }).waitFor();
+    await viewer.getByText("Read-only access.").waitFor();
+    assert.equal(await viewer.getByRole("textbox", { name: /Shared task/ }).count(), 0);
+    assert.equal(await button(viewer, "Add section").count(), 0);
+    await fits(viewer);
+
+    // Check task checkbox disabled and view across layouts.
+    const viewerCheck = viewer.getByRole("checkbox", { name: /Read.*read only/ });
+    assert.equal(await viewerCheck.isDisabled(), true);
+    for (const layoutName of ["Board", "Calendar", "Table", "List"]) {
+      await viewer.getByRole("tab", { name: layoutName, exact: true }).click();
+      await fits(viewer);
+    }
+
+    // Download original image as Viewer and verify read-only attachment panel.
+    await button(viewer, "Project images").click();
+    const viewerImgPanel = viewer.getByRole("region", { name: "Image attachments" });
+    assert.equal(await button(viewerImgPanel, "Attach image").count(), 0);
+    assert.equal(await button(viewerImgPanel, "Remove shot.png").count(), 0);
+    const dl = viewer.waitForEvent("download");
+    await button(viewerImgPanel, "Download original shot.png").click();
+    assert.deepEqual(readFileSync(await (await dl).path()), Buffer.from(png, "base64"));
+    await button(viewer.getByRole("dialog", { name: "Project images" }), "Close").click();
+
+    // Direct API write as Viewer must return 403 forbidden.
+    const viewerUserId = String(db.prepare('SELECT id FROM "user" WHERE email = ?').get("viewer@example.test").id);
+    const shareAlphaId = String(db.prepare("SELECT id FROM projects WHERE name = 'Share Alpha'").get().id);
+    const viewerGrantId = String(db.prepare("SELECT grant_id FROM project_grants WHERE project_id = ? AND user_id = ?").get(shareAlphaId, viewerUserId).grant_id);
+    const generation = String(db.prepare("SELECT generation FROM sync_state WHERE singleton = 1").get().generation);
+    const writeStatus = await viewer.evaluate(async ({ ownerId, generation, projectId, grantId }) => {
+      const res = await fetch("/api/workspace/operations", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          scope: { ownerId, generation, projectId, grantId },
+          operation: { id: crypto.randomUUID(), kind: "task.create", taskId: crypto.randomUUID(), projectId, title: "Blocked" },
+        }),
+      });
+      return { status: res.status, body: await res.json() };
+    }, { ownerId: viewerUserId, generation, projectId: shareAlphaId, grantId: viewerGrantId });
+    assert.equal(writeStatus.status, 403);
+    assert.deepEqual(writeStatus.body, { error: "forbidden" });
+
+    // Record private Focus session as Viewer, then leave project -> focus unlinked.
+    await button(viewer, "View Read").click();
+    await button(viewer, "Start focus").click();
+    await viewer.getByRole("tab", { name: "Stopwatch", exact: true }).click();
+    await button(viewer, "Start stopwatch").click();
+    await viewer.waitForTimeout(1100);
+    await button(viewer, "Pause stopwatch").click();
+    await button(viewer, "Save session").click();
+    await synced(viewer);
+
+    await button(viewer, "Project access").click();
+    const accessDialog = viewer.getByRole("dialog", { name: "Project access" });
+    await accessDialog.getByText("Viewer (read only)").waitFor();
+    await button(accessDialog, "Leave project").click();
+    await button(accessDialog, "Confirm leave").click();
+    await accessDialog.waitFor({ state: "detached" });
+    await synced(viewer);
+    assert.equal(db.prepare("SELECT task_id FROM focus_sessions WHERE owner_id = ?").get(viewerUserId).task_id, null);
+
+    // Editor accepts, goes offline, queues edit + image; owner removes & re-invites; old drafts must purge!
+    await focus(editor);
+    const editorNav = await navRoot(editor);
+    await editorNav.getByRole("button", { name: /Invitations/ }).click();
+    const edInvDialog = editor.getByRole("dialog", { name: "Project invitations" });
+    await button(edInvDialog, "Accept").click();
+    await edInvDialog.getByText("No pending invitations").waitFor();
+    await button(edInvDialog, "Close").last().click();
+    await synced(editor);
+    await selectProject(editor, "Share Alpha");
+
+    await editor.context().setOffline(true);
+    await editor.getByText(/Offline/).waitFor();
+    await button(editor, "Edit Visit vendor office").click();
+    await editor.getByLabel("Title", { exact: true }).fill("Offline editor change");
+    await button(editor, "Save changes").click();
+    await button(editor, "Project images").click();
+    const edImgPanel = editor.getByRole("region", { name: "Image attachments" });
+    await edImgPanel.evaluate((node, png) => {
+      const data = new DataTransfer();
+      data.items.add(new File([Uint8Array.from(atob(png), ch => ch.charCodeAt(0))], "offline.png", { type: "image/png" }));
+      node.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+    }, png);
+    await button(editor.getByRole("dialog", { name: "Share original image?" }), "Share original").click();
+    await edImgPanel.getByText("Queued", { exact: true }).waitFor();
+    await button(editor.getByRole("dialog", { name: "Project images" }), "Close").click();
+
+    // Owner removes Editor and sends a fresh invitation.
+    await button(owner, "Share").click();
+    const edRow = shareDialog.locator("li").filter({ hasText: "editor@example.test" });
+    await button(edRow, "Remove").click();
+    await button(edRow, "Confirm remove").click();
+    await edRow.waitFor({ state: "detached" });
+    await shareDialog.getByLabel("Email address").fill("editor@example.test");
+    await shareDialog.getByRole("radio", { name: /Editor/ }).click();
+    await button(shareDialog, "Send invitation").click();
+    await shareDialog.getByText("editor@example.test", { exact: true }).waitFor();
+    await button(shareDialog, "Close").last().click();
+
+    // Editor reconnects -> old grant & offline edit/image purged even after re-accepting.
+    await editor.context().setOffline(false);
+    await focus(editor);
+    await synced(editor);
+    const reNav = await navRoot(editor);
+    await reNav.getByRole("button", { name: /Invitations/ }).click();
+    await button(editor.getByRole("dialog", { name: "Project invitations" }), "Accept").click();
+    await button(editor.getByRole("dialog", { name: "Project invitations" }), "Close").last().click();
+    await synced(editor);
+    await selectProject(editor, "Share Alpha");
+    await editor.getByText("Visit vendor office").waitFor();
+    assert.equal(await editor.getByText("Offline editor change").count(), 0);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM attachments WHERE name = 'offline.png'").get().n, 0);
+
+    await noVisibleAlerts(owner);
+    await noVisibleAlerts(viewer);
+    await noVisibleAlerts(editor);
+    console.log("PASS personal project sharing, URL review, Viewer/Editor roles, downloads, leave and offline revocation purge");
+  } finally {
+    await viewer.context().close();
+    await editor.context().close();
+  }
+}
+
 async function checkAttachments(owner, member) {
   const cli = (...args) => execFileSync(process.execPath, ["scripts/project.mjs", ...args], { env, encoding: "utf8" }).trim();
   const shared = cli("create", "Image review", email);
@@ -1478,7 +1716,7 @@ async function checkTableAndFocus(owner, member) {
 }
 
 try {
-  for (const migration of ["001-private-inbox", "002-auth", "003-private-links", "004-projects", "005-workspace", "006-scheduling", "007-views-and-subtasks", "008-table-and-focus", "009-attachments"]) {
+  for (const migration of ["001-private-inbox", "002-auth", "003-private-links", "004-projects", "005-workspace", "006-scheduling", "007-views-and-subtasks", "008-table-and-focus", "009-attachments", "010-project-sharing"]) {
     db.exec(readFileSync("migrations/" + migration + ".sql", "utf8"));
   }
   server = spawn(
@@ -1593,6 +1831,7 @@ try {
   await checkViewsAndSubtasks(desktop, phone);
   await checkTableAndFocus(desktop, phone);
   await checkAttachments(desktop, phone);
+  await checkProjectSharing(desktop);
   assert.deepEqual(errors, []);
 } finally {
   await browser?.close();

@@ -1,0 +1,490 @@
+import { createHash, randomUUID } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
+import {
+  extractUrlsFromText,
+  MAX_DESCRIPTION_LENGTH,
+  MAX_SHARED_TITLE_LENGTH,
+  SHARED_LINK_PATTERN,
+  validDescription,
+  validPrivateUrls,
+  validSharedTitle,
+  type InboxScope,
+  type ProjectScope,
+} from "@todowow/shared";
+import { checkGrant, checkInboxScope } from "./workspace";
+
+const UUID_V4 = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+const HEX_64 = /^[a-f0-9]{64}$/;
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const CONTROL_PATTERN = /[\p{Cc}\u2028\u2029]/u;
+const LONE_SURROGATE_PATTERN = /[\ud800-\udfff]/u;
+const PAGE_SIZE = 50;
+
+type ShareRole = "viewer" | "editor";
+type ShareTarget = "project" | "section" | "task";
+type ShareField = "title" | "description";
+
+type Edit = {
+  target: ShareTarget;
+  id: string;
+  field: ShareField;
+  label: string;
+  original: string;
+  text: string;
+  urls: string[];
+  ambiguous: boolean;
+};
+
+type BlockedItem = {
+  target: ShareTarget;
+  id: string;
+  field: ShareField;
+  label: string;
+  reason: string;
+};
+
+type Person = {
+  id: string;
+  email: string;
+  role: ShareRole;
+  pending: boolean;
+};
+
+function hasExactKeys(record: Record<string, unknown>, expected: string[]): boolean {
+  const keys = Object.keys(record);
+  return keys.length === expected.length && expected.every(key => Object.hasOwn(record, key));
+}
+
+function hasOnlyKeys(record: Record<string, unknown>, allowed: string[]): boolean {
+  const allowedSet = new Set(allowed);
+  return Object.keys(record).every(key => allowedSet.has(key));
+}
+
+function isUuidV4(value: unknown): value is string {
+  return typeof value === "string" && UUID_V4.test(value);
+}
+
+function isUniqueConstraintError(error: unknown): boolean {
+  if (!error || typeof error !== "object" || !("errcode" in error)) return false;
+  const code = Number((error as { errcode: unknown }).errcode);
+  return code === 1555 || code === 2067 || code === 19;
+}
+
+function parseOffset(body: Record<string, unknown>): number {
+  if (!Object.hasOwn(body, "offset")) return 0;
+  const value = body.offset;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+    throw new Error("Invalid");
+  }
+  return value;
+}
+
+function parseEmail(value: unknown): string {
+  if (
+    typeof value !== "string" ||
+    CONTROL_PATTERN.test(value) ||
+    LONE_SURROGATE_PATTERN.test(value)
+  ) {
+    throw new Error("Invalid");
+  }
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 254 || !EMAIL_PATTERN.test(trimmed)) {
+    throw new Error("Invalid");
+  }
+  return trimmed;
+}
+
+function parseStoredUrls(raw: unknown): string[] {
+  if (raw === null || raw === undefined) return [];
+  try {
+    const parsed = JSON.parse(String(raw));
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function blockedReason(
+  field: ShareField,
+  text: string,
+  candidatesCount: number,
+  mergedLinksValid: boolean,
+): string {
+  if (!mergedLinksValid) {
+    return "Private link limit would be exceeded.";
+  }
+  if (field === "title" && text.length > MAX_SHARED_TITLE_LENGTH) {
+    return "Text is too long for a shared project.";
+  }
+  if (field === "description" && text.length > MAX_DESCRIPTION_LENGTH) {
+    return "Text is too long for a shared project.";
+  }
+  if (SHARED_LINK_PATTERN.test(text) || candidatesCount === 0) {
+    return "Contains a link that cannot be separated automatically.";
+  }
+  return "Contains characters that are not allowed in a shared project.";
+}
+
+function review(
+  db: DatabaseSync,
+  scope: ProjectScope,
+  name: string,
+  description: string,
+  kind: string,
+  version: number,
+) {
+  const { projectId, ownerId } = scope;
+  const edits: Edit[] = [];
+  const blockedItems: BlockedItem[] = [];
+  const readTaskLinks = db.prepare(
+    "SELECT urls FROM task_private_links WHERE task_id = ? AND owner_id = ?",
+  );
+
+  function inspect(
+    target: ShareTarget,
+    id: string,
+    label: string,
+    field: ShareField,
+    value: string,
+  ) {
+    const failsSharedRule =
+      SHARED_LINK_PATTERN.test(value) ||
+      (field === "title" ? !validSharedTitle(value) : !validDescription(value, false));
+    if (!failsSharedRule) return;
+
+    const { cleanedText, candidates } = extractUrlsFromText(value);
+    const urls = candidates.map(item => item.url);
+    const text = field === "title" && !cleanedText.trim() ? "Saved link" : cleanedText;
+    const textValid =
+      field === "title" ? validSharedTitle(text) : validDescription(text, false);
+
+    let mergedLinksValid = true;
+    if (target === "task" && urls.length > 0) {
+      const previous = readTaskLinks.get(id, ownerId);
+      const merged = [...new Set<string>([...parseStoredUrls(previous?.urls), ...urls])];
+      mergedLinksValid = validPrivateUrls(merged, text.length > 0 ? text : " ");
+    }
+
+    if (!textValid || !mergedLinksValid) {
+      blockedItems.push({
+        target,
+        id,
+        field,
+        label,
+        reason: blockedReason(field, text, candidates.length, mergedLinksValid),
+      });
+      return;
+    }
+
+    edits.push({
+      target,
+      id,
+      field,
+      label,
+      original: value,
+      text,
+      urls,
+      ambiguous: candidates.some(item => item.ambiguousBoundary),
+    });
+  }
+
+  inspect("project", projectId, name, "description", description);
+  for (const row of db
+    .prepare("SELECT id, name, description FROM project_sections WHERE project_id = ? ORDER BY id")
+    .iterate(projectId)) {
+    inspect("section", String(row.id), String(row.name), "description", String(row.description));
+  }
+  for (const row of db
+    .prepare("SELECT id, title, description FROM tasks WHERE project_id = ? AND deleted = 0 ORDER BY id")
+    .iterate(projectId)) {
+    inspect("task", String(row.id), String(row.title), "title", String(row.title));
+    inspect("task", String(row.id), String(row.title), "description", String(row.description));
+  }
+
+  const images = db.prepare(`
+    SELECT a.id FROM attachments a
+    LEFT JOIN tasks t ON a.task_id = t.id
+    WHERE a.project_id = ? AND a.removed = 0 AND (a.task_id IS NULL OR t.deleted = 0)
+    ORDER BY a.id
+  `).all(projectId);
+
+  const rawPeople = db.prepare(`
+    SELECT g.grant_id AS id, u.email AS email, g.role AS role, 0 AS pending
+    FROM project_grants g
+    JOIN "user" u ON g.user_id = u.id
+    WHERE g.project_id = ? AND g.user_id <> ?
+    UNION ALL
+    SELECT i.id AS id, u.email AS email, i.role AS role, 1 AS pending
+    FROM project_invitations i
+    JOIN "user" u ON i.recipient = u.id
+    WHERE i.project_id = ?
+    ORDER BY email COLLATE NOCASE, id
+  `).all(projectId, ownerId, projectId);
+
+  const people: Person[] = rawPeople.map(row => ({
+    id: String(row.id),
+    email: String(row.email),
+    role: row.role === "viewer" ? "viewer" : "editor",
+    pending: Number(row.pending) === 1,
+  }));
+
+  const detachedRow = db.prepare(
+    "SELECT COUNT(*) AS count FROM projects WHERE parent_id = ? AND owner_id = ?",
+  ).get(projectId, ownerId);
+  const detachedSubprojects = kind === "personal" ? Number(detachedRow?.count ?? 0) : 0;
+
+  const blocked = blockedItems[0]?.label ?? "";
+  const confirmation = createHash("sha256")
+    .update(
+      JSON.stringify([
+        scope.grantId,
+        kind,
+        version,
+        name,
+        edits,
+        blockedItems,
+        images.map(row => String(row.id)),
+        people,
+        detachedSubprojects,
+      ]),
+    )
+    .digest("hex");
+
+  return {
+    edits,
+    blocked,
+    blockedItems,
+    images: images.length,
+    people,
+    detachedSubprojects,
+    confirmation,
+  };
+}
+
+function privatize(db: DatabaseSync, scope: ProjectScope, edits: Edit[]) {
+  const now = new Date().toISOString();
+  for (const { target, id, field, text, urls } of edits) {
+    if (target === "task") {
+      if (urls.length > 0) {
+        const previous = db
+          .prepare("SELECT urls FROM task_private_links WHERE task_id = ? AND owner_id = ?")
+          .get(id, scope.ownerId);
+        const links = [...new Set<string>([...parseStoredUrls(previous?.urls), ...urls])];
+        db.prepare(`
+          INSERT INTO task_private_links(owner_id, task_id, urls) VALUES (?, ?, ?)
+          ON CONFLICT(owner_id, task_id) DO UPDATE SET urls = excluded.urls
+        `).run(scope.ownerId, id, JSON.stringify(links));
+      }
+      if (field === "title") {
+        db.prepare(
+          "UPDATE tasks SET title = ?, title_version = title_version + 1, updated_at = ? WHERE id = ?",
+        ).run(text, now, id);
+      } else {
+        db.prepare(
+          "UPDATE tasks SET description = ?, description_version = description_version + 1, updated_at = ? WHERE id = ?",
+        ).run(text, now, id);
+      }
+    } else {
+      const insertLink = db.prepare(
+        "INSERT OR IGNORE INTO project_private_links (project_id, owner_id, url) VALUES (?, ?, ?)",
+      );
+      for (const url of urls) {
+        insertLink.run(scope.projectId, scope.ownerId, url);
+      }
+      if (target === "project") {
+        db.prepare("UPDATE projects SET description = ?, version = version + 1 WHERE id = ?").run(
+          text,
+          id,
+        );
+      } else {
+        db.prepare(
+          "UPDATE project_sections SET description = ?, version = version + 1 WHERE id = ?",
+        ).run(text, id);
+      }
+    }
+  }
+}
+
+function execute(
+  db: DatabaseSync,
+  actor: string,
+  scope: InboxScope | ProjectScope,
+  body: Record<string, unknown>,
+) {
+  const action = body.action;
+  if (typeof action !== "string") throw new Error("Invalid");
+
+  if (!("projectId" in scope)) {
+    if (action === "invitations") {
+      if (!hasOnlyKeys(body, ["scope", "action", "offset"])) throw new Error("Invalid");
+      const offset = parseOffset(body);
+      const rows = db.prepare(`
+        SELECT i.id, i.role, p.name, u.email
+        FROM project_invitations i
+        JOIN projects p ON p.id = i.project_id
+        JOIN "user" u ON u.id = p.owner_id
+        WHERE i.recipient = ?
+        ORDER BY i.id
+        LIMIT 51 OFFSET ?
+      `).all(actor, offset);
+      return {
+        items: rows.slice(0, PAGE_SIZE).map(row => ({
+          id: String(row.id),
+          role: (row.role === "viewer" ? "viewer" : "editor") as ShareRole,
+          name: String(row.name),
+          email: String(row.email),
+        })),
+        more: rows.length > PAGE_SIZE,
+      };
+    }
+
+    if (action === "accept" || action === "decline") {
+      if (!hasExactKeys(body, ["scope", "action", "id"]) || !isUuidV4(body.id)) {
+        throw new Error("Invalid");
+      }
+      const invite = db
+        .prepare("DELETE FROM project_invitations WHERE id = ? AND recipient = ? RETURNING project_id, role")
+        .get(body.id, actor);
+      if (!invite) throw new Error("Conflict");
+      if (action === "accept") {
+        const existingGrant = db
+          .prepare("SELECT 1 FROM project_grants WHERE project_id = ? AND user_id = ?")
+          .get(invite.project_id, actor);
+        if (existingGrant) throw new Error("Conflict");
+        db.prepare(
+          "INSERT INTO project_grants(project_id, user_id, grant_id, role) VALUES (?, ?, ?, ?)",
+        ).run(invite.project_id, actor, randomUUID(), invite.role);
+      }
+      return { ok: true };
+    }
+
+    throw new Error("Invalid");
+  }
+
+  const { projectId, grantId } = scope;
+  checkGrant(db, actor, projectId, grantId);
+  const project = db
+    .prepare("SELECT owner_id, name, description, kind, version FROM projects WHERE id = ?")
+    .get(projectId);
+  if (!project || (project.kind !== "personal" && project.kind !== "restricted")) {
+    throw new Error("Invalid");
+  }
+
+  if (project.owner_id !== actor) {
+    if (action !== "leave") throw new Error("ReadOnly");
+    if (!hasExactKeys(body, ["scope", "action"])) throw new Error("Invalid");
+    db.prepare("DELETE FROM project_grants WHERE grant_id = ? AND project_id = ? AND user_id = ?").run(
+      grantId,
+      projectId,
+      actor,
+    );
+    return { ok: true };
+  }
+
+  if (action === "leave") {
+    throw new Error("Invalid");
+  }
+
+  if (action === "remove") {
+    if (!hasExactKeys(body, ["scope", "action", "id"]) || !isUuidV4(body.id)) {
+      throw new Error("Invalid");
+    }
+    const removed =
+      db.prepare("DELETE FROM project_grants WHERE project_id = ? AND grant_id = ? AND user_id <> ?")
+        .run(projectId, body.id, actor).changes ||
+      db.prepare("DELETE FROM project_invitations WHERE project_id = ? AND id = ?")
+        .run(projectId, body.id).changes;
+    if (!removed) throw new Error("Conflict");
+    return { ok: true };
+  }
+
+  const kind = String(project.kind);
+  const version = Number(project.version);
+  const name = String(project.name);
+  const description = String(project.description);
+
+  if (action === "review") {
+    if (!hasOnlyKeys(body, ["scope", "action", "offset"])) throw new Error("Invalid");
+    const offset = parseOffset(body);
+    const page = <T>(rows: T[]) => ({
+      items: rows.slice(offset, offset + PAGE_SIZE),
+      more: rows.length > offset + PAGE_SIZE,
+    });
+    const result = review(db, scope, name, description, kind, version);
+    const links = db.prepare(
+      "SELECT url FROM project_private_links WHERE project_id = ? AND owner_id = ? ORDER BY url LIMIT 51 OFFSET ?",
+    ).all(projectId, actor, offset);
+    const peoplePage = page(result.people);
+    const editsPage = page(result.edits);
+    const blockedPage = page(result.blockedItems);
+    return {
+      confirmation: result.confirmation,
+      images: result.images,
+      blocked: result.blocked,
+      blockedItems: blockedPage.items,
+      detachedSubprojects: result.detachedSubprojects,
+      people: peoplePage.items,
+      edits: editsPage.items,
+      links: links.slice(0, PAGE_SIZE).map(row => String(row.url)),
+      more: peoplePage.more || editsPage.more || blockedPage.more || links.length > PAGE_SIZE,
+    };
+  }
+
+  if (action === "invite") {
+    if (!hasExactKeys(body, ["scope", "action", "email", "role", "confirmation"])) {
+      throw new Error("Invalid");
+    }
+    const email = parseEmail(body.email);
+    const role = body.role;
+    const confirmation = body.confirmation;
+    if ((role !== "viewer" && role !== "editor") || typeof confirmation !== "string" || !HEX_64.test(confirmation)) {
+      throw new Error("Invalid");
+    }
+    const result = review(db, scope, name, description, kind, version);
+    if (result.blocked || result.confirmation !== confirmation) {
+      throw new Error("Conflict");
+    }
+    const user = db.prepare('SELECT id FROM "user" WHERE email = ? COLLATE NOCASE').get(email);
+    if (
+      !user ||
+      String(user.id) === actor ||
+      result.people.some(row => row.email.toLowerCase() === email.toLowerCase())
+    ) {
+      throw new Error("UnavailableRecipient");
+    }
+    privatize(db, scope, result.edits);
+    if (kind === "personal") {
+      db.prepare(
+        "UPDATE projects SET parent_id = NULL, version = version + 1 WHERE parent_id = ? AND owner_id = ?",
+      ).run(projectId, actor);
+      db.prepare(
+        "UPDATE projects SET kind = 'restricted', parent_id = NULL, version = version + 1 WHERE id = ? AND kind = 'personal'",
+      ).run(projectId);
+    }
+    db.prepare(
+      "INSERT INTO project_invitations (id, project_id, recipient, role) VALUES (?, ?, ?, ?)",
+    ).run(randomUUID(), projectId, String(user.id), role);
+    return { ok: true };
+  }
+
+  throw new Error("Invalid");
+}
+
+export function shareProject(
+  db: DatabaseSync,
+  actor: string,
+  scope: InboxScope | ProjectScope,
+  body: Record<string, unknown>,
+) {
+  db.exec(body.action === "review" || body.action === "invitations" ? "BEGIN" : "BEGIN IMMEDIATE");
+  try {
+    checkInboxScope(db, actor, scope);
+    const result = execute(db, actor, scope, body);
+    db.exec("COMMIT");
+    return result;
+  } catch (error) {
+    db.exec("ROLLBACK");
+    if (isUniqueConstraintError(error)) throw new Error("Conflict");
+    throw error;
+  }
+}

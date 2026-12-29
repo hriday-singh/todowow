@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AlertTriangle,
   CalendarCheck,
@@ -10,6 +10,7 @@ import {
   Clock,
   FolderPlus,
   Lock,
+  Mail,
   Menu,
   Paperclip,
   Pencil,
@@ -17,6 +18,7 @@ import {
   RefreshCw,
   Tag,
   Timer,
+  Users,
 } from "lucide-react";
 import {
   addCivilDays,
@@ -58,11 +60,26 @@ import { useWorkspace } from "@/hooks/use-workspace";
 import { useAttachments, useAttachmentSync } from "@/hooks/use-attachments";
 import { AttachmentPanel } from "./ds/AttachmentPanel";
 import { visibleWorkspaceTasks, type LocalWorkspaceProject } from "@/lib/workspace";
+import { syncQueuedAttachments } from "@/lib/attachments";
+import {
+  fetchInvitations,
+  fetchShareReview,
+  leaveSharedProject,
+  removeProjectAccess,
+  respondToInvitation,
+  sendProjectInvitation,
+  ShareApiError,
+  type ProjectInvitation,
+  type ShareReviewResult,
+  type ShareRole,
+} from "@/lib/sharing";
 import { ReactiveIcon } from "./icons";
 import {
   BoardView,
   CalendarView,
   FocusTimerStrip,
+  InvitationsDialog,
+  ProjectSharingDialog,
   TableView,
   WorkspaceViewBar,
   type BoardCardNode,
@@ -100,6 +117,14 @@ const LABEL_COLOR_TEXT: Record<LabelColor, string> = {
 
 function isSharedProject(project: WorkspaceProjectGrant | undefined): boolean {
   return project?.kind === "restricted" || project?.kind === "team";
+}
+
+function isViewerProject(project: WorkspaceProjectGrant | undefined): boolean {
+  return project?.role === "viewer";
+}
+
+function isProjectOwner(project: WorkspaceProjectGrant | undefined, ownerId: string): boolean {
+  return Boolean(project && project.ownerId === ownerId);
 }
 
 function getLiveOpenCount(project: LocalWorkspaceProject): number {
@@ -281,6 +306,7 @@ function toShowcaseTask(
       .filter((name): name is string => Boolean(name)),
     shared: isSharedProject(project),
     hasPrivateLink: Boolean(task.privateUrls?.length),
+    readOnly: Boolean(task.readOnly || isViewerProject(project)),
     subtasks: [],
   };
 }
@@ -666,7 +692,13 @@ function Images({ scope, project, taskId }: {
   }), [scope, projectId, grantId, taskId]);
   const waiting = project.creating || project.pending.some(op => op.kind === "task.create" && op.taskId === taskId);
   const controls = useAttachments(target, waiting);
-  return <AttachmentPanel controls={controls} shared={isSharedProject(project)} />;
+  return (
+    <AttachmentPanel
+      controls={controls}
+      shared={isSharedProject(project)}
+      readOnly={isViewerProject(project)}
+    />
+  );
 }
 
 export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
@@ -716,6 +748,18 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
   const [focusError, setFocusError] = useState("");
   const [focusHistoryOpen, setFocusHistoryOpen] = useState(false);
   const [imageGrant, setImageGrant] = useState<string | null>(null);
+  const [sharingGrantId, setSharingGrantId] = useState<string | null>(null);
+  const [shareReview, setShareReview] = useState<ShareReviewResult | null>(null);
+  const [shareLoading, setShareLoading] = useState(false);
+  const [shareError, setShareError] = useState<string | null>(null);
+  const [invitationsOpen, setInvitationsOpen] = useState(false);
+  const [invitations, setInvitations] = useState<ProjectInvitation[] | null>(null);
+  const [invitationsLoading, setInvitationsLoading] = useState(false);
+  const [invitationsError, setInvitationsError] = useState<string | null>(null);
+  const [viewerCollapsedSections, setViewerCollapsedSections] = useState<Record<string, boolean>>({});
+  const [online, setOnline] = useState(() =>
+    typeof navigator === "undefined" ? true : navigator.onLine,
+  );
   const [detailTarget, setDetailTarget] = useState<{ grantId: string; taskId: string } | null>(null);
   const [dialogMode, setDialogMode] = useState<ProjectDialogProps["mode"] | null>(null);
   const [anchorDateByView, setAnchorDateByView] = useState<Record<string, string>>({});
@@ -729,6 +773,281 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
     [projects],
   );
   useAttachmentSync(scope, activeProjects);
+
+  useEffect(() => {
+    const syncOnline = () => setOnline(navigator.onLine);
+    window.addEventListener("online", syncOnline);
+    window.addEventListener("offline", syncOnline);
+    return () => {
+      window.removeEventListener("online", syncOnline);
+      window.removeEventListener("offline", syncOnline);
+    };
+  }, []);
+
+  const loadInvitations = useCallback(async () => {
+    if (typeof navigator !== "undefined" && !navigator.onLine) return;
+    setInvitationsLoading(true);
+    setInvitationsError(null);
+    try {
+      const items = await fetchInvitations(scope);
+      setInvitations(items);
+    } catch (caught) {
+      if (caught instanceof ShareApiError && caught.kind === "session") {
+        onSignedOut();
+        return;
+      }
+      setInvitationsError(
+        caught instanceof Error && caught.message.trim().length > 0
+          ? caught.message
+          : "Could not load invitations. Try again.",
+      );
+    } finally {
+      setInvitationsLoading(false);
+    }
+  }, [scope, onSignedOut]);
+
+  useEffect(() => {
+    let active = true;
+    const refresh = () => {
+      if (typeof navigator !== "undefined" && !navigator.onLine) return;
+      void fetchInvitations(scope).then(
+        items => {
+          if (!active) return;
+          setInvitations(items);
+          setInvitationsError(null);
+        },
+        caught => {
+          if (!active) return;
+          if (caught instanceof ShareApiError && caught.kind === "session") {
+            onSignedOut();
+            return;
+          }
+          setInvitationsError(
+            caught instanceof Error && caught.message.trim().length > 0
+              ? caught.message
+              : "Could not load invitations. Try again.",
+          );
+        },
+      );
+    };
+    refresh();
+    const timer = window.setInterval(() => {
+      if (!document.hidden && navigator.onLine) refresh();
+    }, 30_000);
+    const handleResume = () => {
+      if (!document.hidden && navigator.onLine) refresh();
+    };
+    window.addEventListener("focus", handleResume);
+    window.addEventListener("online", handleResume);
+    document.addEventListener("visibilitychange", handleResume);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", handleResume);
+      window.removeEventListener("online", handleResume);
+      document.removeEventListener("visibilitychange", handleResume);
+    };
+  }, [scope, onSignedOut]);
+
+  const sharingProject = useMemo(
+    () => (sharingGrantId ? projects.find(project => project.grantId === sharingGrantId) : undefined),
+    [projects, sharingGrantId],
+  );
+  const sharingIsOwner = isProjectOwner(sharingProject, scope.ownerId);
+  const sharingHasUnsynced = Boolean(
+    sharingProject && (sharingProject.creating || sharingProject.pending.length > 0),
+  );
+
+  const loadShareReview = useCallback(
+    async (project: LocalWorkspaceProject) => {
+      if (!online || project.creating || project.pending.length > 0) return;
+      setShareLoading(true);
+      setShareError(null);
+      try {
+        const result = await fetchShareReview({
+          ...scope,
+          projectId: project.projectId,
+          grantId: project.grantId,
+        });
+        setShareReview(result);
+      } catch (caught) {
+        if (caught instanceof ShareApiError && caught.kind === "session") {
+          onSignedOut();
+          return;
+        }
+        if (caught instanceof ShareApiError && caught.kind === "revoked") {
+          setSharingGrantId(null);
+          setShareReview(null);
+          retry();
+          return;
+        }
+        setShareError(
+          caught instanceof Error && caught.message.trim().length > 0
+            ? caught.message
+            : "Could not load sharing details. Try again.",
+        );
+      } finally {
+        setShareLoading(false);
+      }
+    },
+    [online, onSignedOut, retry, scope],
+  );
+
+  const sharingProjectId = sharingProject?.projectId ?? null;
+  const sharingProjectGrantId = sharingProject?.grantId ?? null;
+  const sharingProjectVersion = sharingProject?.version ?? 0;
+
+  useEffect(() => {
+    if (!sharingProjectId || !sharingProjectGrantId || !sharingIsOwner || !online || sharingHasUnsynced) {
+      return;
+    }
+    let active = true;
+    void fetchShareReview({
+      ...scope,
+      projectId: sharingProjectId,
+      grantId: sharingProjectGrantId,
+    }).then(
+      result => {
+        if (!active) return;
+        setShareReview(result);
+        setShareError(null);
+        setShareLoading(false);
+      },
+      caught => {
+        if (!active) return;
+        setShareLoading(false);
+        if (caught instanceof ShareApiError && caught.kind === "session") {
+          onSignedOut();
+          return;
+        }
+        if (caught instanceof ShareApiError && caught.kind === "revoked") {
+          setSharingGrantId(null);
+          setShareReview(null);
+          retry();
+          return;
+        }
+        setShareError(
+          caught instanceof Error && caught.message.trim().length > 0
+            ? caught.message
+            : "Could not load sharing details. Try again.",
+        );
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [online, onSignedOut, retry, scope, sharingHasUnsynced, sharingIsOwner, sharingProjectGrantId, sharingProjectId, sharingProjectVersion]);
+
+  const handleOpenSharing = (project: LocalWorkspaceProject) => {
+    const ownerView = isProjectOwner(project, scope.ownerId);
+    const syncedNow = online && !project.creating && project.pending.length === 0;
+    setShareReview(null);
+    setShareError(null);
+    setShareLoading(ownerView && syncedNow);
+    setSharingGrantId(project.grantId);
+  };
+
+  const handleInviteMember = async (input: {
+    email: string;
+    role: ShareRole;
+    confirmation: string;
+  }) => {
+    if (!sharingProject) return;
+    try {
+      await sendProjectInvitation(
+        { ...scope, projectId: sharingProject.projectId, grantId: sharingProject.grantId },
+        input,
+      );
+      retry();
+      await loadShareReview(sharingProject);
+    } catch (caught) {
+      if (caught instanceof ShareApiError && caught.kind === "session") {
+        onSignedOut();
+        return;
+      }
+      if (caught instanceof ShareApiError && caught.kind === "revoked") {
+        setSharingGrantId(null);
+        retry();
+        return;
+      }
+      if (caught instanceof ShareApiError && caught.kind === "conflict") {
+        await loadShareReview(sharingProject);
+        throw new Error(
+          "This project changed while you were reviewing it. Check the updated review and try again.",
+        );
+      }
+      throw caught;
+    }
+  };
+
+  const handleRemoveMember = async (id: string) => {
+    if (!sharingProject) return;
+    try {
+      await removeProjectAccess(
+        { ...scope, projectId: sharingProject.projectId, grantId: sharingProject.grantId },
+        id,
+      );
+      retry();
+      await loadShareReview(sharingProject);
+    } catch (caught) {
+      if (caught instanceof ShareApiError && caught.kind === "session") {
+        onSignedOut();
+        return;
+      }
+      if (caught instanceof ShareApiError && caught.kind === "revoked") {
+        setSharingGrantId(null);
+        retry();
+        return;
+      }
+      throw caught;
+    }
+  };
+
+  const handleLeaveSharedProject = async () => {
+    if (!sharingProject) return;
+    try {
+      await leaveSharedProject({
+        ...scope,
+        projectId: sharingProject.projectId,
+        grantId: sharingProject.grantId,
+      });
+      setSharingGrantId(null);
+      setShareReview(null);
+      await syncQueuedAttachments(scope, { projects: activeProjects }).catch(() => {});
+      retry();
+    } catch (caught) {
+      if (caught instanceof ShareApiError && caught.kind === "session") {
+        onSignedOut();
+        return;
+      }
+      if (caught instanceof ShareApiError && caught.kind === "revoked") {
+        setSharingGrantId(null);
+        setShareReview(null);
+        await syncQueuedAttachments(scope, { projects: activeProjects }).catch(() => {});
+        retry();
+        return;
+      }
+      throw caught;
+    }
+  };
+
+  const handleRespondInvitation = async (id: string, action: "accept" | "decline") => {
+    try {
+      await respondToInvitation(scope, id, action);
+      await loadInvitations();
+      if (action === "accept") retry();
+    } catch (caught) {
+      if (caught instanceof ShareApiError && caught.kind === "session") {
+        onSignedOut();
+        return;
+      }
+      if (caught instanceof ShareApiError && caught.kind === "conflict") {
+        await loadInvitations();
+        throw new Error("This invitation is no longer available.");
+      }
+      throw caught;
+    }
+  };
   const treeNodes = useMemo(() => buildProjectTreeNodes(projects), [projects]);
 
   const activePersonalLabels = useMemo(
@@ -997,6 +1316,7 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
     setDialogMode({
       kind: "section-create",
       projectName: project.name,
+      allowLinks: !isSharedProject(project),
       onSubmit: async ({ name, description }) => {
         await createSection(project.grantId, { name, description });
       },
@@ -1007,6 +1327,7 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
     setDialogMode({
       kind: "section-edit",
       section,
+      allowLinks: !isSharedProject(project),
       onSubmit: async ({ name, description, archived }) => {
         await updateSection(project.grantId, {
           sectionId: section.id,
@@ -1021,7 +1342,9 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
 
   const openCreateLabelDialog = () => {
     const sharedProject =
-      selectedProject && isSharedProject(selectedProject) ? selectedProject : undefined;
+      selectedProject && isSharedProject(selectedProject) && !isViewerProject(selectedProject)
+        ? selectedProject
+        : undefined;
     setDialogMode({
       kind: "label-create",
       ...(sharedProject ? { sharedProjectName: sharedProject.name } : {}),
@@ -1664,6 +1987,8 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
     task: WorkspaceTask,
     schedule: { dueDate: string; dueTime: string | null; durationMinutes: number | null },
   ) => {
+    const project = projects.find(row => row.grantId === grantId);
+    if (isViewerProject(project)) return;
     await updateTask(grantId, {
       taskId: task.id,
       schedule: {
@@ -1689,9 +2014,11 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
   };
 
   const quickCreateTargetProject =
-    selectedView.kind === "inbox" || selectedView.kind === "project"
+    selectedView.kind === "inbox"
       ? selectedProject
-      : inboxProject;
+      : selectedView.kind === "project"
+        ? (isViewerProject(selectedProject) ? undefined : selectedProject)
+        : inboxProject;
 
   const handleQuickCreateBlock = quickCreateTargetProject
     ? async (input: {
@@ -1710,12 +2037,19 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
       }
     : undefined;
 
+  const editableOverdueItems = useMemo(
+    () => openOverdueItems.filter(({ project }) => !isViewerProject(project)),
+    [openOverdueItems],
+  );
+
   const rescheduleOverdue = async (
     items: Array<{ project: LocalWorkspaceProject; task: WorkspaceTask }>,
   ) => {
     setActionError("");
+    const writable = items.filter(({ project }) => !isViewerProject(project));
+    if (writable.length === 0) return;
     try {
-      for (const { project, task } of items) {
+      for (const { project, task } of writable) {
         await updateTask(project.grantId, {
           taskId: task.id,
           schedule: {
@@ -1737,6 +2071,7 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
   };
 
   const toggleComplete = async (project: LocalWorkspaceProject, task: WorkspaceTask) => {
+    if (isViewerProject(project)) return;
     setActionError("");
     try {
       if (!task.completed && task.recurrence !== null && task.dueDate !== null) {
@@ -1959,15 +2294,17 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
               {openOverdueItems.length}
             </span>
           </button>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => void rescheduleOverdue(openOverdueItems)}
-            className="min-h-11 px-3 text-xs sm:min-h-8"
-          >
-            Reschedule to today
-          </Button>
+          {editableOverdueItems.length > 0 && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void rescheduleOverdue(editableOverdueItems)}
+              className="min-h-11 px-3 text-xs sm:min-h-8"
+            >
+              Reschedule to today
+            </Button>
+          )}
         </div>
         {!overdueCollapsed && renderItemList(openOverdueItems)}
       </section>
@@ -2027,6 +2364,29 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
               <span className="text-xs font-normal tabular-nums text-muted-foreground">
                 {upcomingCount}
               </span>
+            </button>
+          </li>
+          <li>
+            <button
+              type="button"
+              onClick={() => {
+                setNavOpen(false);
+                setInvitationsOpen(true);
+                void loadInvitations();
+              }}
+              className="flex min-h-11 w-full items-center gap-2 rounded-lg px-2.5 text-left text-sm text-foreground transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted sm:min-h-9"
+            >
+              <ReactiveIcon
+                icon={Mail}
+                static
+                className="size-4 shrink-0 text-muted-foreground"
+              />
+              <span className="min-w-0 flex-1 truncate">Invitations</span>
+              {(invitations?.length ?? 0) > 0 && (
+                <Badge variant="primary-light" size="sm" radius="full" className="tabular-nums">
+                  {invitations!.length}
+                </Badge>
+              )}
             </button>
           </li>
         </ul>
@@ -2167,6 +2527,11 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
             >
               <Menu className="size-4 shrink-0" aria-hidden="true" />
               <span className="truncate">{currentHeading}</span>
+              {(invitations?.length ?? 0) > 0 && (
+                <Badge variant="primary-light" size="sm" radius="full" className="shrink-0 tabular-nums">
+                  {invitations!.length}
+                </Badge>
+              )}
             </Button>
           </div>
           <Button
@@ -2188,10 +2553,15 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
         >
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0 space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-baseline gap-2">
                 <h1 className="text-2xl font-semibold tracking-tight text-foreground [overflow-wrap:anywhere]">
                   {currentHeading}
                 </h1>
+                {selectedProject && isViewerProject(selectedProject) && (
+                  <Badge variant="outline" radius="full">
+                    Viewer
+                  </Badge>
+                )}
                 {selectedView.kind === "label" && selectedLabel && (
                   <Badge variant="outline" radius="full">
                     {selectedLabel.projectId ? "Shared label" : "Personal label"}
@@ -2219,7 +2589,7 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              {selectedProject && selectedProject.kind !== "inbox" && (
+              {selectedProject && selectedProject.kind !== "inbox" && !isViewerProject(selectedProject) && (
                 <Button
                   type="button"
                   variant="outline"
@@ -2241,7 +2611,29 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
                   Project images
                 </Button>
               )}
-              {selectedProject && selectedProject.kind === "personal" && (
+              {selectedProject && selectedProject.kind !== "inbox" && isProjectOwner(selectedProject, scope.ownerId) && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => handleOpenSharing(selectedProject)}
+                  className="min-h-11 gap-1.5 px-3 sm:min-h-9"
+                >
+                  <ReactiveIcon icon={Users} className="size-3.5" />
+                  <span>Share</span>
+                </Button>
+              )}
+              {selectedProject && !isProjectOwner(selectedProject, scope.ownerId) && isSharedProject(selectedProject) && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => handleOpenSharing(selectedProject)}
+                  className="min-h-11 gap-1.5 px-3 sm:min-h-9"
+                >
+                  <ReactiveIcon icon={Users} className="size-3.5" />
+                  <span>Project access</span>
+                </Button>
+              )}
+              {selectedProject && selectedProject.kind !== "inbox" && isProjectOwner(selectedProject, scope.ownerId) && (
                 <Button
                   type="button"
                   variant="outline"
@@ -2630,6 +3022,10 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
                       }
                     }}
                   />
+                ) : isViewerProject(selectedProject) ? (
+                  <p role="note" className="text-xs text-muted-foreground">
+                    Read-only access.
+                  </p>
                 ) : (
                   <SharedComposer
                     key={selectedProject.grantId}
@@ -2663,9 +3059,11 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
                       variant="project-empty"
                       title="No open tasks"
                       description={
-                        isSharedProject(selectedProject)
-                          ? "Add a task above to share it with project members."
-                          : "Add a task above to plan your work."
+                        isViewerProject(selectedProject)
+                          ? "There are no open tasks in this project yet."
+                          : isSharedProject(selectedProject)
+                            ? "Add a task above to share it with project members."
+                            : "Add a task above to plan your work."
                       }
                     />
                   ),
@@ -2689,9 +3087,11 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
                       variant="project-empty"
                       title="No open tasks"
                       description={
-                        isSharedProject(selectedProject)
-                          ? "Add a task above to share it with project members."
-                          : "Add a task above to plan your work."
+                        isViewerProject(selectedProject)
+                          ? "There are no open tasks in this project yet."
+                          : isSharedProject(selectedProject)
+                            ? "Add a task above to share it with project members."
+                            : "Add a task above to plan your work."
                       }
                     />
                   ),
@@ -2716,9 +3116,11 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
                     variant="project-empty"
                     title="No open tasks"
                     description={
-                      isSharedProject(selectedProject)
-                        ? "Add a task above to share it with project members."
-                        : "Add a task above to plan your work."
+                      isViewerProject(selectedProject)
+                        ? "There are no open tasks in this project yet."
+                        : isSharedProject(selectedProject)
+                          ? "Add a task above to share it with project members."
+                          : "Add a task above to plan your work."
                     }
                   />
                 )
@@ -2739,6 +3141,10 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
                     })}
 
                   {activeSections.map(section => {
+                    const viewerMode = isViewerProject(selectedProject);
+                    const isCollapsed = viewerMode
+                      ? Boolean(viewerCollapsedSections[section.id])
+                      : section.collapsed;
                     const sectionRoots = projectTreeRoots.filter(
                       node => node.task.sectionId === section.id,
                     );
@@ -2748,17 +3154,24 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
                         <div className="flex items-center justify-between gap-2 border-b border-border pb-1.5">
                           <button
                             type="button"
-                            aria-expanded={!section.collapsed}
-                            onClick={() =>
+                            aria-expanded={!isCollapsed}
+                            onClick={() => {
+                              if (viewerMode) {
+                                setViewerCollapsedSections(prev => ({
+                                  ...prev,
+                                  [section.id]: !isCollapsed,
+                                }));
+                                return;
+                              }
                               void updateSection(selectedProject.grantId, {
                                 sectionId: section.id,
                                 baseVersion: section.version,
                                 collapsed: !section.collapsed,
-                              })
-                            }
+                              });
+                            }}
                             className="flex min-h-11 min-w-0 flex-1 items-center gap-1.5 rounded-md px-1 text-left text-sm font-semibold text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring sm:min-h-9"
                           >
-                            {section.collapsed ? (
+                            {isCollapsed ? (
                               <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                             ) : (
                               <ChevronDown className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -2768,18 +3181,20 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
                               {sectionTaskCount}
                             </span>
                           </button>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => openEditSectionDialog(selectedProject, section)}
-                            className="min-h-11 px-2.5 text-xs sm:min-h-8"
-                          >
-                            Edit section
-                          </Button>
+                          {!viewerMode && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => openEditSectionDialog(selectedProject, section)}
+                              className="min-h-11 px-2.5 text-xs sm:min-h-8"
+                            >
+                              Edit section
+                            </Button>
+                          )}
                         </div>
 
-                        {!section.collapsed &&
+                        {!isCollapsed &&
                           sectionRoots.length > 0 &&
                           renderTreeNodes(sectionRoots, {
                             showProjectName: false,
@@ -2832,6 +3247,43 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
         </ResponsiveDialog>
       )}
 
+      {sharingProject && (
+        <ProjectSharingDialog
+          open
+          onOpenChange={open => {
+            if (!open) {
+              setSharingGrantId(null);
+              setShareReview(null);
+              setShareError(null);
+            }
+          }}
+          project={sharingProject}
+          isOwner={sharingIsOwner}
+          online={online}
+          hasUnsyncedChanges={sharingHasUnsynced}
+          review={shareReview}
+          loading={shareLoading}
+          error={shareError}
+          onRetry={() => {
+            if (sharingProject) void loadShareReview(sharingProject);
+          }}
+          onInvite={handleInviteMember}
+          onRemove={handleRemoveMember}
+          onLeave={handleLeaveSharedProject}
+        />
+      )}
+
+      <InvitationsDialog
+        open={invitationsOpen}
+        onOpenChange={setInvitationsOpen}
+        online={online}
+        invitations={invitations}
+        loading={invitationsLoading}
+        error={invitationsError}
+        onRetry={() => void loadInvitations()}
+        onRespond={handleRespondInvitation}
+      />
+
       {/* Task detail modal / phone bottom sheet */}
       {detailProject && detailTask && (
         <TaskDetailPanel
@@ -2853,12 +3305,14 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
           }
           conflict={detailProject.conflicts[detailTask.id]}
           onCreateSubtask={async ({ parentId, title }) => {
+            if (isViewerProject(detailProject)) return;
             await createTask(detailProject.grantId, { title, parentId });
           }}
           onOpenSubtask={taskId =>
             setDetailTarget({ grantId: detailProject.grantId, taskId })
           }
           onSaveDetails={async patch => {
+            if (isViewerProject(detailProject)) return;
             const payload: Parameters<typeof updateTask>[1] = {
               taskId: detailTask.id,
               ...(patch.title !== undefined
@@ -2916,6 +3370,7 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
             setDetailTarget(null);
           }}
           onToggleComplete={completed => {
+            if (isViewerProject(detailProject)) return;
             if (completed && detailTask.recurrence !== null && detailTask.dueDate !== null) {
               return completeOccurrence(detailTask);
             }
@@ -2926,6 +3381,7 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
             });
           }}
           onCompleteOccurrence={async opts => {
+            if (isViewerProject(detailProject)) return;
             await completeOccurrence(detailTask, opts);
             setDetailTarget(null);
           }}
@@ -2935,18 +3391,23 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
           }}
           focusSessionCount={focusSessionCountByTaskId[detailTask.id] ?? 0}
           onSetLabels={(addIds, removeIds) =>
-            setTaskLabels(detailProject.grantId, detailTask.id, addIds, removeIds)
+            isViewerProject(detailProject)
+              ? undefined
+              : setTaskLabels(detailProject.grantId, detailTask.id, addIds, removeIds)
           }
           onMoveProject={async (toGrantId, toSectionId, confirmation) => {
+            if (isViewerProject(detailProject)) return;
             const preview = await moveTask(detailProject.grantId, toGrantId, detailTask.id, toSectionId, confirmation);
             if (preview) return preview;
             setDetailTarget(null);
           }}
           onDelete={async () => {
+            if (isViewerProject(detailProject)) return;
             await deleteTask(detailProject.grantId, detailTask.id);
             setDetailTarget(null);
           }}
           onQuickCreateLabel={async ({ name, color, shared }) => {
+            if (isViewerProject(detailProject)) return;
             const useShared = isSharedProject(detailProject) && shared;
             const created = await createLabel({
               projectId: useShared ? detailProject.projectId : null,

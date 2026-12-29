@@ -31,6 +31,7 @@ import { cn } from "@/lib/utils";
 export interface AttachmentPanelProps {
   controls: AttachmentControls;
   shared: boolean;
+  readOnly?: boolean;
 }
 
 const ALLOWED_MIME_TYPES = new Set([
@@ -438,7 +439,7 @@ function AttachmentCard({
  * handles queued/failed/retry states, manages preview/download object URLs safely,
  * and uses ResponsiveDialog for previews and confirmations.
  */
-export function AttachmentPanel({ controls, shared }: AttachmentPanelProps) {
+export function AttachmentPanel({ controls, shared, readOnly = false }: AttachmentPanelProps) {
   const { items, loading, limit, error: controlError, loadMore } = controls;
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -690,22 +691,27 @@ export function AttachmentPanel({ controls, shared }: AttachmentPanelProps) {
   );
 
   const handleOpenPicker = useCallback(() => {
-    if (uploading) return;
+    if (uploading || readOnly) return;
     fileInputRef.current?.click();
-  }, [uploading]);
+  }, [uploading, readOnly]);
 
   const handleFileChange = useCallback(
     (event: ChangeEvent<HTMLInputElement>) => {
+      if (readOnly) {
+        event.target.value = "";
+        return;
+      }
       const files = event.target.files ? Array.from(event.target.files) : [];
       // Reset so choosing the same file again still triggers change.
       event.target.value = "";
       void handleIncomingFiles(files);
     },
-    [handleIncomingFiles],
+    [handleIncomingFiles, readOnly],
   );
 
   const handlePaste = useCallback(
     (event: ClipboardEvent<HTMLElement>) => {
+      if (readOnly) return;
       const files: File[] = [];
       const clipboardItems = event.clipboardData?.items;
       if (clipboardItems && clipboardItems.length > 0) {
@@ -725,7 +731,7 @@ export function AttachmentPanel({ controls, shared }: AttachmentPanelProps) {
       event.preventDefault();
       void handleIncomingFiles(files);
     },
-    [handleIncomingFiles],
+    [handleIncomingFiles, readOnly],
   );
 
   const handleConfirmShare = useCallback(async () => {
@@ -866,17 +872,19 @@ export function AttachmentPanel({ controls, shared }: AttachmentPanelProps) {
       className="relative min-w-0 space-y-3 rounded-xl border border-border bg-background p-4 outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
     >
       {/* Hidden file input triggered exclusively by branded buttons */}
-      <input
-        ref={fileInputRef}
-        type="file"
-        multiple
-        accept={ACCEPT_ATTRIBUTE}
-        onChange={handleFileChange}
-        tabIndex={-1}
-        aria-hidden="true"
-        data-testid="attachment-file-input"
-        className="sr-only"
-      />
+      {!readOnly && (
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          accept={ACCEPT_ATTRIBUTE}
+          onChange={handleFileChange}
+          tabIndex={-1}
+          aria-hidden="true"
+          data-testid="attachment-file-input"
+          className="sr-only"
+        />
+      )}
 
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -900,7 +908,7 @@ export function AttachmentPanel({ controls, shared }: AttachmentPanelProps) {
           )}
         </div>
 
-        {!showEmpty && (
+        {!showEmpty && !readOnly && (
           <Button
             variant="outline"
             type="button"
@@ -925,7 +933,7 @@ export function AttachmentPanel({ controls, shared }: AttachmentPanelProps) {
       </div>
 
       {/* Persistent metadata warning on shared targets */}
-      {shared && (
+      {shared && !readOnly && (
         <div
           role="note"
           data-slot="attachment-metadata-warning"
@@ -1007,29 +1015,37 @@ export function AttachmentPanel({ controls, shared }: AttachmentPanelProps) {
             No images attached
           </h3>
           <p className="mt-1 max-w-[40ch] text-sm leading-relaxed text-muted-foreground">
-            Paste a screenshot here or choose a PNG, JPEG, WebP, or HEIC file up to{" "}
-            <span className="whitespace-nowrap tabular-nums">{formattedLimit}</span>.
+            {readOnly ? (
+              "Nothing attached."
+            ) : (
+              <>
+                Paste a screenshot here or choose a PNG, JPEG, WebP, or HEIC file up to{" "}
+                <span className="whitespace-nowrap tabular-nums">{formattedLimit}</span>.
+              </>
+            )}
           </p>
-          <Button
-            variant="outline"
-            type="button"
-            disabled={uploading}
-            aria-busy={uploading || undefined}
-            {...emptyAttachTrigger.triggerProps}
-            onClick={(event) => {
-              emptyAttachTrigger.triggerProps.onClick(event);
-              handleOpenPicker();
-            }}
-            className="mt-4 min-h-11 gap-2 px-4"
-          >
-            <ReactiveIcon
-              icon={ImagePlus}
-              preset="scale-pop"
-              triggerCount={emptyAttachTrigger.triggerCount}
-              className="size-4"
-            />
-            <span>{uploading ? "Attaching" : "Attach image"}</span>
-          </Button>
+          {!readOnly && (
+            <Button
+              variant="outline"
+              type="button"
+              disabled={uploading}
+              aria-busy={uploading || undefined}
+              {...emptyAttachTrigger.triggerProps}
+              onClick={(event) => {
+                emptyAttachTrigger.triggerProps.onClick(event);
+                handleOpenPicker();
+              }}
+              className="mt-4 min-h-11 gap-2 px-4"
+            >
+              <ReactiveIcon
+                icon={ImagePlus}
+                preset="scale-pop"
+                triggerCount={emptyAttachTrigger.triggerCount}
+                className="size-4"
+              />
+              <span>{uploading ? "Attaching" : "Attach image"}</span>
+            </Button>
+          )}
         </div>
       )}
 
@@ -1040,7 +1056,7 @@ export function AttachmentPanel({ controls, shared }: AttachmentPanelProps) {
             {items.map((item) => (
               <AttachmentCard
                 key={item.id}
-                item={item}
+                item={readOnly ? { ...item, canRemove: false } : item}
                 thumbnail={thumbnails[item.id]}
                 retrying={retryingIds.has(item.id)}
                 downloading={downloadingIds.has(item.id)}
@@ -1059,9 +1075,11 @@ export function AttachmentPanel({ controls, shared }: AttachmentPanelProps) {
             ))}
           </ul>
 
-          <p className="text-xs text-muted-foreground">
-            Paste an image while this section is focused, or use Attach image.
-          </p>
+          {!readOnly && (
+            <p className="text-xs text-muted-foreground">
+              Paste an image while this section is focused, or use Attach image.
+            </p>
+          )}
 
           {loadMore && (
             <div className="pt-1">

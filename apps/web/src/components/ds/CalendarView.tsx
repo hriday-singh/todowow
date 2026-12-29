@@ -151,9 +151,16 @@ function TaskCompleteCheckbox({
       type="button"
       role="checkbox"
       aria-checked={task.completed}
-      aria-label={`Mark ${task.title} complete (Priority ${task.priority})`}
-      onClick={() => onToggleComplete(grantId, task)}
-      className="inline-flex size-11 shrink-0 items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+      disabled={task.readOnly}
+      aria-label={
+        task.readOnly
+          ? `${task.title} (Priority ${task.priority}, read only)`
+          : `Mark ${task.title} complete (Priority ${task.priority})`
+      }
+      onClick={() => {
+        if (!task.readOnly) onToggleComplete(grantId, task);
+      }}
+      className="inline-flex size-11 shrink-0 items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-55"
     >
       <motion.span
         animate={reduced ? undefined : { scale: task.completed ? [0.92, 1] : 1 }}
@@ -254,17 +261,19 @@ export function CalendarView({
     const seen = new Set<string>();
     const combined: CalendarTaskItem[] = [];
     for (const item of unscheduledItems) {
-      if (seen.has(item.task.id)) continue;
+      if (item.task.readOnly || seen.has(item.task.id)) continue;
       seen.add(item.task.id);
       combined.push(item);
     }
     for (const item of items) {
-      if (seen.has(item.task.id)) continue;
+      if (item.task.readOnly || seen.has(item.task.id)) continue;
       seen.add(item.task.id);
       combined.push(item);
     }
     return combined;
   }, [items, unscheduledItems]);
+
+  const canCreateBlocks = blockableCandidates.length > 0 || Boolean(onQuickCreateBlock);
 
   const selectedCandidate = useMemo(
     () => blockableCandidates.find((entry) => entry.task.id === selectedTaskId) ?? null,
@@ -466,14 +475,16 @@ export function CalendarView({
           <h4 className="text-sm font-semibold text-foreground">
             {formatShortDate(targetDate)}
           </h4>
-          <button
-            type="button"
-            onClick={() => openForSlot(targetDate, "09:00")}
-            className="inline-flex min-h-11 sm:min-h-9 items-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
-          >
-            <CalendarPlus className="size-3.5 shrink-0" aria-hidden="true" />
-            <span>Time-block</span>
-          </button>
+          {canCreateBlocks && (
+            <button
+              type="button"
+              onClick={() => openForSlot(targetDate, "09:00")}
+              className="inline-flex min-h-11 sm:min-h-9 items-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+            >
+              <CalendarPlus className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>Time-block</span>
+            </button>
+          )}
         </div>
 
         {allDay.length === 0 && timed.length === 0 ? (
@@ -502,20 +513,22 @@ export function CalendarView({
                   <p className="text-xs text-muted-foreground">All day</p>
                 </div>
                 <div className="flex shrink-0 items-center gap-1 self-center">
+                  {!entry.task.readOnly && (
+                    <button
+                      type="button"
+                      onClick={() => openForTask(entry, { date: targetDate, isTimed: false })}
+                      className="inline-flex min-h-11 sm:min-h-9 items-center rounded-md px-2 text-xs font-medium text-brand-accent [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+                    >
+                      Time-block
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => openForTask(entry, { date: targetDate, isTimed: false })}
-                    className="inline-flex min-h-11 sm:min-h-9 items-center rounded-md px-2 text-xs font-medium text-brand-accent [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
-                  >
-                    Time-block
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={`Edit ${entry.task.title}`}
+                    aria-label={entry.task.readOnly ? `View ${entry.task.title}` : `Edit ${entry.task.title}`}
                     onClick={() => onEdit(entry.grantId, entry.task)}
                     className="inline-flex min-h-11 sm:min-h-9 items-center rounded-md px-2 text-xs font-medium text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
                   >
-                    Edit
+                    {entry.task.readOnly ? "View" : "Edit"}
                   </button>
                 </div>
               </div>
@@ -546,11 +559,11 @@ export function CalendarView({
                 </div>
                 <button
                   type="button"
-                  aria-label={`Edit ${entry.task.title}`}
+                  aria-label={entry.task.readOnly ? `View ${entry.task.title}` : `Edit ${entry.task.title}`}
                   onClick={() => onEdit(entry.grantId, entry.task)}
                   className="inline-flex min-h-11 sm:min-h-9 shrink-0 items-center self-center rounded-md px-2.5 text-xs font-medium text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
                 >
-                  Edit
+                  {entry.task.readOnly ? "View" : "Edit"}
                 </button>
               </div>
             ))}
@@ -713,20 +726,22 @@ export function CalendarView({
                         </div>
                       </div>
                       <div className="flex shrink-0 items-center gap-1 self-center">
+                        {!entry.task.readOnly && (
+                          <button
+                            type="button"
+                            onClick={() => openForTask(entry, { date: safeAnchor, isTimed: false })}
+                            className="inline-flex min-h-11 sm:min-h-9 items-center rounded-md border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+                          >
+                            Time-block
+                          </button>
+                        )}
                         <button
                           type="button"
-                          onClick={() => openForTask(entry, { date: safeAnchor, isTimed: false })}
-                          className="inline-flex min-h-11 sm:min-h-9 items-center rounded-md border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
-                        >
-                          Time-block
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`Edit ${entry.task.title}`}
+                          aria-label={entry.task.readOnly ? `View ${entry.task.title}` : `Edit ${entry.task.title}`}
                           onClick={() => onEdit(entry.grantId, entry.task)}
                           className="inline-flex min-h-11 sm:min-h-9 items-center rounded-md px-2.5 text-xs font-medium text-muted-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
                         >
-                          Edit
+                          {entry.task.readOnly ? "View" : "Edit"}
                         </button>
                       </div>
                     </div>
@@ -751,14 +766,16 @@ export function CalendarView({
                       <span className="font-mono text-xs tabular-nums text-muted-foreground">
                         {hourLabel}
                       </span>
-                      <button
-                        type="button"
-                        aria-label={`Time-block at ${hourLabel} on ${safeAnchor}`}
-                        onClick={() => openForSlot(safeAnchor, hourLabel)}
-                        className="inline-flex min-h-11 items-center rounded-md px-2.5 text-xs font-medium text-muted-foreground transition-colors sm:hidden focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
-                      >
-                        Time-block
-                      </button>
+                      {canCreateBlocks && (
+                        <button
+                          type="button"
+                          aria-label={`Time-block at ${hourLabel} on ${safeAnchor}`}
+                          onClick={() => openForSlot(safeAnchor, hourLabel)}
+                          className="inline-flex min-h-11 items-center rounded-md px-2.5 text-xs font-medium text-muted-foreground transition-colors sm:hidden focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+                        >
+                          Time-block
+                        </button>
+                      )}
                     </div>
 
                     <div className="min-w-0 flex-1 space-y-2">
@@ -798,40 +815,44 @@ export function CalendarView({
                             </div>
                           </div>
                           <div className="flex shrink-0 items-center gap-1 self-center">
+                            {!entry.task.readOnly && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openForTask(entry, {
+                                    date: safeAnchor,
+                                    time: placement.time ?? hourLabel,
+                                    isTimed: true,
+                                  })
+                                }
+                                className="inline-flex min-h-11 sm:min-h-9 items-center rounded-md border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+                              >
+                                Move block
+                              </button>
+                            )}
                             <button
                               type="button"
-                              onClick={() =>
-                                openForTask(entry, {
-                                  date: safeAnchor,
-                                  time: placement.time ?? hourLabel,
-                                  isTimed: true,
-                                })
-                              }
-                              className="inline-flex min-h-11 sm:min-h-9 items-center rounded-md border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
-                            >
-                              Move block
-                            </button>
-                            <button
-                              type="button"
-                              aria-label={`Edit ${entry.task.title}`}
+                              aria-label={entry.task.readOnly ? `View ${entry.task.title}` : `Edit ${entry.task.title}`}
                               onClick={() => onEdit(entry.grantId, entry.task)}
                               className="inline-flex min-h-11 sm:min-h-9 items-center rounded-md px-2.5 text-xs font-medium text-muted-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
                             >
-                              Edit
+                              {entry.task.readOnly ? "View" : "Edit"}
                             </button>
                           </div>
                         </div>
                       ))}
                     </div>
 
-                    <button
-                      type="button"
-                      aria-label={`Time-block at ${hourLabel} on ${safeAnchor}`}
-                      onClick={() => openForSlot(safeAnchor, hourLabel)}
-                      className="hidden min-h-9 shrink-0 items-center rounded-md px-2.5 text-xs font-medium text-muted-foreground transition-colors sm:inline-flex [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
-                    >
-                      Time-block
-                    </button>
+                    {canCreateBlocks && (
+                      <button
+                        type="button"
+                        aria-label={`Time-block at ${hourLabel} on ${safeAnchor}`}
+                        onClick={() => openForSlot(safeAnchor, hourLabel)}
+                        className="hidden min-h-9 shrink-0 items-center rounded-md px-2.5 text-xs font-medium text-muted-foreground transition-colors sm:inline-flex [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+                      >
+                        Time-block
+                      </button>
+                    )}
                   </div>
                 );
               })}
@@ -963,13 +984,15 @@ export function CalendarView({
                       ))}
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => openForSlot(date, "09:00")}
-                      className="inline-flex min-h-9 w-full items-center justify-center rounded-md border border-dashed border-border text-xs font-medium text-muted-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
-                    >
-                      + Block
-                    </button>
+                    {canCreateBlocks && (
+                      <button
+                        type="button"
+                        onClick={() => openForSlot(date, "09:00")}
+                        className="inline-flex min-h-9 w-full items-center justify-center rounded-md border border-dashed border-border text-xs font-medium text-muted-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+                      >
+                        + Block
+                      </button>
+                    )}
                   </section>
                 );
               })}
@@ -1181,13 +1204,15 @@ export function CalendarView({
                           )}
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => openForTask(entry, { date: safeAnchor, isTimed: false })}
-                        className="inline-flex min-h-11 sm:min-h-9 shrink-0 items-center self-center rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
-                      >
-                        Time-block
-                      </button>
+                      {!entry.task.readOnly && (
+                        <button
+                          type="button"
+                          onClick={() => openForTask(entry, { date: safeAnchor, isTimed: false })}
+                          className="inline-flex min-h-11 sm:min-h-9 shrink-0 items-center self-center rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+                        >
+                          Time-block
+                        </button>
+                      )}
                     </li>
                   ))}
                 </ul>

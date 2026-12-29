@@ -41,7 +41,9 @@ import {
   DurationPicker,
   EmptyState,
   FocusTimerStrip,
+  InvitationsDialog,
   ProjectDialog,
+  ProjectSharingDialog,
   ProjectTree,
   QuickAddBar,
   ReminderPicker,
@@ -67,6 +69,7 @@ import {
   type AttachmentControls,
   type AttachmentItem,
 } from "@/lib/attachment-types";
+import type { ProjectInvitation, ShareReviewResult } from "@/lib/sharing";
 import { Badge } from "@/components/reui/badge";
 import { cn } from "@/lib/utils";
 import {
@@ -387,7 +390,13 @@ export function DesignSystemShowcase() {
 
   // Section 10: AttachmentPanel synthetic preview state
   const [attachmentShared, setAttachmentShared] = useState(true);
+  const [attachmentReadOnly, setAttachmentReadOnly] = useState(false);
   const [attachmentExtraLoaded, setAttachmentExtraLoaded] = useState(false);
+  // Section 11: ProjectSharingDialog and InvitationsDialog synthetic preview state
+  const [sharingPreview, setSharingPreview] = useState<
+    "owner" | "owner-blocked" | "collaborator" | "invitations" | "invitations-empty" | null
+  >(null);
+  const [section11Status, setSection11Status] = useState<string | null>(null);
   const [attachmentFilesById] = useState<Map<string, Blob>>(() => new Map());
   const [attachmentItems, setAttachmentItems] = useState<AttachmentItem[]>(() => [
     {
@@ -1721,21 +1730,222 @@ export function DesignSystemShowcase() {
                 <button
                   type="button"
                   role="radio"
-                  aria-checked={attachmentShared}
-                  onClick={() => setAttachmentShared(true)}
+                  aria-checked={attachmentShared && !attachmentReadOnly}
+                  onClick={() => {
+                    setAttachmentShared(true);
+                    setAttachmentReadOnly(false);
+                  }}
                   className={cn(
                     "min-h-9 rounded-md px-3 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
-                    attachmentShared
+                    attachmentShared && !attachmentReadOnly
                       ? "bg-background text-foreground shadow-xs"
                       : "text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground",
                   )}
                 >
                   Shared project
                 </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={attachmentReadOnly}
+                  onClick={() => {
+                    setAttachmentShared(true);
+                    setAttachmentReadOnly(true);
+                  }}
+                  className={cn(
+                    "min-h-9 rounded-md px-3 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
+                    attachmentReadOnly
+                      ? "bg-background text-foreground shadow-xs"
+                      : "text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground",
+                  )}
+                >
+                  Viewer (read only)
+                </button>
               </div>
             </div>
 
-            <AttachmentPanel controls={attachmentControls} shared={attachmentShared} />
+            <AttachmentPanel
+              controls={attachmentControls}
+              shared={attachmentShared}
+              readOnly={attachmentReadOnly}
+            />
+          </section>
+
+          {/* 11 · Project sharing and invitations */}
+          <section aria-labelledby="sec-sharing" className="space-y-4">
+            <div>
+              <h2
+                id="sec-sharing"
+                className="text-lg font-semibold tracking-tight text-foreground"
+              >
+                11. Project sharing and invitations
+              </h2>
+              <p className="text-xs text-muted-foreground">
+                Synthetic preview for sharing a personal project with Viewer or Editor access,
+                private link review, image metadata warnings, and manual invitation responses.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setSharingPreview("owner")}
+                className="min-h-11 rounded-lg border border-border bg-card px-3 text-xs font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring sm:min-h-9"
+              >
+                Owner review
+              </button>
+              <button
+                type="button"
+                onClick={() => setSharingPreview("owner-blocked")}
+                className="min-h-11 rounded-lg border border-border bg-card px-3 text-xs font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring sm:min-h-9"
+              >
+                Blocked link review
+              </button>
+              <button
+                type="button"
+                onClick={() => setSharingPreview("collaborator")}
+                className="min-h-11 rounded-lg border border-border bg-card px-3 text-xs font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring sm:min-h-9"
+              >
+                Collaborator (Viewer)
+              </button>
+              <button
+                type="button"
+                onClick={() => setSharingPreview("invitations")}
+                className="min-h-11 rounded-lg border border-border bg-card px-3 text-xs font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring sm:min-h-9"
+              >
+                Pending invitations
+              </button>
+              <button
+                type="button"
+                onClick={() => setSharingPreview("invitations-empty")}
+                className="min-h-11 rounded-lg border border-border bg-card px-3 text-xs font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring sm:min-h-9"
+              >
+                Empty invitations
+              </button>
+            </div>
+
+            {section11Status && (
+              <p className="text-xs text-muted-foreground" role="status">
+                {section11Status}
+              </p>
+            )}
+
+            {(sharingPreview === "owner" ||
+              sharingPreview === "owner-blocked" ||
+              sharingPreview === "collaborator") && (
+              <ProjectSharingDialog
+                open
+                onOpenChange={(next) => {
+                  if (!next) setSharingPreview(null);
+                }}
+                project={{
+                  projectId: "proj-synth-share",
+                  grantId: "grant-synth-share",
+                  role: sharingPreview === "collaborator" ? "viewer" : "editor",
+                  name: "Synthetic Launch Plan",
+                  kind: sharingPreview === "collaborator" ? "restricted" : "personal",
+                  ownerId: "owner-synth",
+                  parentId: null,
+                  description: "",
+                  sortOrder: 1,
+                  archived: false,
+                  version: 1,
+                  openTaskCount: 3,
+                }}
+                isOwner={sharingPreview !== "collaborator"}
+                online
+                review={
+                  sharingPreview === "collaborator"
+                    ? null
+                    : ({
+                        confirmation: "0".repeat(64),
+                        images: 2,
+                        blocked: sharingPreview === "owner-blocked" ? "Draft vendor note" : "",
+                        blockedItems:
+                          sharingPreview === "owner-blocked"
+                            ? [
+                                {
+                                  target: "task",
+                                  id: "task-blocked-1",
+                                  field: "description",
+                                  label: "Draft vendor note",
+                                  reason: "Contains a link that cannot be separated automatically.",
+                                },
+                              ]
+                            : [],
+                        detachedSubprojects: 1,
+                        people: [
+                          {
+                            id: "grant-member-1",
+                            email: "viewer@example.test",
+                            role: "viewer",
+                            pending: false,
+                          },
+                          {
+                            id: "invite-member-2",
+                            email: "editor@example.test",
+                            role: "editor",
+                            pending: true,
+                          },
+                        ],
+                        edits: [
+                          {
+                            target: "task",
+                            id: "task-edit-1",
+                            field: "title",
+                            label: "Review spechttps://example.test/spec?v=2",
+                            original: "Review spechttps://example.test/spec?v=2",
+                            text: "Review spec",
+                            urls: ["https://example.test/spec?v=2"],
+                            ambiguous: true,
+                          },
+                        ],
+                        links: ["https://example.test/project-doc"],
+                      } satisfies ShareReviewResult)
+                }
+                onInvite={async ({ email, role }) => {
+                  setSection11Status(`Invited ${email} as ${role} (synthetic preview).`);
+                }}
+                onRemove={async (id) => {
+                  setSection11Status(`Removed access record ${id} (synthetic preview).`);
+                }}
+                onLeave={async () => {
+                  setSection11Status("Left synthetic shared project.");
+                  setSharingPreview(null);
+                }}
+              />
+            )}
+
+            {(sharingPreview === "invitations" || sharingPreview === "invitations-empty") && (
+              <InvitationsDialog
+                open
+                onOpenChange={(next) => {
+                  if (!next) setSharingPreview(null);
+                }}
+                online
+                invitations={
+                  sharingPreview === "invitations-empty"
+                    ? []
+                    : ([
+                        {
+                          id: "inv-synth-1",
+                          role: "viewer",
+                          name: "Synthetic Launch Plan",
+                          email: "owner@example.test",
+                        },
+                        {
+                          id: "inv-synth-2",
+                          role: "editor",
+                          name: "Synthetic Field Notes",
+                          email: "teammate@example.test",
+                        },
+                      ] satisfies ProjectInvitation[])
+                }
+                onRespond={async (id, action) => {
+                  setSection11Status(`Marked invitation ${id} as ${action} (synthetic preview).`);
+                }}
+              />
+            )}
           </section>
         </main>
       </div>

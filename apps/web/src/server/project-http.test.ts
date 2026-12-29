@@ -50,7 +50,7 @@ it("enforces HTTP origin, session, shape, grant revocation, conflict, and rate l
     projectRequest(service, post("projects/" + resource, body, cookie, source));
 
   try {
-    for (const migration of ["001-private-inbox", "002-auth", "003-private-links", "004-projects"]) {
+    for (const migration of ["001-private-inbox", "002-auth", "003-private-links", "004-projects", "010-project-sharing"]) {
       db.exec(readFileSync(`migrations/${migration}.sql`, "utf8"));
     }
 

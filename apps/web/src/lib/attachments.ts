@@ -36,6 +36,7 @@ export type AttachmentErrorKind =
   | "invalid"
   | "session"
   | "revoked"
+  | "forbidden"
   | "not_found"
   | "stale"
   | "too_large"
@@ -49,6 +50,7 @@ const ERROR_MESSAGES: Record<AttachmentErrorKind, string> = {
   invalid: "The request could not be accepted. Check the image and try again.",
   session: "Your session expired. Sign in again to continue.",
   revoked: "Access to this project was revoked. Queued images were removed.",
+  forbidden: "You do not have permission to change images in this project.",
   not_found: "This task or project is no longer available.",
   stale: "Your workspace changed on the server. Reload before trying again.",
   too_large: "This file is larger than the allowed size limit.",
@@ -91,6 +93,7 @@ export interface QueuedAttachment {
 export interface AttachmentGrantRef {
   grantId: string;
   projectId: string;
+  role?: "viewer" | "editor";
 }
 
 export interface AttachmentListPage {
@@ -208,14 +211,25 @@ export function encodeUploadHeader(payload: {
   return encodeURIComponent(JSON.stringify(payload));
 }
 
-function parseErrorStatus(status: number): AttachmentApiError {
+async function parseErrorResponse(response: Response): Promise<AttachmentApiError> {
+  const status = response.status;
   switch (status) {
     case 400:
       return new AttachmentApiError("invalid", status);
     case 401:
       return new AttachmentApiError("session", status);
-    case 403:
-      return new AttachmentApiError("revoked", status);
+    case 403: {
+      let payload: { error?: unknown } | null = null;
+      try {
+        payload = (await response.json()) as { error?: unknown };
+      } catch {
+        payload = null;
+      }
+      if (payload?.error === "revoked") {
+        return new AttachmentApiError("revoked", status);
+      }
+      return new AttachmentApiError("forbidden", status);
+    }
     case 404:
       return new AttachmentApiError("not_found", status);
     case 409:
@@ -294,7 +308,10 @@ function isGrantAuthorized(
   authorizedGrants: ReadonlyArray<AttachmentGrantRef>,
 ): boolean {
   return authorizedGrants.some(
-    grant => grant.grantId === item.grantId && grant.projectId === item.projectId,
+    grant =>
+      grant.grantId === item.grantId &&
+      grant.projectId === item.projectId &&
+      grant.role !== "viewer",
   );
 }
 
@@ -332,7 +349,7 @@ async function postJson(path: string, body: object, timeoutMs = REQUEST_TIMEOUT_
     timeoutMs,
   );
   if (!response.ok) {
-    throw parseErrorStatus(response.status);
+    throw await parseErrorResponse(response);
   }
   try {
     return await response.json();
@@ -370,11 +387,16 @@ export async function fetchAuthorizedGrants(scope: InboxScope): Promise<Attachme
         grant.projectId.length === 0 ||
         typeof grant.grantId !== "string" ||
         grant.grantId.length === 0 ||
+        (grant.role !== undefined && grant.role !== "viewer" && grant.role !== "editor") ||
         grant.projectId <= (after ?? "")
       ) {
         throw new AttachmentApiError("blocked");
       }
-      grants.push({ grantId: grant.grantId, projectId: grant.projectId });
+      grants.push({
+        grantId: grant.grantId,
+        projectId: grant.projectId,
+        ...(grant.role ? { role: grant.role } : {}),
+      });
       after = grant.projectId;
     }
     if (!raw.more) return grants;
@@ -444,7 +466,7 @@ export async function uploadAttachment(
     UPLOAD_TIMEOUT_MS,
   );
   if (!response.ok) {
-    throw parseErrorStatus(response.status);
+    throw await parseErrorResponse(response);
   }
   let payload: unknown;
   try {
@@ -481,7 +503,7 @@ export async function fetchAttachmentBlob(
     BLOB_TIMEOUT_MS,
   );
   if (!response.ok) {
-    throw parseErrorStatus(response.status);
+    throw await parseErrorResponse(response);
   }
   try {
     return await response.blob();

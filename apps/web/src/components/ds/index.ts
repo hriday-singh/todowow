@@ -17,6 +17,12 @@ export {
 export { SharedTaskEditor, type SharedTaskEditorProps } from "./SharedTaskEditor";
 export { TaskDetailPanel, type TaskDetailPanelProps } from "./TaskDetailPanel";
 export { ProjectDialog, type ProjectDialogProps } from "./ProjectDialog";
+export {
+  InvitationsDialog,
+  ProjectSharingDialog,
+  type InvitationsDialogProps,
+  type ProjectSharingDialogProps,
+} from "./ProjectSharingDialog";
 export { SignInForm, type SignInFormProps } from "./SignInForm";
 export { ViewControls, type ViewControlsProps } from "./ViewControls";
 export { WorkspaceViewBar, type WorkspaceViewBarProps } from "./WorkspaceViewBar";

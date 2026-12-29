@@ -1224,4 +1224,59 @@ describe("attachments client data layer and hooks", () => {
     expect(syncHook.result.current.pendingCount).toBe(0);
     expect(syncHook.result.current.error).toBeNull();
   });
+
+  it("distinguishes 403 forbidden from revoked and purges queued uploads when re-invited as viewer", async () => {
+    const queue = await openAttachmentQueue(OWNER_SCOPE);
+    try {
+      await queue.enqueue(REVIEW_BRIEF_TARGET, makePngFile("brief.png"), {
+        id: ID.attachmentDraft1,
+      });
+    } finally {
+      queue.close();
+    }
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url === "/api/workspace/grants") {
+          return jsonResponse({
+            projects: [{ ...makeProject(ID.projectA, ID.grantA1), role: "editor" }],
+            more: false,
+          });
+        }
+        if (url === "/api/attachments/list") {
+          return jsonResponse({ items: [], after: null, limit: DEFAULT_ATTACHMENT_LIMIT });
+        }
+        if (url === "/api/attachments/upload") {
+          return jsonResponse({ error: "forbidden" }, 403);
+        }
+        throw new Error(`Unexpected URL: ${url}`);
+      }),
+    );
+
+    const { result } = renderHook(() => useAttachments(REVIEW_BRIEF_TARGET));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    await act(async () => {
+      await result.current.retry(ID.attachmentDraft1);
+    });
+    // Forbidden must NOT purge the queued draft.
+    expect(await hasQueuedAttachments(REVIEW_BRIEF_TARGET)).toBe(true);
+
+    // Re-invited as Viewer with a new grantId -> purge old grant draft.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url === "/api/workspace/grants") {
+          return jsonResponse({
+            projects: [{ projectId: ID.projectA, grantId: ID.grantA2, role: "viewer" }],
+            more: false,
+          });
+        }
+        throw new Error(`Unexpected URL: ${url}`);
+      }),
+    );
+    const syncRes = await syncQueuedAttachments(OWNER_SCOPE);
+    expect(syncRes.purged).toBe(1);
+    expect(await hasQueuedAttachments(REVIEW_BRIEF_TARGET)).toBe(false);
+  });
 });

@@ -225,13 +225,18 @@ async function unlinkQuietly(filePath: string | null): Promise<void> {
   }
 }
 
-function toAttachment(row: Pick<AttachmentRow, "id" | "name" | "byte_size" | "mime_type" | "uploaded_by">, projectOwnerId: string, actor: string): Attachment {
+function toAttachment(
+  row: Pick<AttachmentRow, "id" | "name" | "byte_size" | "mime_type" | "uploaded_by">,
+  projectOwnerId: string,
+  actor: string,
+  role: "viewer" | "editor",
+): Attachment {
   return {
     id: String(row.id),
     name: String(row.name),
     size: Number(row.byte_size),
     type: String(row.mime_type),
-    canRemove: String(row.uploaded_by) === actor || projectOwnerId === actor,
+    canRemove: role === "editor" && (String(row.uploaded_by) === actor || projectOwnerId === actor),
   };
 }
 
@@ -241,14 +246,22 @@ function checkGeneration(db: DatabaseSync, actor: string, scope: ProjectScope): 
   if (!row || String(row.generation) !== scope.generation) throw new AttachmentError("Conflict");
 }
 
-function checkGrant(db: DatabaseSync, actor: string, projectId: string, grantId: string): ProjectRow {
+function checkGrant(
+  db: DatabaseSync,
+  actor: string,
+  projectId: string,
+  grantId: string,
+  write = false,
+): ProjectRow & { role: "viewer" | "editor" } {
   const grant = db.prepare(
-    "SELECT grant_id FROM project_grants WHERE user_id = ? AND project_id = ?",
+    "SELECT grant_id, role FROM project_grants WHERE user_id = ? AND project_id = ?",
   ).get(actor, projectId);
   if (!grant || String(grant.grant_id) !== grantId) throw new AttachmentError("Forbidden");
+  const role: "viewer" | "editor" = grant.role === "viewer" ? "viewer" : "editor";
+  if (write && role !== "editor") throw new AttachmentError("NotAuthorized");
   const project = db.prepare("SELECT id, owner_id FROM projects WHERE id = ?").get(projectId);
   if (!project) throw new AttachmentError("NotFound");
-  return { id: String(project.id), owner_id: String(project.owner_id) };
+  return { id: String(project.id), owner_id: String(project.owner_id), role };
 }
 
 function checkTargetTask(db: DatabaseSync, projectId: string, taskId: string | null): void {
@@ -259,9 +272,15 @@ function checkTargetTask(db: DatabaseSync, projectId: string, taskId: string | n
   if (!task) throw new AttachmentError("NotFound");
 }
 
-function checkAccess(db: DatabaseSync, actor: string, scope: ProjectScope, taskId: string | null): ProjectRow {
+function checkAccess(
+  db: DatabaseSync,
+  actor: string,
+  scope: ProjectScope,
+  taskId: string | null,
+  write = false,
+): ProjectRow & { role: "viewer" | "editor" } {
   checkGeneration(db, actor, scope);
-  const project = checkGrant(db, actor, scope.projectId, scope.grantId);
+  const project = checkGrant(db, actor, scope.projectId, scope.grantId, write);
   checkTargetTask(db, scope.projectId, taskId);
   return project;
 }
@@ -476,8 +495,8 @@ export function getAttachmentAudienceForMove(
   }
   db.exec("BEGIN");
   try {
-    checkAccess(db, actor, scope, taskId);
-    checkGrant(db, actor, toProjectId, toGrantId);
+    checkAccess(db, actor, scope, taskId, true);
+    checkGrant(db, actor, toProjectId, toGrantId, true);
     const result = attachmentAudience(db, taskId, scope.projectId, toProjectId);
     db.exec("COMMIT");
     return result;
@@ -524,6 +543,7 @@ export function listAttachments(
           },
           project.owner_id,
           actor,
+          project.role,
         ),
       ),
       after: hasMore ? String(page[page.length - 1].id) : null,
@@ -548,7 +568,7 @@ export function checkUploadPrecondition(
   }
   db.exec("BEGIN");
   try {
-    checkAccess(db, actor, scope, taskId);
+    checkAccess(db, actor, scope, taskId, true);
     const existing = readExistingRow(db, id);
     if (existing) {
       if (
@@ -591,7 +611,7 @@ export async function uploadAttachment(
 
   db.exec("BEGIN");
   try {
-    const project = checkAccess(db, actor, scope, input.taskId);
+    const project = checkAccess(db, actor, scope, input.taskId, true);
     const existing = readExistingRow(db, input.id);
     if (existing) {
       assertUploadMatchesOrConflict(
@@ -605,7 +625,7 @@ export async function uploadAttachment(
         mimeType,
       );
       db.exec("COMMIT");
-      return toAttachment(existing, project.owner_id, actor);
+      return toAttachment(existing, project.owner_id, actor, project.role);
     }
     db.exec("COMMIT");
   } catch (error) {
@@ -656,7 +676,7 @@ export async function uploadAttachment(
     // Re-check access, generation, task state, and ID conflicts after async conversion and staging.
     db.exec("BEGIN IMMEDIATE");
     txOpen = true;
-    const project = checkAccess(db, actor, scope, input.taskId);
+    const project = checkAccess(db, actor, scope, input.taskId, true);
     const existing = readExistingRow(db, input.id);
     if (existing) {
       assertUploadMatchesOrConflict(
@@ -671,7 +691,7 @@ export async function uploadAttachment(
       );
       db.exec("COMMIT");
       txOpen = false;
-      return toAttachment(existing, project.owner_id, actor);
+      return toAttachment(existing, project.owner_id, actor, project.role);
     }
 
     db.prepare(`
@@ -714,6 +734,7 @@ export async function uploadAttachment(
       },
       project.owner_id,
       actor,
+      project.role,
     );
   } catch (error) {
     if (txOpen) {
@@ -818,7 +839,7 @@ export async function removeAttachment(
 
   db.exec("BEGIN IMMEDIATE");
   try {
-    const project = checkAccess(db, actor, scope, taskId);
+    const project = checkAccess(db, actor, scope, taskId, true);
     const existing = readExistingRow(db, id);
     if (!existing || existing.project_id !== scope.projectId || existing.task_id !== taskId) {
       throw new AttachmentError("NotFound");

@@ -46,6 +46,7 @@ export async function projectRequest(service: Service, request: Request) {
       switch (error.message) {
         case "Invalid": return reply(400);
         case "Session": return reply(401);
+        case "ReadOnly": return reply(403, { error: "forbidden" });
         case "Forbidden": return reply(403, { error: "revoked" });
         case "Generation":
         case "Conflict": return reply(409);

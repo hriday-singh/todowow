@@ -10,6 +10,7 @@ export type EmptyStateVariant =
   | "no-search-results"
   | "stash-clear"
   | "project-empty"
+  | "invitations-empty"
   | "sync-error";
 
 export interface EmptyStateProps {
@@ -64,6 +65,15 @@ function EmptyStateArtwork({ variant }: { variant: EmptyStateVariant }) {
           <circle cx="25" cy="21" r="2.5" className="fill-brand-accent" />
           <rect x="26" y="34" width="54" height="12" rx="4" className="fill-background stroke-border" strokeWidth="1.4" strokeDasharray="3 3" />
           <rect x="34" y="51" width="46" height="10" rx="4" className="fill-background stroke-border" strokeWidth="1.4" strokeDasharray="3 3" />
+        </svg>
+      );
+    case "invitations-empty":
+      return (
+        <svg viewBox="0 0 96 72" fill="none" className="h-18 w-24" aria-hidden="true">
+          <rect x="14" y="18" width="68" height="40" rx="9" className="fill-muted stroke-border" strokeWidth="1.5" />
+          <path d="M17 22l31 21 31-21" className="stroke-brand-accent" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+          <circle cx="74" cy="20" r="7" className="fill-accent stroke-brand-accent" strokeWidth="1.5" />
+          <path d="M71.5 20l1.8 1.8 3.4-3.6" className="stroke-brand-accent" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       );
     case "sync-error":

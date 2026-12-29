@@ -26,6 +26,7 @@ const migrations = [
   "007-views-and-subtasks",
   "008-table-and-focus",
   "009-attachments",
+  "010-project-sharing",
 ];
 
 function createWorkspaceDb() {

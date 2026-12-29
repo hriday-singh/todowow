@@ -849,17 +849,18 @@ function parseOperation(input: unknown): WorkspaceOperation {
   }
 }
 
-function checkInboxScope(db: DatabaseSync, actor: string, scope: InboxScope) {
+export function checkInboxScope(db: DatabaseSync, actor: string, scope: InboxScope) {
   if (!actor || scope.ownerId !== actor) throw new Error("Session");
   const row = db.prepare("SELECT generation FROM sync_state WHERE singleton = 1").get();
   if (!row || String(row.generation) !== scope.generation) throw new Error("Generation");
 }
 
-function checkGrant(db: DatabaseSync, actor: string, projectId: string, grantId: string) {
+export function checkGrant(db: DatabaseSync, actor: string, projectId: string, grantId: string, write = false) {
   const grant = db.prepare(
-    "SELECT grant_id FROM project_grants WHERE user_id = ? AND project_id = ?"
+    "SELECT grant_id, role FROM project_grants WHERE user_id = ? AND project_id = ?"
   ).get(actor, projectId);
   if (!grant || String(grant.grant_id) !== grantId) throw new Error("Forbidden");
+  if (write && grant.role !== "editor") throw new Error("ReadOnly");
 }
 
 function checkProjectScope(db: DatabaseSync, actor: string, scope: ProjectScope) {
@@ -969,7 +970,7 @@ export function listWorkspaceGrants(
     const rows = db.prepare(`
       SELECT
         g.project_id,
-        g.grant_id,
+        g.grant_id, g.role,
         p.name,
         p.kind,
         p.owner_id,
@@ -995,10 +996,11 @@ export function listWorkspaceGrants(
       projects: page.map(row => ({
         projectId: String(row.project_id),
         grantId: String(row.grant_id),
+        role: row.role === "viewer" ? "viewer" : "editor",
         name: String(row.name),
         kind: String(row.kind) as WorkspaceProjectKind,
         ownerId: String(row.owner_id),
-        parentId: row.parent_id === null ? null : String(row.parent_id),
+        parentId: row.owner_id !== actor || row.parent_id === null ? null : String(row.parent_id),
         description: String(row.description),
         sortOrder: Number(row.sort_order),
         archived: row.archived === 1,
@@ -1188,6 +1190,7 @@ export function listProjectSnapshot(
   db.exec("BEGIN");
   try {
     checkProjectScope(db, actor, scope);
+    const owner = db.prepare("SELECT owner_id FROM projects WHERE id = ?").get(scope.projectId)?.owner_id === actor;
     const taskRows = db.prepare(`
       SELECT
         id, project_id, section_id, parent_id, parent_version, sort_order,
@@ -1200,10 +1203,10 @@ export function listProjectSnapshot(
         reminders_json, reminder_version, reminders_paused,
         deleted
       FROM tasks
-      WHERE project_id = ? AND id > ?
+      WHERE project_id = ? AND id > ? AND (deleted = 0 OR ? = 1)
       ORDER BY id ASC
       LIMIT ?
-    `).all(scope.projectId, after ?? "", pageSize + 1);
+    `).all(scope.projectId, after ?? "", Number(owner), pageSize + 1);
 
     const page = taskRows.slice(0, pageSize);
     const taskIds = page.map(row => String(row.id));
@@ -1517,7 +1520,7 @@ export function applyWorkspaceOperation(
       }
     } else if (op.kind === "label.update") {
       if (isProjectScope(scope)) {
-        checkGrant(db, actor, scope.projectId, scope.grantId);
+        checkGrant(db, actor, scope.projectId, scope.grantId, true);
         receiptGrantId = scope.grantId;
       } else {
         labelRow = db.prepare(
@@ -1533,14 +1536,14 @@ export function applyWorkspaceOperation(
       if (!isProjectScope(scope) || scope.projectId !== op.fromProjectId) {
         throw new Error("Forbidden");
       }
-      checkGrant(db, actor, scope.projectId, scope.grantId);
-      checkGrant(db, actor, op.toProjectId, op.toGrantId);
+      checkGrant(db, actor, scope.projectId, scope.grantId, true);
+      checkGrant(db, actor, op.toProjectId, op.toGrantId, true);
       receiptGrantId = scope.grantId;
     } else {
       if (!isProjectScope(scope) || scope.projectId !== op.projectId) {
         throw new Error("Forbidden");
       }
-      checkGrant(db, actor, scope.projectId, scope.grantId);
+      checkGrant(db, actor, scope.projectId, scope.grantId, op.kind !== "focus.recordSession");
       receiptGrantId = scope.grantId;
     }
 
@@ -1581,6 +1584,9 @@ export function applyWorkspaceOperation(
         if (String(project.owner_id) !== actor) throw new Error("Forbidden");
         const projectKind = String(project.kind);
         if (projectKind === "inbox") throw new Error("Invalid");
+        if (projectKind !== "personal" && op.parentId !== undefined && op.parentId !== null) {
+          throw new Error("Invalid");
+        }
         if (op.description !== undefined && !validDescription(op.description, projectKind === "personal")) {
           throw new Error("Invalid");
         }

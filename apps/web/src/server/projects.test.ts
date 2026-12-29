@@ -51,6 +51,7 @@ beforeEach(() => {
   db.exec(readFileSync("migrations/001-private-inbox.sql", "utf8"));
   db.exec(readFileSync("migrations/002-auth.sql", "utf8"));
   db.exec(readFileSync("migrations/004-projects.sql", "utf8"));
+  db.exec(readFileSync("migrations/010-project-sharing.sql", "utf8"));
   seedUser(owner);
   seedUser(teammate);
   seedUser(outsider);

@@ -2563,4 +2563,51 @@ describe("focus sessions, active timer, and tableColumns preferences", () => {
 
     store2.close();
   });
+
+  it("marks viewer tasks as readOnly and accepts soft-deleted tasks with URLs in restricted snapshots", async () => {
+    const restrictedGrant = makeGrant({
+      projectId: "proj-shared",
+      grantId: "grant-viewer",
+      kind: "restricted",
+      role: "viewer",
+      name: "Shared Viewer",
+      openTaskCount: 1,
+    });
+    const openTask = makeTask({
+      id: "t-open",
+      projectId: "proj-shared",
+      title: "Shared note",
+    });
+    const deletedWithUrl = makeTask({
+      id: "t-deleted-url",
+      projectId: "proj-shared",
+      title: "Old https://example.test/deleted",
+      deleted: true,
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const resource = String(input).replace("/api/workspace/", "");
+        if (resource === "grants") return jsonResponse({ projects: [restrictedGrant], more: false });
+        if (resource === "labels") return jsonResponse({ labels: [] });
+        if (resource === "preferences") return jsonResponse({ preferences: [] });
+        if (resource === "focus-sessions") return jsonResponse({ sessions: [], more: false });
+        if (resource === "snapshot") {
+          return jsonResponse({ tasks: [deletedWithUrl, openTask], sections: [], labels: [], more: false });
+        }
+        throw new Error("Unexpected " + resource);
+      }),
+    );
+
+    const store = await openWorkspace(scope);
+    await store.sync({ kind: "project", grantId: "grant-viewer" }, () => {}, () => true);
+    const state = await store.getState();
+    const project = state.projects.find(p => p.grantId === "grant-viewer")!;
+    expect(project.role).toBe("viewer");
+    const visible = visibleWorkspaceTasks(project);
+    expect(visible).toHaveLength(1);
+    expect(visible[0]?.readOnly).toBe(true);
+    store.close();
+  });
 });

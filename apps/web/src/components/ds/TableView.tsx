@@ -498,9 +498,16 @@ export function TableView({
                           type="button"
                           role="checkbox"
                           aria-checked={task.completed}
-                          aria-label={`Mark ${task.title} complete (Priority ${task.priority})`}
-                          onClick={() => onToggleComplete(row.grantId, task)}
-                          className="inline-flex size-11 shrink-0 items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+                          disabled={task.readOnly}
+                          aria-label={
+                            task.readOnly
+                              ? `${task.title} (Priority ${task.priority}, read only)`
+                              : `Mark ${task.title} complete (Priority ${task.priority})`
+                          }
+                          onClick={() => {
+                            if (!task.readOnly) onToggleComplete(row.grantId, task);
+                          }}
+                          className="inline-flex size-11 shrink-0 items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-55"
                         >
                           <motion.span
                             animate={reduced ? undefined : { scale: task.completed ? [0.92, 1] : 1 }}
@@ -596,11 +603,11 @@ export function TableView({
                         </button>
                         <button
                           type="button"
-                          aria-label={`Edit ${task.title}`}
+                          aria-label={task.readOnly ? `View ${task.title}` : `Edit ${task.title}`}
                           onClick={() => onEdit(row.grantId, task)}
                           className="hidden min-h-9 items-center rounded-md px-2.5 text-xs font-medium text-muted-foreground transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.97] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring sm:inline-flex"
                         >
-                          Edit
+                          {task.readOnly ? "View" : "Edit"}
                         </button>
                       </div>
                     </td>
@@ -680,14 +687,16 @@ export function TableView({
         footer={
           detailRow ? (
             <>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => onToggleComplete(detailRow.grantId, detailRow.task)}
-                className="min-h-11 sm:min-h-10"
-              >
-                {detailRow.task.completed ? "Reopen" : "Mark complete"}
-              </Button>
+              {!detailRow.task.readOnly && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => onToggleComplete(detailRow.grantId, detailRow.task)}
+                  className="min-h-11 sm:min-h-10"
+                >
+                  {detailRow.task.completed ? "Reopen" : "Mark complete"}
+                </Button>
+              )}
               {onStartFocus && (
                 <Button
                   type="button"
@@ -714,7 +723,7 @@ export function TableView({
                 }}
                 className="min-h-11 sm:min-h-10"
               >
-                Edit task
+                {detailRow.task.readOnly ? "View details" : "Edit task"}
               </Button>
             </>
           ) : undefined

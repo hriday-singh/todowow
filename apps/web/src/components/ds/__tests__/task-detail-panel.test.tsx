@@ -1101,4 +1101,34 @@ describe("TaskDetailPanel", () => {
     expect(within(serverBox!).getByText("Server parent task")).toBeInTheDocument();
     expect(within(localBox!).getByText("Local parent task")).toBeInTheDocument();
   });
+
+  it("enforces read-only Viewer mode while keeping focus timer and attachments accessible", async () => {
+    const handlers = makeHandlers();
+    render(
+      <TaskDetailPanel
+        open
+        task={makeTask({ readOnly: true })}
+        project={{ ...SHARED_PROJECT, role: "viewer" }}
+        projects={ALL_PROJECTS}
+        sections={[]}
+        tasksInProject={[]}
+        personalLabels={PERSONAL_LABELS}
+        sharedLabels={SHARED_LABELS}
+        attachments={<div data-testid="viewer-images">Images slot</div>}
+        onStartFocus={vi.fn()}
+        onCreateSubtask={vi.fn()}
+        {...handlers}
+      />,
+    );
+
+    expect(await screen.findByText("Read-only access.")).toBeInTheDocument();
+    expect(screen.getByLabelText("Title")).toHaveAttribute("readonly");
+    expect(screen.getByLabelText("Description")).toHaveAttribute("readonly");
+    expect(screen.queryByLabelText("Move to project")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Save changes" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Delete task" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add subtask" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Start focus" })).toBeEnabled();
+    expect(screen.getByTestId("viewer-images")).toBeInTheDocument();
+  });
 });

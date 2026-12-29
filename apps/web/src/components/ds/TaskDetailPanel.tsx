@@ -653,6 +653,7 @@ function TaskDetailPanelBody({
   const [quickLabelError, setQuickLabelError] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
 
+  const isReadOnly = Boolean(task.readOnly || project.role === "viewer");
   const isShared = isSharedProjectKind(project.kind);
   const isDeletedConflict = Boolean(conflict?.deleted);
   const hasSchedulePauseConflict = Boolean(
@@ -876,7 +877,9 @@ function TaskDetailPanelBody({
     SHARED_LINK_PATTERN.test(task.title) || SHARED_LINK_PATTERN.test(task.description);
   const moveBlockedByLink = isMovingPrivateToShared && (draftHasLink || serverHasLink);
 
-  const projectOptions = activeProjects.map((item) => ({
+  const projectOptions = activeProjects
+    .filter((item) => item.role !== "viewer" || item.grantId === project.grantId)
+    .map((item) => ({
     value: item.grantId,
     label: item.name,
     hint: getProjectKindHint(item.kind),
@@ -939,7 +942,7 @@ function TaskDetailPanelBody({
 
   const handleSave = (event?: FormEvent) => {
     if (event) event.preventDefault();
-    if (busy || isDeletedConflict || !hasChanges || !hasValidContent) return;
+    if (isReadOnly || busy || isDeletedConflict || !hasChanges || !hasValidContent) return;
 
     const patch: {
       title?: string;
@@ -1442,6 +1445,20 @@ function TaskDetailPanelBody({
         </div>
       )}
 
+      {isReadOnly && (
+        <p role="note" className="inline-flex items-start gap-1.5 text-xs leading-4 text-muted-foreground">
+          <ReactiveIcon
+            icon={Lock}
+            iconName="Lock"
+            serious
+            static
+            wrapperClassName="my-px shrink-0"
+            className="size-3.5 text-muted-foreground"
+          />
+          <span>Read-only access.</span>
+        </p>
+      )}
+
       {displayedError && (
         <div
           role="alert"
@@ -1461,8 +1478,8 @@ function TaskDetailPanelBody({
 
       {onStartFocus && !task.deleted && !isDeletedConflict && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/25 px-3 py-2">
-          <div className="flex min-w-0 items-start gap-2 text-xs text-muted-foreground">
-            <Timer className="mt-px size-3.5 shrink-0 text-brand-accent" aria-hidden="true" />
+          <div className="flex min-w-0 items-start gap-2 text-xs leading-4 text-muted-foreground">
+            <Timer className="my-px size-3.5 shrink-0 text-brand-accent" aria-hidden="true" />
             <span>Private focus timer</span>
             {(focusSessionCount ?? 0) > 0 && (
               <Badge variant="secondary" size="default" radius="full" className="tabular-nums">
@@ -1501,19 +1518,21 @@ function TaskDetailPanelBody({
             id={titleId}
             value={title}
             rows={2}
-            readOnly={busy}
-            aria-readonly={busy || undefined}
+            readOnly={busy || isReadOnly}
+            aria-readonly={busy || isReadOnly || undefined}
             aria-invalid={!titleValid || undefined}
             aria-describedby={titleDescribedBy || undefined}
-            onChange={(event) => setTitle(event.target.value)}
+            onChange={(event) => {
+              if (!isReadOnly) setTitle(event.target.value);
+            }}
             placeholder="Task title"
             className="min-h-11 max-h-48 resize-y overflow-y-auto bg-background px-3 py-2.5 leading-relaxed [overflow-wrap:anywhere] dark:bg-background"
           />
 
           <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs">
             {isShared ? (
-              <p id={titleAudienceId} className="inline-flex items-center gap-1.5 text-muted-foreground">
-                <ReactiveIcon icon={Users} static className="size-3.5" />
+              <p id={titleAudienceId} className="inline-flex items-start gap-1.5 leading-4 text-muted-foreground">
+                <ReactiveIcon icon={Users} static wrapperClassName="my-px shrink-0" className="size-3.5" />
                 <span>Visible to project members</span>
               </p>
             ) : (
@@ -1574,11 +1593,13 @@ function TaskDetailPanelBody({
             id={descId}
             value={description}
             rows={4}
-            readOnly={busy}
-            aria-readonly={busy || undefined}
+            readOnly={busy || isReadOnly}
+            aria-readonly={busy || isReadOnly || undefined}
             aria-invalid={!descValid || undefined}
             aria-describedby={descDescribedBy}
-            onChange={(event) => setDescription(event.target.value)}
+            onChange={(event) => {
+              if (!isReadOnly) setDescription(event.target.value);
+            }}
             placeholder="Add notes or details"
             className="min-h-24 max-h-64 resize-y overflow-y-auto bg-background px-3 py-2.5 leading-relaxed [overflow-wrap:anywhere] dark:bg-background"
           />
@@ -1641,7 +1662,7 @@ function TaskDetailPanelBody({
                   type="button"
                   aria-pressed={active}
                   aria-label={meta.accessibleLabel}
-                  disabled={busy}
+                  disabled={busy || isReadOnly}
                   onClick={() => setPriority(item)}
                   className={cn(
                     "inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg border px-2 text-sm font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50",
@@ -1658,7 +1679,8 @@ function TaskDetailPanelBody({
           </div>
         </div>
 
-        <section
+        <fieldset
+          disabled={isReadOnly || busy || isDeletedConflict}
           aria-label="Schedule"
           className="space-y-3 rounded-lg border border-border bg-muted/25 p-3"
         >
@@ -1929,9 +1951,9 @@ function TaskDetailPanelBody({
               </ul>
             )}
           </div>
-        </section>
+        </fieldset>
 
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className={cn("grid gap-4", !isReadOnly && "sm:grid-cols-2")}>
           <div className="space-y-1.5">
             <label htmlFor={sectionSelectId} className="block text-sm font-medium text-foreground">
               Section
@@ -1942,23 +1964,25 @@ function TaskDetailPanelBody({
               value={sectionValue}
               onChange={setSectionValue}
               options={sectionOptions}
-              disabled={busy || isDeletedConflict}
+              disabled={busy || isDeletedConflict || isReadOnly}
             />
           </div>
 
-          <div className="space-y-1.5">
-            <label htmlFor={moveSelectId} className="block text-sm font-medium text-foreground">
-              Move to project
-            </label>
-            <AdaptiveSelect
-              id={moveSelectId}
-              title="Move to project"
-              value={targetGrantId}
-              onChange={value => { setMovePreview(null); setTargetGrantId(value); }}
-              options={projectOptions}
-              disabled={busy || moving || isDeletedConflict}
-            />
-          </div>
+          {!isReadOnly && (
+            <div className="space-y-1.5">
+              <label htmlFor={moveSelectId} className="block text-sm font-medium text-foreground">
+                Move to project
+              </label>
+              <AdaptiveSelect
+                id={moveSelectId}
+                title="Move to project"
+                value={targetGrantId}
+                onChange={value => { setMovePreview(null); setTargetGrantId(value); }}
+                options={projectOptions}
+                disabled={busy || moving || isDeletedConflict}
+              />
+            </div>
+          )}
         </div>
 
         {tasksInProject !== undefined && (
@@ -1972,12 +1996,12 @@ function TaskDetailPanelBody({
               value={parentValue}
               onChange={setParentValue}
               options={parentOptions}
-              disabled={busy || isDeletedConflict}
+              disabled={busy || isDeletedConflict || isReadOnly}
             />
           </div>
         )}
 
-        {isMovingAcrossProjects && targetGrant && (
+        {!isReadOnly && isMovingAcrossProjects && targetGrant && (
           <div className="space-y-2.5 rounded-lg border border-border bg-muted/40 p-3">
             {isMovingPrivateToShared && (
               <div className="flex items-start gap-2 text-xs leading-relaxed text-foreground">
@@ -2130,7 +2154,7 @@ function TaskDetailPanelBody({
             </ul>
           )}
 
-          {onCreateSubtask && !isDeletedConflict && (
+          {onCreateSubtask && !isDeletedConflict && !isReadOnly && (
             currentDepth < MAX_TASK_DEPTH ? (
               <form onSubmit={handleCreateSubtask} noValidate className="space-y-2">
                 <div className="flex gap-2">
@@ -2182,7 +2206,7 @@ function TaskDetailPanelBody({
           hint="Only visible to you"
           labels={activePersonalLabels}
           selectedIds={selectedLabelIds}
-          busy={busy || isDeletedConflict}
+          busy={busy || isDeletedConflict || isReadOnly}
           onToggle={(labelId, currentlySelected) =>
             void runAction(() =>
               onSetLabels(
@@ -2192,7 +2216,7 @@ function TaskDetailPanelBody({
             )
           }
           onOpenQuickAdd={
-            onQuickCreateLabel
+            onQuickCreateLabel && !isReadOnly
               ? () => {
                   setQuickLabelShared(false);
                   setQuickLabelError(null);
@@ -2210,7 +2234,7 @@ function TaskDetailPanelBody({
             hint="Visible to project members"
             labels={activeSharedLabels}
             selectedIds={selectedLabelIds}
-            busy={busy || isDeletedConflict}
+            busy={busy || isDeletedConflict || isReadOnly}
             onToggle={(labelId, currentlySelected) =>
               void runAction(() =>
                 onSetLabels(
@@ -2220,7 +2244,7 @@ function TaskDetailPanelBody({
               )
             }
             onOpenQuickAdd={
-              onQuickCreateLabel
+              onQuickCreateLabel && !isReadOnly
                 ? () => {
                     setQuickLabelShared(true);
                     setQuickLabelError(null);
@@ -2350,12 +2374,13 @@ function TaskDetailPanelBody({
       {privateUrls.length > 0 && (
         <section className="space-y-2 rounded-lg border border-border bg-muted/30 p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="inline-flex items-center gap-1.5 text-sm font-medium text-foreground">
+            <h3 className="inline-flex items-start gap-1.5 text-sm leading-5 font-medium text-foreground">
               <ReactiveIcon
                 icon={Lock}
                 iconName="Lock"
                 serious
                 static
+                wrapperClassName="my-0.5 shrink-0"
                 className="size-4 text-muted-foreground"
               />
               <span>Private links</span>
@@ -2369,9 +2394,9 @@ function TaskDetailPanelBody({
                   href={url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex min-h-11 w-full items-center gap-2 rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                  className="inline-flex min-h-11 w-full items-start gap-2 rounded-lg border border-border bg-background px-3 py-2 text-sm leading-5 text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                 >
-                  <ExternalLink className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <ExternalLink className="my-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                   <span className="min-w-0 flex-1 underline underline-offset-2 [overflow-wrap:anywhere]">
                     {url}
                   </span>
@@ -2382,7 +2407,7 @@ function TaskDetailPanelBody({
         </section>
       )}
 
-      {!isDeletedConflict && (
+      {!isDeletedConflict && !isReadOnly && (
         <div className="space-y-3 border-t border-border pt-4">
           {confirmingDelete ? (
             <div
@@ -2531,7 +2556,7 @@ export function TaskDetailPanel({
     <ResponsiveDialog
       open={open && Boolean(task)}
       onOpenChange={onOpenChange}
-      title="Task details"
+      title={task && (task.readOnly || project.role === "viewer") ? "Task details (read only)" : "Task details"}
       description={project.name}
       detent="auto"
       className="max-w-xl"

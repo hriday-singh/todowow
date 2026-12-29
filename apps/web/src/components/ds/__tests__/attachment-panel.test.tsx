@@ -391,4 +391,15 @@ describe("AttachmentPanel", () => {
       expect(loadMore).toHaveBeenCalledTimes(1);
     });
   });
+
+  it("hides attach, paste, metadata upload notice, and remove actions in readOnly Viewer mode", () => {
+    const controls = makeControls({ items: [SAVED_BRIEF] });
+    render(<AttachmentPanel controls={controls} shared readOnly />);
+
+    expect(screen.queryByRole("button", { name: "Attach image" })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("attachment-file-input")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Remove/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Open preview for brief.png" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Download original brief.png" })).toBeInTheDocument();
+  });
 });

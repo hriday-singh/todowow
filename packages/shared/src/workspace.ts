@@ -62,6 +62,7 @@ export interface WorkspaceViewPreference {
 }
 
 export interface WorkspaceProjectGrant {
+  role?: "viewer" | "editor";
   projectId: string;
   grantId: string;
   name: string;
@@ -95,6 +96,7 @@ export interface WorkspaceLabel {
 }
 
 export interface WorkspaceTask {
+  readOnly?: boolean;
   id: string;
   projectId: string;
   sectionId: string | null;

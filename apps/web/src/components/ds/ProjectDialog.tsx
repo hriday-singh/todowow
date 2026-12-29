@@ -46,11 +46,13 @@ type ProjectDialogMode =
   | {
       kind: "section-create";
       projectName: string;
+      allowLinks?: boolean;
       onSubmit: (input: { name: string; description: string }) => void | Promise<void>;
     }
   | {
       kind: "section-edit";
       section: WorkspaceSection;
+      allowLinks?: boolean;
       onSubmit: (input: {
         name: string;
         description: string;
@@ -277,6 +279,9 @@ function ProjectDialogForm({
 
   const isBusy = externalBusy || submitting;
   const isProjectMode = mode.kind === "project-create" || mode.kind === "project-edit";
+  const showParentSelector =
+    mode.kind === "project-create" ||
+    (mode.kind === "project-edit" && mode.project.kind === "personal");
   const isEditMode = mode.kind === "project-edit" || mode.kind === "section-edit";
   const hasDescriptionField = mode.kind !== "label-create";
 
@@ -285,7 +290,9 @@ function ProjectDialogForm({
       ? true
       : mode.kind === "project-edit"
         ? mode.project.kind === "inbox" || mode.project.kind === "personal"
-        : false;
+        : mode.kind === "section-create" || mode.kind === "section-edit"
+          ? Boolean(mode.allowLinks)
+          : false;
 
   const parentSelectOptions = isProjectMode
     ? [
@@ -314,7 +321,8 @@ function ProjectDialogForm({
     }
 
     const trimmedName = name.trim();
-    const resolvedParentId = parentValue === NO_PARENT_VALUE ? null : parentValue;
+    const resolvedParentId =
+      showParentSelector && parentValue !== NO_PARENT_VALUE ? parentValue : null;
 
     setSubmitting(true);
     try {
@@ -472,7 +480,7 @@ function ProjectDialogForm({
           )}
         </div>
 
-        {isProjectMode && (
+        {showParentSelector && (
           <div className="space-y-1.5">
             <label htmlFor={parentId} className="block text-sm font-medium text-foreground">
               Parent project

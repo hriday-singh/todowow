@@ -136,6 +136,7 @@ function validGrant(row: unknown): row is WorkspaceProjectGrant {
     typeof grant.grantId === "string" &&
     grant.grantId.length > 0 &&
     typeof grant.name === "string" &&
+    (grant.role === undefined || grant.role === "viewer" || grant.role === "editor") &&
     typeof grant.kind === "string" &&
     PROJECT_KINDS.has(grant.kind as WorkspaceProjectKind) &&
     typeof grant.ownerId === "string" &&
@@ -246,7 +247,7 @@ function validTask(row: unknown, kind: WorkspaceProjectKind): row is WorkspaceTa
   if (!row || typeof row !== "object") return false;
   const task = row as Partial<WorkspaceTask>;
   const personal = kind === "inbox" || kind === "personal";
-  const titleValid = personal ? validInboxText(task.title) : validSharedTitle(task.title);
+  const titleValid = personal || task.deleted === true ? validInboxText(task.title) : validSharedTitle(task.title);
   return (
     typeof task.id === "string" &&
     task.id.length > 0 &&
@@ -289,7 +290,7 @@ function validTask(row: unknown, kind: WorkspaceProjectKind): row is WorkspaceTa
   );
 }
 
-async function post(resource: string, body: object) {
+export async function postWorkspace(resource: string, body: object) {
   let response: Response;
   try {
     response = await fetch("/api/workspace/" + resource, {
@@ -329,7 +330,7 @@ async function fetchGrants(scope: InboxScope): Promise<WorkspaceProjectGrant[]> 
   const rows: WorkspaceProjectGrant[] = [];
   let after: string | null = null;
   for (;;) {
-    const page = (await post("grants", { scope, after })) as {
+    const page = (await postWorkspace("grants", { scope, after })) as {
       projects?: unknown;
       more?: unknown;
     };
@@ -353,7 +354,7 @@ async function fetchGrants(scope: InboxScope): Promise<WorkspaceProjectGrant[]> 
 }
 
 async function fetchPersonalLabels(scope: InboxScope): Promise<WorkspaceLabel[]> {
-  const payload = (await post("labels", { scope })) as { labels?: unknown };
+  const payload = (await postWorkspace("labels", { scope })) as { labels?: unknown };
   if (!Array.isArray(payload?.labels) || !payload.labels.every(validLabel)) {
     throw new WorkspaceSyncError("blocked");
   }
@@ -361,7 +362,7 @@ async function fetchPersonalLabels(scope: InboxScope): Promise<WorkspaceLabel[]>
 }
 
 async function fetchViewPreferences(scope: InboxScope): Promise<WorkspaceViewPreference[]> {
-  const payload = (await post("preferences", { scope })) as { preferences?: unknown };
+  const payload = (await postWorkspace("preferences", { scope })) as { preferences?: unknown };
   if (
     !Array.isArray(payload?.preferences) ||
     !payload.preferences.every(validViewPreference)
@@ -375,7 +376,7 @@ async function fetchFocusSessions(scope: InboxScope): Promise<WorkspaceFocusSess
   const rows: WorkspaceFocusSession[] = [];
   let after: string | null = null;
   for (;;) {
-    const page = (await post("focus-sessions", { scope, after })) as {
+    const page = (await postWorkspace("focus-sessions", { scope, after })) as {
       sessions?: unknown;
       more?: unknown;
     };
@@ -404,7 +405,7 @@ async function fetchSnapshot(scope: ProjectScope, kind: WorkspaceProjectKind) {
   let labels: WorkspaceLabel[] = [];
   let after: string | null = null;
   for (;;) {
-    const page = (await post("snapshot", { scope, after })) as {
+    const page = (await postWorkspace("snapshot", { scope, after })) as {
       tasks?: unknown;
       sections?: unknown;
       labels?: unknown;
@@ -476,6 +477,7 @@ function mergeGrantFields(
     grantId: grant.grantId,
     name: grant.name,
     kind: grant.kind,
+    role: grant.role,
     ownerId: grant.ownerId,
     parentId: grant.parentId,
     description: grant.description,
@@ -949,6 +951,9 @@ function projectTaskMap(project: LocalWorkspaceProject): Map<string, WorkspaceTa
       }
     }
   }
+  if (project.role === "viewer") {
+    for (const task of tasks.values()) task.readOnly = true;
+  }
   return tasks;
 }
 
@@ -1146,7 +1151,7 @@ export async function moveWithAudience(
     if (preview.count) return preview;
   }
   try {
-    const receipt = verifyReceipt(await post("operations", { scope, operation }), operation.id);
+    const receipt = verifyReceipt(await postWorkspace("operations", { scope, operation }), operation.id);
     if (receipt.outcome !== "applied") throw new WorkspaceSyncError("blocked");
   } catch (error) {
     if (error instanceof WorkspaceSyncError && error.message === "offline") {
@@ -1790,7 +1795,7 @@ export async function openWorkspace(scope: InboxScope) {
       if (referencesAnyLabel(op, unsentLabelIds)) {
         throw new WorkspaceSyncError("offline");
       }
-      const raw = await post("operations", { scope: targetScope, operation: op });
+      const raw = await postWorkspace("operations", { scope: targetScope, operation: op });
       const receipt = verifyReceipt(raw, op.id);
       sentIds.add(op.id);
       if (receipt.outcome === "conflict") {
@@ -1879,7 +1884,7 @@ export async function openWorkspace(scope: InboxScope) {
       for (const op of initialMeta.accountPending) {
         if (!active()) return;
         try {
-          const raw = await post("operations", { scope, operation: op });
+          const raw = await postWorkspace("operations", { scope, operation: op });
           verifyReceipt(raw, op.id);
           sentAccountIds.add(op.id);
           if (op.kind === "project.create") createdProject = true;
@@ -2067,7 +2072,7 @@ export async function openWorkspace(scope: InboxScope) {
           grantId: entry.grantId,
         };
         try {
-          const raw = await post("operations", { scope: targetScope, operation: entry.operation });
+          const raw = await postWorkspace("operations", { scope: targetScope, operation: entry.operation });
           verifyReceipt(raw, entry.operation.id);
           sentFocusOpIds.add(entry.operation.id);
         } catch (error) {

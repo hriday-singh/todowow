@@ -51,12 +51,13 @@ function checkInboxScope(db: DatabaseSync, actor: string, scope: InboxScope) {
   if (!row || String(row.generation) !== scope.generation) throw new Error("Generation");
 }
 
-function checkProjectScope(db: DatabaseSync, actor: string, scope: ProjectScope) {
+function checkProjectScope(db: DatabaseSync, actor: string, scope: ProjectScope, write = false) {
   checkInboxScope(db, actor, scope);
   const grant = db.prepare(
-    "SELECT grant_id FROM project_grants WHERE user_id = ? AND project_id = ?"
+    "SELECT grant_id, role FROM project_grants WHERE user_id = ? AND project_id = ?"
   ).get(actor, scope.projectId);
   if (!grant || String(grant.grant_id) !== scope.grantId) throw new Error("Forbidden");
+  if (write && grant.role !== "editor") throw new Error("ReadOnly");
 }
 
 export function listGrants(
@@ -132,7 +133,7 @@ export function applyProjectOperation(
   const request = JSON.stringify(op);
   db.exec("BEGIN IMMEDIATE");
   try {
-    checkProjectScope(db, actor, scope);
+    checkProjectScope(db, actor, scope, true);
     const receipt = db.prepare(
       "SELECT project_id, grant_id, request, outcome FROM project_receipts WHERE actor_id = ? AND operation_id = ?"
     ).get(actor, op.id);

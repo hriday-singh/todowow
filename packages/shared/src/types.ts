@@ -30,6 +30,7 @@ export interface UrlExtractionResult {
 }
 
 export interface ShowcaseTask {
+  readOnly?: boolean;
   id: string;
   title: string;
   projectId: string;

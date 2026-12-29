@@ -60,6 +60,7 @@ it("enforces HTTP origin, session, shape, isolation, revocation, conflicts, and 
       "007-views-and-subtasks",
       "008-table-and-focus",
       "009-attachments",
+      "010-project-sharing",
     ]) {
       db.exec(readFileSync(`migrations/${migration}.sql`, "utf8"));
     }
@@ -257,6 +258,8 @@ it("supports scheduling fields, task.completeOccurrence, validation, C24/C34, an
       "006-scheduling",
       "007-views-and-subtasks",
       "008-table-and-focus",
+      "009-attachments",
+      "010-project-sharing",
     ]) {
       db.exec(readFileSync(`migrations/${migration}.sql`, "utf8"));
     }
@@ -484,6 +487,8 @@ it("supports view.setPreference, POST /api/workspace/preferences, validation, sh
       "006-scheduling",
       "007-views-and-subtasks",
       "008-table-and-focus",
+      "009-attachments",
+      "010-project-sharing",
     ]) {
       db.exec(readFileSync(`migrations/${migration}.sql`, "utf8"));
     }
@@ -776,6 +781,8 @@ it("supports tableColumns, focus.recordSession, POST /api/workspace/focus-sessio
       "006-scheduling",
       "007-views-and-subtasks",
       "008-table-and-focus",
+      "009-attachments",
+      "010-project-sharing",
     ]) {
       db.exec(readFileSync(`migrations/${migration}.sql`, "utf8"));
     }

@@ -1,6 +1,7 @@
 import type { InboxScope, ProjectScope } from "@todowow/shared";
 import { actor } from "./auth";
 import { allowed, json, reply } from "./http";
+import { shareProject } from "./sharing";
 import type { Service } from "./service";
 import {
   applyWorkspaceOperation,
@@ -72,6 +73,14 @@ export async function workspaceRequest(service: Service, request: Request) {
 
   const path = new URL(request.url).pathname;
   try {
+    if (path === "/api/workspace/sharing") {
+      const scope = parseProjectScope(rawScope) ?? parseAccountScope(rawScope);
+      const isRead = body.action === "invitations" || body.action === "review";
+      if (!scope || !allowed(service, isRead ? "sharing-read" : "sharing", isRead ? 600 : 120)) {
+        return reply(scope ? 429 : 400);
+      }
+      return reply(200, shareProject(db, user, scope, body));
+    }
     if (path === "/api/workspace/grants") {
       const scope = parseAccountScope(rawScope);
       if (!scope || !hasExactKeys(body, ["scope", "after"]) || !(body.after === null || isId(body.after))) {
@@ -115,6 +124,8 @@ export async function workspaceRequest(service: Service, request: Request) {
       switch (error.message) {
         case "Invalid": return reply(400);
         case "Session": return reply(401);
+        case "UnavailableRecipient": return reply(422);
+        case "ReadOnly": return reply(403, { error: "forbidden" });
         case "Forbidden": return reply(403, { error: "revoked" });
         case "Generation":
         case "Conflict": return reply(409);

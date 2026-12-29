@@ -258,9 +258,16 @@ function TaskRowNode({
             type="button"
             role="checkbox"
             aria-checked={task.completed}
-            aria-label={`Mark ${task.title} complete (${PRIORITY_LABELS[task.priority]})`}
-            onClick={() => onToggleComplete(task.id)}
-            className="inline-flex size-11 shrink-0 items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+            disabled={task.readOnly}
+            aria-label={
+              task.readOnly
+                ? `${task.title} (${PRIORITY_LABELS[task.priority]}, read only)`
+                : `Mark ${task.title} complete (${PRIORITY_LABELS[task.priority]})`
+            }
+            onClick={() => {
+              if (!task.readOnly) onToggleComplete(task.id);
+            }}
+            className="inline-flex size-11 shrink-0 items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-55"
           >
             <motion.span
               animate={
@@ -428,10 +435,12 @@ function TaskRowNode({
           {onEdit && (
             <button
               type="button"
-              aria-label={`Edit ${task.title}`}
+              aria-label={task.readOnly ? `View ${task.title}` : `Edit ${task.title}`}
               onClick={() => onEdit(task)}
               className="min-h-11 self-center rounded-md px-3 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
-            >Edit</button>
+            >
+              {task.readOnly ? "View" : "Edit"}
+            </button>
           )}
 
           {/* Row action menu trigger (non-drag reorder + focus timer) */}
@@ -776,7 +785,7 @@ export function TaskTree({
                   Open focused branch
                 </button>
               )}
-              {onMoveTask && (
+              {onMoveTask && !actionTarget.task.readOnly && (
                 <>
                   <button
                     type="button"

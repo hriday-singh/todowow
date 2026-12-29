@@ -232,9 +232,16 @@ function BoardCardItem({
             type="button"
             role="checkbox"
             aria-checked={task.completed}
-            aria-label={`Mark ${task.title} complete (Priority ${task.priority})`}
-            onClick={() => onToggleComplete(node.grantId, task)}
-            className="inline-flex size-11 shrink-0 items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+            disabled={task.readOnly}
+            aria-label={
+              task.readOnly
+                ? `${task.title} (Priority ${task.priority}, read only)`
+                : `Mark ${task.title} complete (Priority ${task.priority})`
+            }
+            onClick={() => {
+              if (!task.readOnly) onToggleComplete(node.grantId, task);
+            }}
+            className="inline-flex size-11 shrink-0 items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-55"
           >
             <motion.span
               animate={reduced ? undefined : { scale: task.completed ? [0.92, 1] : 1 }}
@@ -437,11 +444,11 @@ function BoardCardItem({
                 )}
                 <button
                   type="button"
-                  aria-label={`Edit ${task.title}`}
+                  aria-label={task.readOnly ? `View ${task.title}` : `Edit ${task.title}`}
                   onClick={() => onEdit(node.grantId, task)}
                   className="inline-flex min-h-11 sm:min-h-9 items-center rounded-md px-2.5 text-xs font-medium text-muted-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
                 >
-                  Edit
+                  {task.readOnly ? "View" : "Edit"}
                 </button>
               </div>
             </div>
