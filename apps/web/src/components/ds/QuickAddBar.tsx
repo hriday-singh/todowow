@@ -1,11 +1,11 @@
 "use client";
 
 import { useMemo, useRef, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
+import { format, isSameDay, startOfDay, addDays } from "date-fns";
 import {
   AlertCircle,
-  Calendar,
   Check,
-  Clock,
   Flag,
   Folder,
   Globe,
@@ -25,9 +25,19 @@ import {
   type Priority,
 } from "@todowow/shared";
 import { Badge } from "@/components/reui/badge";
-import { ReactiveIcon, useIconTriggerControl } from "@/components/icons";
+import { ReactiveIcon, useIconReducedMotion, useIconTriggerControl } from "@/components/icons";
 import { cn } from "@/lib/utils";
+import { AnimatedNumber } from "./AnimatedNumber";
 import { AdaptiveSelect, ResponsiveDialog } from "./ResponsiveDialog";
+import {
+  DeadlinePicker,
+  DurationPicker,
+  ReminderPicker,
+  ScheduleDateTimePicker,
+  type RecurrenceRule,
+  type ReminderValue,
+  type ScheduleValue,
+} from "./SchedulePickers";
 import { FLAT_PROJECT_OPTIONS, GLUED_URL_SAMPLE, WISPR_FLOW_SAMPLE } from "./showcase-data";
 
 export interface CreatedTaskDraft {
@@ -35,6 +45,11 @@ export interface CreatedTaskDraft {
   projectId: string;
   priority: Priority;
   schedule: string;
+  dueLabel?: string;
+  dueTime?: string;
+  recurrence?: RecurrenceRule;
+  deadlineLabel?: string;
+  reminderMode?: ReminderValue["mode"];
   durationMinutes: number;
   labels: string[];
   sharedUrls: string[];
@@ -47,28 +62,13 @@ export interface QuickAddBarProps {
   className?: string;
 }
 
+const EASE_OUT: [number, number, number, number] = [0.23, 1, 0.32, 1];
+
 const PRIORITY_OPTIONS = [
   { value: "1", label: "Priority 1", hint: "Urgent" },
   { value: "2", label: "Priority 2", hint: "High" },
   { value: "3", label: "Priority 3", hint: "Medium" },
   { value: "4", label: "Priority 4", hint: "Standard" },
-];
-
-const SCHEDULE_OPTIONS = [
-  { value: "none", label: "No date" },
-  { value: "today", label: "Today" },
-  { value: "today-14", label: "Today 14:00" },
-  { value: "tomorrow", label: "Tomorrow 09:30" },
-  { value: "next-week", label: "Next Monday" },
-];
-
-const DURATION_OPTIONS = [
-  { value: "0", label: "No estimate" },
-  { value: "15", label: "15 min" },
-  { value: "30", label: "30 min" },
-  { value: "45", label: "45 min" },
-  { value: "60", label: "1 hour" },
-  { value: "90", label: "1h 30m" },
 ];
 
 const LABEL_CHOICES = ["writing", "ops", "mobile", "team", "errands"];
@@ -79,17 +79,37 @@ interface UndoSnapshot {
   message: string;
 }
 
+function formatDueFromDate(date: Date | null): string | undefined {
+  if (!date) return undefined;
+  const today = startOfDay(new Date());
+  if (isSameDay(date, today)) return "Today";
+  if (isSameDay(date, addDays(today, 1))) return "Tomorrow";
+  return format(date, "d MMM");
+}
+
 /**
  * Single-item capture composer for typed text, pasted text, and Wispr Flow dictation.
- * Never auto-splits on paste or Enter. Automatically extracts URLs (including glued URLs)
- * into a private candidate strip with explicit sharing and local Undo.
+ * Never auto-splits on paste or Enter. Uses real non-native Date/Time, Deadline,
+ * Duration, and Reminder pickers with quiet disclosures and rolling counts.
  */
 export function QuickAddBar({ onAdd, simulateError = false, className }: QuickAddBarProps) {
+  const reduced = useIconReducedMotion();
   const [text, setText] = useState("");
   const [projectId, setProjectId] = useState("q1-plan");
   const [priority, setPriority] = useState<Priority>(4);
-  const [schedule, setSchedule] = useState("today");
-  const [duration, setDuration] = useState("30");
+  const [schedule, setSchedule] = useState<ScheduleValue>(() => ({
+    date: startOfDay(new Date()),
+    time: null,
+    hourCycle: 24,
+    recurrence: "none",
+  }));
+  const [deadline, setDeadline] = useState<Date | null>(null);
+  const [durationMinutes, setDurationMinutes] = useState(30);
+  const [reminder, setReminder] = useState<ReminderValue>({
+    mode: "none",
+    customDate: null,
+    customTime: null,
+  });
   const [selectedLabels, setSelectedLabels] = useState<string[]>([]);
   const [extractedCandidates, setExtractedCandidates] = useState<ExtractedLinkCandidate[]>([]);
   const [pendingSplitItems, setPendingSplitItems] = useState<string[] | null>(null);
@@ -107,10 +127,8 @@ export function QuickAddBar({ onAdd, simulateError = false, className }: QuickAd
     () => FLAT_PROJECT_OPTIONS.find((item) => item.value === projectId) ?? FLAT_PROJECT_OPTIONS[0],
     [projectId],
   );
-  const hasMultipleLines = useMemo(
-    () => splitLinesIntoDraftItems(text).length > 1 && pendingSplitItems === null,
-    [text, pendingSplitItems],
-  );
+  const splitCandidates = useMemo(() => splitLinesIntoDraftItems(text), [text]);
+  const hasMultipleLines = splitCandidates.length > 1 && pendingSplitItems === null;
   const detectedUrls = useMemo(() => extractUrlsFromText(text).candidates, [text]);
 
   const applyExtraction = (rawInput: string) => {
@@ -131,7 +149,6 @@ export function QuickAddBar({ onAdd, simulateError = false, className }: QuickAd
     if (!pasted) return;
     const result = extractUrlsFromText(pasted);
     if (result.candidates.length === 0) {
-      // Keep multiline paste completely intact as a single task item.
       return;
     }
     event.preventDefault();
@@ -151,14 +168,13 @@ export function QuickAddBar({ onAdd, simulateError = false, className }: QuickAd
   };
 
   const handleExplicitSplit = () => {
-    const parts = splitLinesIntoDraftItems(text);
-    if (parts.length <= 1) return;
+    if (splitCandidates.length <= 1) return;
     setUndoSnapshot({
       kind: "split",
       rawText: text,
-      message: `Prepared ${parts.length} separate tasks from one capture.`,
+      message: `Prepared ${splitCandidates.length} separate tasks from one capture.`,
     });
-    setPendingSplitItems(parts);
+    setPendingSplitItems(splitCandidates);
     setErrorMessage(null);
   };
 
@@ -222,7 +238,7 @@ export function QuickAddBar({ onAdd, simulateError = false, className }: QuickAd
     setSavedFeedback(null);
 
     try {
-      await new Promise((resolve) => setTimeout(resolve, 260));
+      await new Promise((resolve) => setTimeout(resolve, 240));
       if (simulateError) {
         throw new Error("Could not save right now. Your text is still here.");
       }
@@ -237,8 +253,13 @@ export function QuickAddBar({ onAdd, simulateError = false, className }: QuickAd
         titles,
         projectId,
         priority,
-        schedule,
-        durationMinutes: Number(duration) || 0,
+        schedule: schedule.date ? format(schedule.date, "yyyy-MM-dd") : "none",
+        dueLabel: formatDueFromDate(schedule.date),
+        dueTime: schedule.time ?? undefined,
+        recurrence: schedule.recurrence,
+        deadlineLabel: deadline ? format(deadline, "d MMM") : undefined,
+        reminderMode: reminder.mode,
+        durationMinutes,
         labels: selectedLabels,
         sharedUrls,
         privateUrls,
@@ -267,194 +288,243 @@ export function QuickAddBar({ onAdd, simulateError = false, className }: QuickAd
 
   return (
     <div className={cn("rounded-xl border border-border bg-card p-4", className)}>
-      {errorMessage && (
-        <div
-          role="alert"
-          className="mb-3 flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive"
-        >
-          <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-          <span>{errorMessage}</span>
-        </div>
-      )}
+      <AnimatePresence initial={false}>
+        {errorMessage && (
+          <motion.div
+            key="error-banner"
+            role="alert"
+            initial={reduced ? { opacity: 1 } : { opacity: 0, y: -4 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={reduced ? { opacity: 0 } : { opacity: 0, y: -4 }}
+            transition={{ duration: reduced ? 0 : 0.16, ease: EASE_OUT }}
+            className="mb-3 flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive"
+          >
+            <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            <span>{errorMessage}</span>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
-      {pendingSplitItems ? (
-        <div className="space-y-2 rounded-lg border border-border bg-muted/40 p-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-xs font-medium text-foreground tabular-nums">
-              {pendingSplitItems.length} draft tasks ready to save
-            </p>
-            <button
-              type="button"
-              onClick={handleUndo}
-              className="inline-flex min-h-11 sm:min-h-9 items-center gap-2 rounded-md border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
-            >
-              <Undo2 className="size-3.5" aria-hidden="true" />
-              Undo split
-            </button>
-          </div>
-          <ul className="space-y-1.5">
-            {pendingSplitItems.map((item, idx) => (
-              <li
-                key={`${idx}-${item}`}
-                className="flex items-start gap-2 rounded-md border border-border/80 bg-background px-2.5 py-2 text-sm text-foreground [overflow-wrap:anywhere]"
-              >
-                <span className="text-xs tabular-nums text-muted-foreground mt-0.5">{idx + 1}.</span>
-                <span>{item}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : (
-        <div>
-          <label htmlFor="quick-add-input" className="sr-only">
-            Task capture
-          </label>
-          <textarea
-            ref={textareaRef}
-            id="quick-add-input"
-            value={text}
-            rows={3}
-            enterKeyHint="done"
-            onPaste={handlePaste}
-            onChange={(event) => {
-              setText(event.target.value);
-              if (errorMessage) setErrorMessage(null);
-              if (savedFeedback) setSavedFeedback(null);
-            }}
-            onKeyDown={(event) => {
-              if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-                event.preventDefault();
-                void handleSubmit();
-              }
-            }}
-            placeholder="Capture a task, multiline Wispr Flow note, or link"
-            className="w-full resize-none rounded-lg border border-transparent bg-transparent px-1 py-1 text-base leading-relaxed text-foreground placeholder:text-muted-foreground focus:border-border focus:bg-muted/20 focus:outline-none sm:text-sm"
-          />
-        </div>
-      )}
-
-      {/* Explicit opt-in split or URL extraction controls */}
-      {(hasMultipleLines || detectedUrls.length > 0) && (
-        <div className="mt-2 flex flex-wrap items-center gap-2">
-          {hasMultipleLines && (
-            <button
-              type="button"
-              onClick={handleExplicitSplit}
-              className="inline-flex min-h-11 sm:min-h-9 items-center gap-2 rounded-lg border border-border bg-muted/60 px-3 text-xs font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
-            >
-              <Scissors className="size-3.5" aria-hidden="true" />
-              Split into {splitLinesIntoDraftItems(text).length} tasks
-            </button>
-          )}
-          {detectedUrls.length > 0 && (
-            <button
-              type="button"
-              onClick={() => applyExtraction(text)}
-              className="inline-flex min-h-11 sm:min-h-9 items-center gap-2 rounded-lg border border-border bg-accent/60 px-3 text-xs font-medium text-accent-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
-            >
-              <Link2 className="size-3.5" aria-hidden="true" />
-              Extract {detectedUrls.length} link{detectedUrls.length === 1 ? "" : "s"} privately
-            </button>
-          )}
-        </div>
-      )}
-
-      {/* Private URL candidates */}
-      {extractedCandidates.length > 0 && (
-        <div className="mt-3 space-y-2 rounded-lg border border-border bg-sidebar p-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground">
-              <Lock className="size-3.5 text-brand-accent" aria-hidden="true" />
-              Extracted links (private until shared)
-            </span>
-            {undoSnapshot?.kind === "extract" && (
+      <AnimatePresence mode="wait" initial={false}>
+        {pendingSplitItems ? (
+          <motion.div
+            key="split-preview"
+            initial={reduced ? { opacity: 1 } : { opacity: 0, y: -4 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={reduced ? { opacity: 0 } : { opacity: 0, y: -4 }}
+            transition={{ duration: reduced ? 0 : 0.16, ease: EASE_OUT }}
+            className="space-y-2 rounded-lg border border-border bg-muted/40 p-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="inline-flex items-baseline gap-1 text-xs font-medium text-foreground tabular-nums">
+                <AnimatedNumber value={pendingSplitItems.length} />
+                <span>draft tasks ready to save</span>
+              </p>
               <button
                 type="button"
                 onClick={handleUndo}
-                className="inline-flex min-h-11 sm:min-h-8 items-center gap-1 rounded-md px-3 text-xs font-medium text-brand-accent transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+                className="inline-flex min-h-11 sm:min-h-9 items-center gap-2 rounded-md border border-border bg-background px-3 text-xs font-medium text-foreground transition-[background-color,transform] duration-150 active:scale-[0.97] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
               >
                 <Undo2 className="size-3.5" aria-hidden="true" />
-                Undo
+                Undo split
+              </button>
+            </div>
+            <ul className="space-y-2">
+              {pendingSplitItems.map((item, idx) => (
+                <li
+                  key={`${idx}-${item}`}
+                  className="flex items-start gap-2 rounded-md border border-border/80 bg-background px-3 py-2 text-sm text-foreground [overflow-wrap:anywhere]"
+                >
+                  <span className="mt-0.5 text-xs tabular-nums text-muted-foreground">{idx + 1}.</span>
+                  <span>{item}</span>
+                </li>
+              ))}
+            </ul>
+          </motion.div>
+        ) : (
+          <motion.div
+            key="text-editor"
+            initial={reduced ? { opacity: 1 } : { opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={reduced ? { opacity: 0 } : { opacity: 0 }}
+            transition={{ duration: reduced ? 0 : 0.14 }}
+          >
+            <label htmlFor="quick-add-input" className="sr-only">
+              Task capture
+            </label>
+            <textarea
+              ref={textareaRef}
+              id="quick-add-input"
+              value={text}
+              rows={3}
+              enterKeyHint="done"
+              onPaste={handlePaste}
+              onChange={(event) => {
+                setText(event.target.value);
+                if (errorMessage) setErrorMessage(null);
+                if (savedFeedback) setSavedFeedback(null);
+              }}
+              onKeyDown={(event) => {
+                if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+                  event.preventDefault();
+                  void handleSubmit();
+                }
+              }}
+              placeholder="Capture a task, multiline Wispr Flow note, or link"
+              className="w-full resize-none rounded-lg border border-transparent bg-transparent px-1 py-1 text-base leading-relaxed text-foreground placeholder:text-muted-foreground focus:border-border focus:bg-muted/20 focus:outline-none sm:text-sm"
+            />
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Explicit opt-in split or URL extraction controls */}
+      <AnimatePresence initial={false}>
+        {(hasMultipleLines || detectedUrls.length > 0) && (
+          <motion.div
+            key="capture-hints"
+            initial={reduced ? { opacity: 1 } : { opacity: 0, y: -4 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={reduced ? { opacity: 0 } : { opacity: 0, y: -4 }}
+            transition={{ duration: reduced ? 0 : 0.16, ease: EASE_OUT }}
+            className="mt-2 flex flex-wrap items-center gap-2"
+          >
+            {hasMultipleLines && (
+              <button
+                type="button"
+                onClick={handleExplicitSplit}
+                className="inline-flex min-h-11 sm:min-h-9 items-center gap-2 rounded-lg border border-border bg-muted/60 px-3 text-xs font-medium text-foreground transition-[background-color,transform] duration-150 active:scale-[0.97] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+              >
+                <Scissors className="size-3.5" aria-hidden="true" />
+                <span className="inline-flex items-baseline">
+                  <span>Split into</span>{" "}
+                  <AnimatedNumber value={splitCandidates.length} className="mx-1" />{" "}
+                  <span>tasks</span>
+                </span>
               </button>
             )}
-          </div>
-          <ul className="space-y-2">
-            {extractedCandidates.map((candidate) => (
-              <li
-                key={candidate.id}
-                className="flex flex-col gap-2 rounded-md border border-border bg-background p-2.5 sm:flex-row sm:items-center sm:justify-between"
+            {detectedUrls.length > 0 && (
+              <button
+                type="button"
+                onClick={() => applyExtraction(text)}
+                className="inline-flex min-h-11 sm:min-h-9 items-center gap-2 rounded-lg border border-border bg-accent/60 px-3 text-xs font-medium text-accent-foreground transition-[background-color,transform] duration-150 active:scale-[0.97] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
               >
-                <div className="min-w-0 flex-1 space-y-1">
-                  <p className="font-mono text-xs text-foreground [overflow-wrap:anywhere]">
-                    {candidate.url}
-                  </p>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Badge
-                      variant={
-                        activeProject.shared && candidate.audience === "shared"
-                          ? "primary-light"
-                          : "secondary"
-                      }
-                      size="default"
-                      radius="full"
-                    >
-                      {activeProject.shared && candidate.audience === "shared" ? (
-                        <>
-                          <Globe className="size-3" aria-hidden="true" />
-                          Shared on task
-                        </>
-                      ) : (
-                        <>
-                          <Lock className="size-3" aria-hidden="true" />
-                          Private to you
-                        </>
-                      )}
-                    </Badge>
-                    {candidate.ambiguousBoundary && (
-                      <Badge variant="warning-light" size="default" radius="full">
-                        Check boundary
+                <Link2 className="size-3.5" aria-hidden="true" />
+                <span className="inline-flex items-baseline">
+                  <span>Extract</span>{" "}
+                  <AnimatedNumber value={detectedUrls.length} className="mx-1" />{" "}
+                  <span>{detectedUrls.length === 1 ? "link" : "links"} privately</span>
+                </span>
+              </button>
+            )}
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Private URL candidates */}
+      <AnimatePresence initial={false}>
+        {extractedCandidates.length > 0 && (
+          <motion.div
+            key="url-strip"
+            initial={reduced ? { opacity: 1 } : { opacity: 0, y: -4 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={reduced ? { opacity: 0 } : { opacity: 0, y: -4 }}
+            transition={{ duration: reduced ? 0 : 0.16, ease: EASE_OUT }}
+            className="mt-3 space-y-2 rounded-lg border border-border bg-sidebar p-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-2 text-xs font-medium text-foreground">
+                <Lock className="size-3.5 text-brand-accent" aria-hidden="true" />
+                Extracted links (private until shared)
+              </span>
+              {undoSnapshot?.kind === "extract" && (
+                <button
+                  type="button"
+                  onClick={handleUndo}
+                  className="inline-flex min-h-11 sm:min-h-8 items-center gap-1 rounded-md px-3 text-xs font-medium text-brand-accent transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+                >
+                  <Undo2 className="size-3.5" aria-hidden="true" />
+                  Undo
+                </button>
+              )}
+            </div>
+            <ul className="space-y-2">
+              {extractedCandidates.map((candidate) => (
+                <li
+                  key={candidate.id}
+                  className="flex flex-col gap-2 rounded-md border border-border bg-background p-3 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="min-w-0 flex-1 space-y-2">
+                    <p className="font-mono text-xs text-foreground [overflow-wrap:anywhere]">
+                      {candidate.url}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge
+                        variant={
+                          activeProject.shared && candidate.audience === "shared"
+                            ? "primary-light"
+                            : "secondary"
+                        }
+                        size="default"
+                        radius="full"
+                      >
+                        {activeProject.shared && candidate.audience === "shared" ? (
+                          <>
+                            <Globe className="size-3" aria-hidden="true" />
+                            Shared on task
+                          </>
+                        ) : (
+                          <>
+                            <Lock className="size-3" aria-hidden="true" />
+                            Private to you
+                          </>
+                        )}
                       </Badge>
-                    )}
+                      {candidate.ambiguousBoundary && (
+                        <Badge variant="warning-light" size="default" radius="full">
+                          Check boundary
+                        </Badge>
+                      )}
+                    </div>
                   </div>
-                </div>
-                <div className="flex shrink-0 flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingCandidateId(candidate.id);
-                      setEditingUrlValue(candidate.url);
-                    }}
-                    className="inline-flex min-h-11 sm:min-h-9 items-center rounded-md border border-border px-3 text-xs font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
-                  >
-                    Edit URL
-                  </button>
-                  {activeProject.shared && (
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => toggleCandidateAudience(candidate.id)}
-                      className="inline-flex min-h-11 sm:min-h-9 items-center gap-2 rounded-md border border-border px-3 text-xs font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+                      onClick={() => {
+                        setEditingCandidateId(candidate.id);
+                        setEditingUrlValue(candidate.url);
+                      }}
+                      className="inline-flex min-h-11 sm:min-h-9 items-center rounded-md border border-border px-3 text-xs font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
                     >
-                      {candidate.audience === "private" ? (
-                        <>
-                          <Users className="size-3.5" aria-hidden="true" />
-                          Share on task
-                        </>
-                      ) : (
-                        <>
-                          <Lock className="size-3.5" aria-hidden="true" />
-                          Make private
-                        </>
-                      )}
+                      Edit URL
                     </button>
-                  )}
-                </div>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
+                    {activeProject.shared && (
+                      <button
+                        type="button"
+                        onClick={() => toggleCandidateAudience(candidate.id)}
+                        className="inline-flex min-h-11 sm:min-h-9 items-center gap-2 rounded-md border border-border px-3 text-xs font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+                      >
+                        {candidate.audience === "private" ? (
+                          <>
+                            <Users className="size-3.5" aria-hidden="true" />
+                            Share on task
+                          </>
+                        ) : (
+                          <>
+                            <Lock className="size-3.5" aria-hidden="true" />
+                            Make private
+                          </>
+                        )}
+                      </button>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
-      {/* Non-native metadata controls */}
+      {/* Non-native metadata pickers */}
       <div className="mt-3 grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
         <div className="col-span-2 sm:w-44">
           <AdaptiveSelect
@@ -470,30 +540,26 @@ export function QuickAddBar({ onAdd, simulateError = false, className }: QuickAd
             }))}
           />
         </div>
-        <div className="sm:w-36">
-          <AdaptiveSelect
-            id="quick-add-schedule"
-            title="Choose schedule"
-            value={schedule}
-            onChange={setSchedule}
-            options={SCHEDULE_OPTIONS.map((opt) => ({
-              ...opt,
-              icon: <Calendar className="size-4 text-muted-foreground" aria-hidden="true" />,
-            }))}
-          />
-        </div>
-        <div className="sm:w-36">
-          <AdaptiveSelect
-            id="quick-add-duration"
-            title="Estimated duration"
-            value={duration}
-            onChange={setDuration}
-            options={DURATION_OPTIONS.map((opt) => ({
-              ...opt,
-              icon: <Clock className="size-4 text-muted-foreground" aria-hidden="true" />,
-            }))}
-          />
-        </div>
+        <ScheduleDateTimePicker
+          id="quick-add-schedule"
+          value={schedule}
+          onChange={setSchedule}
+        />
+        <DeadlinePicker
+          id="quick-add-deadline"
+          value={deadline}
+          onChange={setDeadline}
+        />
+        <DurationPicker
+          id="quick-add-duration"
+          valueMinutes={durationMinutes}
+          onChange={setDurationMinutes}
+        />
+        <ReminderPicker
+          id="quick-add-reminder"
+          value={reminder}
+          onChange={setReminder}
+        />
         <div className="sm:w-40">
           <AdaptiveSelect
             id="quick-add-priority"
@@ -509,11 +575,18 @@ export function QuickAddBar({ onAdd, simulateError = false, className }: QuickAd
         <button
           type="button"
           onClick={() => setLabelsOpen(true)}
-          className="inline-flex min-h-11 sm:min-h-10 items-center justify-center gap-2 rounded-lg border border-border bg-background px-3 text-sm text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          className="col-span-2 inline-flex min-h-11 sm:col-span-1 sm:min-h-10 items-center justify-center gap-2 rounded-lg border border-border bg-background px-3 text-sm text-foreground transition-[background-color,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.98] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
         >
           <Tag className="size-4 text-muted-foreground" aria-hidden="true" />
-          <span className="tabular-nums">
-            {selectedLabels.length > 0 ? `${selectedLabels.length} labels` : "Labels"}
+          <span className="inline-flex items-baseline gap-1 tabular-nums">
+            {selectedLabels.length > 0 ? (
+              <>
+                <AnimatedNumber value={selectedLabels.length} />
+                <span>{selectedLabels.length === 1 ? "label" : "labels"}</span>
+              </>
+            ) : (
+              "Labels"
+            )}
           </span>
         </button>
       </div>
@@ -530,7 +603,7 @@ export function QuickAddBar({ onAdd, simulateError = false, className }: QuickAd
               setText(WISPR_FLOW_SAMPLE);
               setSavedFeedback(null);
             }}
-            className="inline-flex min-h-11 sm:min-h-9 items-center rounded-md border border-border bg-muted/50 px-3 text-xs font-medium text-muted-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+            className="inline-flex min-h-11 sm:min-h-9 items-center rounded-md border border-border bg-muted/50 px-3 text-xs font-medium text-muted-foreground transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.97] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
           >
             Load dictation sample
           </button>
@@ -543,18 +616,28 @@ export function QuickAddBar({ onAdd, simulateError = false, className }: QuickAd
               applyExtraction(GLUED_URL_SAMPLE);
               setSavedFeedback(null);
             }}
-            className="inline-flex min-h-11 sm:min-h-9 items-center rounded-md border border-border bg-muted/50 px-3 text-xs font-medium text-muted-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+            className="inline-flex min-h-11 sm:min-h-9 items-center rounded-md border border-border bg-muted/50 px-3 text-xs font-medium text-muted-foreground transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.97] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
           >
             Load glued URL sample
           </button>
         </div>
 
         <div className="flex w-full items-center justify-end gap-3 sm:w-auto">
-          {savedFeedback && (
-            <span role="status" className="text-xs font-medium text-success">
-              {savedFeedback}
-            </span>
-          )}
+          <AnimatePresence initial={false}>
+            {savedFeedback && (
+              <motion.span
+                key="saved-status"
+                role="status"
+                initial={reduced ? { opacity: 1 } : { opacity: 0, y: 2 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={reduced ? { opacity: 0 } : { opacity: 0 }}
+                transition={{ duration: reduced ? 0 : 0.16, ease: EASE_OUT }}
+                className="text-xs font-medium text-success"
+              >
+                {savedFeedback}
+              </motion.span>
+            )}
+          </AnimatePresence>
           {undoSnapshot && extractedCandidates.length === 0 && !pendingSplitItems && (
             <button
               type="button"
@@ -574,7 +657,7 @@ export function QuickAddBar({ onAdd, simulateError = false, className }: QuickAd
               addTrigger.triggerProps.onClick(event);
               void handleSubmit();
             }}
-            className="inline-flex min-h-11 min-w-[126px] w-full items-center justify-center gap-2 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground transition-[transform,opacity] duration-150 ease-[var(--ease-out)] active:scale-[0.98] sm:w-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+            className="inline-flex min-h-11 min-w-[132px] w-full items-center justify-center gap-2 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground transition-[transform,opacity] duration-150 ease-[var(--ease-out)] active:scale-[0.97] sm:w-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
           >
             {submitting ? (
               <>
@@ -584,7 +667,15 @@ export function QuickAddBar({ onAdd, simulateError = false, className }: QuickAd
             ) : (
               <>
                 <ReactiveIcon icon={Plus} preset="scale-pop" triggerCount={addTrigger.triggerCount} />
-                <span>{pendingSplitItems ? `Add ${pendingSplitItems.length} tasks` : "Add task"}</span>
+                {pendingSplitItems ? (
+                  <span className="inline-flex items-baseline">
+                    <span>Add</span>{" "}
+                    <AnimatedNumber value={pendingSplitItems.length} className="mx-1" />{" "}
+                    <span>tasks</span>
+                  </span>
+                ) : (
+                  <span>Add task</span>
+                )}
               </>
             )}
           </button>
@@ -601,7 +692,7 @@ export function QuickAddBar({ onAdd, simulateError = false, className }: QuickAd
           <button
             type="button"
             onClick={() => setLabelsOpen(false)}
-            className="inline-flex min-h-10 items-center justify-center rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+            className="inline-flex min-h-11 sm:min-h-10 items-center justify-center rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
           >
             Done
           </button>
@@ -645,14 +736,14 @@ export function QuickAddBar({ onAdd, simulateError = false, className }: QuickAd
             <button
               type="button"
               onClick={() => setEditingCandidateId(null)}
-              className="inline-flex min-h-10 items-center justify-center rounded-lg border border-border px-4 text-sm font-medium text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+              className="inline-flex min-h-11 sm:min-h-10 items-center justify-center rounded-lg border border-border px-4 text-sm font-medium text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
             >
               Cancel
             </button>
             <button
               type="button"
               onClick={saveEditedUrl}
-              className="inline-flex min-h-10 items-center justify-center rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+              className="inline-flex min-h-11 sm:min-h-10 items-center justify-center rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
             >
               Save link
             </button>

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import { CheckCircle2, History, Lock, Pause, Play, RotateCcw, Timer } from "lucide-react";
 import {
   formatClockSeconds,
@@ -9,8 +10,9 @@ import {
   type ShowcaseTask,
 } from "@todowow/shared";
 import { Badge } from "@/components/reui/badge";
-import { ReactiveIcon, useIconTriggerControl } from "@/components/icons";
+import { ReactiveIcon, useIconReducedMotion, useIconTriggerControl } from "@/components/icons";
 import { cn } from "@/lib/utils";
+import { AnimatedClock, AnimatedNumber } from "./AnimatedNumber";
 import { ResponsiveDialog } from "./ResponsiveDialog";
 
 export interface FocusTimerStripProps {
@@ -20,6 +22,9 @@ export interface FocusTimerStripProps {
   className?: string;
 }
 
+const EASE_OUT: [number, number, number, number] = [0.23, 1, 0.32, 1];
+const INDICATOR_SPRING = { type: "spring" as const, stiffness: 520, damping: 42 };
+
 const COUNTDOWN_PRESETS = [
   { minutes: 15, label: "15m" },
   { minutes: 25, label: "25m" },
@@ -28,7 +33,8 @@ const COUNTDOWN_PRESETS = [
 
 /**
  * Optional task focus bar supporting both countdown timer and stopwatch
- * with timestamp-based drift-free ticking and private per-task session history.
+ * with rolling NumberFlow digits, sliding mode indicators, GPU countdown progress track,
+ * timestamp-based ticking, and private per-task session history.
  */
 export function FocusTimerStrip({
   task,
@@ -36,6 +42,7 @@ export function FocusTimerStrip({
   onRecordSession,
   className,
 }: FocusTimerStripProps) {
+  const reduced = useIconReducedMotion();
   const [mode, setMode] = useState<FocusMode>("countdown");
   const [presetMinutes, setPresetMinutes] = useState(25);
   const [running, setRunning] = useState(false);
@@ -67,6 +74,10 @@ export function FocusTimerStrip({
   const plannedSeconds = presetMinutes * 60;
   const displayedSeconds =
     mode === "countdown" ? Math.max(0, plannedSeconds - elapsedSeconds) : elapsedSeconds;
+  const progressRatio =
+    mode === "countdown" && plannedSeconds > 0
+      ? Math.min(1, Math.max(0, elapsedSeconds / plannedSeconds))
+      : 0;
 
   const taskSessions = useMemo(
     () => sessions.filter((item) => item.taskId === task.id),
@@ -160,7 +171,7 @@ export function FocusTimerStrip({
             historyTrigger.triggerProps.onClick(event);
             setHistoryOpen(true);
           }}
-          className="inline-flex min-h-11 sm:min-h-9 items-center gap-2 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+          className="inline-flex min-h-11 sm:min-h-9 items-center gap-2 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-[background-color,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.97] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
         >
           <ReactiveIcon
             icon={History}
@@ -168,143 +179,202 @@ export function FocusTimerStrip({
             triggerCount={historyTrigger.triggerCount}
             className="size-3.5"
           />
-          <span className="tabular-nums">History ({taskSessions.length})</span>
+          <span className="inline-flex items-baseline gap-0.5 tabular-nums">
+            <span>History (</span>
+            <AnimatedNumber value={taskSessions.length} />
+            <span>)</span>
+          </span>
         </button>
       </div>
 
-      {/* Mode toggle + countdown presets */}
+      {/* Mode toggle + countdown presets with sliding indicators */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div role="tablist" aria-label="Focus mode" className="inline-flex gap-1 rounded-lg bg-muted p-1">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === "countdown"}
-            onClick={() => switchMode("countdown")}
-            className={cn(
-              "min-h-11 sm:min-h-9 rounded-sm border px-3 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
-              mode === "countdown"
-                ? "border-border bg-background text-foreground"
-                : "border-transparent text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground",
-            )}
-          >
-            Countdown
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === "stopwatch"}
-            onClick={() => switchMode("stopwatch")}
-            className={cn(
-              "min-h-11 sm:min-h-9 rounded-sm border px-3 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
-              mode === "stopwatch"
-                ? "border-border bg-background text-foreground"
-                : "border-transparent text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground",
-            )}
-          >
-            Stopwatch
-          </button>
-        </div>
-
-        {mode === "countdown" && (
-          <div role="group" aria-label="Countdown duration" className="flex items-center gap-2">
-            {COUNTDOWN_PRESETS.map((preset) => (
+          {(["countdown", "stopwatch"] as const).map((tabMode) => {
+            const selected = mode === tabMode;
+            return (
               <button
-                key={preset.minutes}
+                key={tabMode}
                 type="button"
-                aria-pressed={presetMinutes === preset.minutes}
-                disabled={running}
-                onClick={() => {
-                  setPresetMinutes(preset.minutes);
-                  setAccumulatedSeconds(0);
-                }}
+                role="tab"
+                aria-selected={selected}
+                onClick={() => switchMode(tabMode)}
                 className={cn(
-                  "min-h-11 min-w-11 sm:min-h-9 rounded-md border px-3 text-xs font-medium tabular-nums transition-colors disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
-                  presetMinutes === preset.minutes
-                    ? "border-primary bg-accent text-accent-foreground"
-                    : "border-border bg-background text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground",
+                  "relative min-h-11 sm:min-h-9 rounded-sm px-3 text-xs font-medium capitalize transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
+                  selected
+                    ? "text-foreground"
+                    : "text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground",
                 )}
               >
-                {preset.label}
+                {selected && (
+                  <motion.span
+                    layoutId="focus-mode-pill"
+                    transition={reduced ? { duration: 0 } : INDICATOR_SPRING}
+                    className="absolute inset-0 rounded-sm border border-border bg-background"
+                    aria-hidden="true"
+                  />
+                )}
+                <span className="relative z-10">
+                  {tabMode === "countdown" ? "Countdown" : "Stopwatch"}
+                </span>
               </button>
-            ))}
+            );
+          })}
+        </div>
+
+        <AnimatePresence initial={false}>
+          {mode === "countdown" && (
+            <motion.div
+              key="countdown-presets"
+              role="group"
+              aria-label="Countdown duration"
+              initial={reduced ? { opacity: 1 } : { opacity: 0, x: 8 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={reduced ? { opacity: 0 } : { opacity: 0, x: 8 }}
+              transition={{ duration: reduced ? 0 : 0.16, ease: EASE_OUT }}
+              className="flex items-center gap-2"
+            >
+              {COUNTDOWN_PRESETS.map((preset) => {
+                const selected = presetMinutes === preset.minutes;
+                return (
+                  <button
+                    key={preset.minutes}
+                    type="button"
+                    aria-pressed={selected}
+                    disabled={running}
+                    onClick={() => {
+                      setPresetMinutes(preset.minutes);
+                      setAccumulatedSeconds(0);
+                    }}
+                    className={cn(
+                      "relative min-h-11 min-w-11 sm:min-h-9 rounded-md border border-border px-3 text-xs font-medium tabular-nums transition-colors disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
+                      selected
+                        ? "border-primary/40 text-accent-foreground"
+                        : "bg-background text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground",
+                    )}
+                  >
+                    {selected && (
+                      <motion.span
+                        layoutId="focus-preset-pill"
+                        transition={reduced ? { duration: 0 } : INDICATOR_SPRING}
+                        className="absolute inset-0 rounded-md border border-primary/50 bg-accent"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span className="relative z-10">{preset.label}</span>
+                  </button>
+                );
+              })}
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
+
+      {/* Main docked strip with slim GPU progress track */}
+      <div className="overflow-hidden rounded-md border border-border bg-sidebar">
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+          <div className="flex items-center gap-2">
+            <span aria-live="off" data-testid="focus-clock">
+              <AnimatedClock
+                totalSeconds={displayedSeconds}
+                className="font-mono text-2xl font-semibold tracking-tight text-foreground"
+              />
+            </span>
+            <Badge variant={running ? "primary-light" : "secondary"} size="default" radius="full">
+              {running && (
+                <motion.span
+                  aria-hidden="true"
+                  animate={reduced ? undefined : { opacity: [1, 0.35, 1] }}
+                  transition={{ duration: 1.4, repeat: Infinity, ease: "easeInOut" }}
+                  className="size-1.5 rounded-full bg-brand-accent"
+                />
+              )}
+              <span>{running ? "Running" : elapsedSeconds > 0 ? "Paused" : "Ready"}</span>
+            </Badge>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onPointerEnter={playTrigger.triggerProps.onPointerEnter}
+              onFocus={playTrigger.triggerProps.onFocus}
+              onClick={(event) => {
+                playTrigger.triggerProps.onClick(event);
+                handleToggleRun();
+              }}
+              className="inline-flex min-h-11 items-center justify-center gap-2 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground transition-[transform,opacity] duration-150 ease-[var(--ease-out)] active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+            >
+              <ReactiveIcon
+                icon={running ? Pause : Play}
+                preset="scale-pop"
+                triggerCount={playTrigger.triggerCount}
+                className="size-4"
+              />
+              <span>
+                {running
+                  ? mode === "countdown"
+                    ? "Pause timer"
+                    : "Pause stopwatch"
+                  : elapsedSeconds > 0
+                    ? mode === "countdown"
+                      ? "Resume timer"
+                      : "Resume stopwatch"
+                    : mode === "countdown"
+                      ? "Start timer"
+                      : "Start stopwatch"}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              disabled={elapsedSeconds < 0.5 && !running}
+              onClick={handleFinishSession}
+              className="inline-flex min-h-11 items-center justify-center gap-2 rounded-md border border-border bg-background px-3 text-sm font-medium text-foreground transition-[background-color,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.97] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+            >
+              <CheckCircle2 className="size-4 text-success" aria-hidden="true" />
+              <span>Save session</span>
+            </button>
+
+            <button
+              type="button"
+              aria-label="Reset timer"
+              disabled={elapsedSeconds === 0 && !running}
+              onClick={handleReset}
+              className="inline-flex size-11 items-center justify-center rounded-md border border-border bg-background text-muted-foreground transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.95] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+            >
+              <RotateCcw className="size-4" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+
+        {/* Pure GPU scaleX progress bar for countdown mode */}
+        {mode === "countdown" && (
+          <div className="h-1 w-full bg-border/60" aria-hidden="true">
+            <motion.div
+              className="h-full w-full origin-left bg-brand-accent"
+              initial={false}
+              animate={{ scaleX: progressRatio }}
+              transition={{ duration: reduced ? 0 : 0.25, ease: "linear" }}
+            />
           </div>
         )}
       </div>
 
-      {/* Main docked strip */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-border bg-sidebar px-3 py-3">
-        <div className="flex items-baseline gap-2">
-          <span
-            aria-live="off"
-            data-testid="focus-clock"
-            className="font-mono text-2xl font-semibold tracking-tight tabular-nums text-foreground"
+      <AnimatePresence initial={false}>
+        {savedNotice && (
+          <motion.p
+            key="focus-saved"
+            role="status"
+            initial={reduced ? { opacity: 1 } : { opacity: 0, y: 2 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={reduced ? { opacity: 0 } : { opacity: 0 }}
+            transition={{ duration: reduced ? 0 : 0.16, ease: EASE_OUT }}
+            className="text-xs font-medium text-success"
           >
-            {formatClockSeconds(displayedSeconds)}
-          </span>
-          <Badge variant={running ? "primary-light" : "secondary"} size="default" radius="full">
-            {running ? "Running" : elapsedSeconds > 0 ? "Paused" : "Ready"}
-          </Badge>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onPointerEnter={playTrigger.triggerProps.onPointerEnter}
-            onFocus={playTrigger.triggerProps.onFocus}
-            onClick={(event) => {
-              playTrigger.triggerProps.onClick(event);
-              handleToggleRun();
-            }}
-            className="inline-flex min-h-11 items-center justify-center gap-2 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground transition-[transform,opacity] duration-150 ease-[var(--ease-out)] active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-          >
-            <ReactiveIcon
-              icon={running ? Pause : Play}
-              preset="scale-pop"
-              triggerCount={playTrigger.triggerCount}
-              className="size-4"
-            />
-            <span>
-              {running
-                ? mode === "countdown"
-                  ? "Pause timer"
-                  : "Pause stopwatch"
-                : elapsedSeconds > 0
-                  ? mode === "countdown"
-                    ? "Resume timer"
-                    : "Resume stopwatch"
-                  : mode === "countdown"
-                    ? "Start timer"
-                    : "Start stopwatch"}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            disabled={elapsedSeconds < 0.5 && !running}
-            onClick={handleFinishSession}
-            className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg border border-border bg-background px-3 text-sm font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-          >
-            <CheckCircle2 className="size-4 text-success" aria-hidden="true" />
-            <span>Save session</span>
-          </button>
-
-          <button
-            type="button"
-            aria-label="Reset timer"
-            disabled={elapsedSeconds === 0 && !running}
-            onClick={handleReset}
-            className="inline-flex size-11 items-center justify-center rounded-lg border border-border bg-background text-muted-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-          >
-            <RotateCcw className="size-4" aria-hidden="true" />
-          </button>
-        </div>
-      </div>
-
-      {savedNotice && (
-        <p role="status" className="text-xs font-medium text-success">
-          {savedNotice}
-        </p>
-      )}
+            {savedNotice}
+          </motion.p>
+        )}
+      </AnimatePresence>
 
       {/* Private per-task session history dialog/sheet */}
       <ResponsiveDialog
@@ -316,7 +386,7 @@ export function FocusTimerStrip({
           <button
             type="button"
             onClick={() => setHistoryOpen(false)}
-            className="inline-flex min-h-10 items-center justify-center rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground"
+            className="inline-flex min-h-11 sm:min-h-10 items-center justify-center rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground"
           >
             Close
           </button>
@@ -328,27 +398,33 @@ export function FocusTimerStrip({
           </p>
         ) : (
           <ul className="divide-y divide-border rounded-lg border border-border bg-background">
-            {taskSessions.map((session) => (
-              <li
-                key={session.id}
-                className="flex min-h-12 items-center justify-between gap-3 px-3 py-2.5"
-              >
-                <div className="min-w-0">
-                  <p className="text-sm font-medium capitalize text-foreground">
-                    {session.mode}
-                  </p>
-                  <p className="text-xs text-muted-foreground">{session.completedLabel}</p>
-                </div>
-                <div className="flex shrink-0 items-center gap-2">
-                  <Badge variant="secondary" size="default" radius="full">
-                    Private
-                  </Badge>
-                  <span className="font-mono text-sm font-semibold tabular-nums text-foreground">
-                    {formatClockSeconds(session.durationSeconds)}
-                  </span>
-                </div>
-              </li>
-            ))}
+            <AnimatePresence initial={false}>
+              {taskSessions.map((session) => (
+                <motion.li
+                  key={session.id}
+                  initial={reduced ? { opacity: 1 } : { opacity: 0, y: -4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={reduced ? { opacity: 0 } : { opacity: 0 }}
+                  transition={{ duration: reduced ? 0 : 0.16, ease: EASE_OUT }}
+                  className="flex min-h-12 items-center justify-between gap-3 px-3 py-2"
+                >
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium capitalize text-foreground">
+                      {session.mode}
+                    </p>
+                    <p className="text-xs text-muted-foreground">{session.completedLabel}</p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <Badge variant="secondary" size="default" radius="full">
+                      Private
+                    </Badge>
+                    <span className="font-mono text-sm font-semibold tabular-nums text-foreground">
+                      {formatClockSeconds(session.durationSeconds)}
+                    </span>
+                  </div>
+                </motion.li>
+              ))}
+            </AnimatePresence>
           </ul>
         )}
       </ResponsiveDialog>

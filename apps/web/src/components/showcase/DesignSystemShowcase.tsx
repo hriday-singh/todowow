@@ -1,13 +1,18 @@
 "use client";
 
 import { useMemo, useState, useSyncExternalStore } from "react";
+import { motion } from "motion/react";
+import { startOfDay } from "date-fns";
 import { useTheme } from "next-themes";
 import {
   AlertTriangle,
   Bell,
   Lock,
+  Minus,
   Moon,
+  Plus,
   RefreshCw,
+  RotateCcw,
   Settings,
   ShieldCheck,
   Sparkles,
@@ -15,22 +20,32 @@ import {
   Trash2,
 } from "lucide-react";
 import {
-  formatDurationMinutes,
   type FocusSessionRecord,
+  type ProjectTreeNode,
   type ShowcaseDataState,
   type ShowcaseTask,
 } from "@todowow/shared";
 import {
   AdaptiveSelect,
+  AnimatedClock,
+  AnimatedDuration,
+  AnimatedNumber,
+  AnimatedNumberGroup,
   BrandMark,
+  DeadlinePicker,
+  DurationPicker,
   EmptyState,
   FocusTimerStrip,
   ProjectTree,
   QuickAddBar,
+  ReminderPicker,
   ResponsiveDialog,
+  ScheduleDateTimePicker,
   TaskTree,
   ViewControls,
   type CreatedTaskDraft,
+  type ReminderValue,
+  type ScheduleValue,
 } from "@/components/ds";
 import {
   IconTrigger,
@@ -45,6 +60,8 @@ import {
   OVERFLOW_SHOWCASE_TASKS,
   SAMPLE_PROJECTS,
 } from "@/components/ds/showcase-data";
+
+const INDICATOR_SPRING = { type: "spring" as const, stiffness: 520, damping: 42 };
 
 const DATA_STATES: Array<{ value: ShowcaseDataState; label: string }> = [
   { value: "loaded", label: "Loaded" },
@@ -103,6 +120,30 @@ function moveTaskInList(
   );
 }
 
+function countOpenByProject(list: ShowcaseTask[], counts: Map<string, number>) {
+  for (const task of list) {
+    if (!task.completed) {
+      counts.set(task.projectId, (counts.get(task.projectId) ?? 0) + 1);
+    }
+    if (task.subtasks.length > 0) {
+      countOpenByProject(task.subtasks, counts);
+    }
+  }
+}
+
+function applyLiveCounts(nodes: ProjectTreeNode[], counts: Map<string, number>): ProjectTreeNode[] {
+  return nodes.map((node) => {
+    const children = node.children ? applyLiveCounts(node.children, counts) : undefined;
+    const childTotal = children ? children.reduce((sum, item) => sum + item.taskCount, 0) : 0;
+    const ownCount = counts.get(node.id) ?? 0;
+    return {
+      ...node,
+      taskCount: children ? ownCount + childTotal : ownCount,
+      children,
+    };
+  });
+}
+
 const EMPTY_SUBSCRIBE = () => () => {};
 
 function useIsClient(): boolean {
@@ -129,11 +170,36 @@ export function DesignSystemShowcase() {
   const [demoSelectValue, setDemoSelectValue] = useState("label");
   const [syncingDemo, setSyncingDemo] = useState(false);
 
+  // Rolling number demo state
+  const [demoCount, setDemoCount] = useState(12);
+  const [demoMinutes, setDemoMinutes] = useState(165);
+
+  // Standalone schedule picker preview state
+  const [pickerSchedule, setPickerSchedule] = useState<ScheduleValue>(() => ({
+    date: startOfDay(new Date()),
+    time: "14:00",
+    hourCycle: 24,
+    recurrence: "weekly",
+  }));
+  const [pickerDeadline, setPickerDeadline] = useState<Date | null>(null);
+  const [pickerDuration, setPickerDuration] = useState(45);
+  const [pickerReminder, setPickerReminder] = useState<ReminderValue>({
+    mode: "30m-before",
+    customDate: null,
+    customTime: null,
+  });
+
   const visibleTasks = dataState === "overflow" ? OVERFLOW_SHOWCASE_TASKS : tasks;
   const focusTask = useMemo(
     () => tasks.find((item) => item.id === focusTaskId) ?? tasks[0],
     [tasks, focusTaskId],
   );
+
+  const liveProjects = useMemo(() => {
+    const counts = new Map<string, number>();
+    countOpenByProject(visibleTasks, counts);
+    return applyLiveCounts(SAMPLE_PROJECTS, counts);
+  }, [visibleTasks]);
 
   const plannedStats = useMemo(() => {
     let minutes = 0;
@@ -165,22 +231,9 @@ export function DesignSystemShowcase() {
       section: "Deep work",
       priority: draft.priority,
       completed: false,
-      dueLabel:
-        draft.schedule === "none"
-          ? undefined
-          : draft.schedule === "today-14"
-            ? "Today"
-            : draft.schedule === "tomorrow"
-              ? "Tomorrow"
-              : draft.schedule === "next-week"
-                ? "Monday"
-                : "Today",
-      dueTime:
-        draft.schedule === "today-14"
-          ? "14:00"
-          : draft.schedule === "tomorrow"
-            ? "09:30"
-            : undefined,
+      dueLabel: draft.dueLabel ?? (draft.schedule === "none" ? undefined : "Today"),
+      dueTime: draft.dueTime,
+      deadlineLabel: draft.deadlineLabel,
       durationMinutes: draft.durationMinutes || undefined,
       labels: draft.labels,
       shared: draft.projectId === "q1-plan" || draft.projectId === "release-notes",
@@ -230,22 +283,33 @@ export function DesignSystemShowcase() {
                 aria-label="Data state"
                 className="hidden gap-1 rounded-lg bg-muted p-1 sm:flex"
               >
-                {DATA_STATES.map((item) => (
-                  <button
-                    key={item.value}
-                    type="button"
-                    aria-pressed={dataState === item.value}
-                    onClick={() => setDataState(item.value)}
-                    className={cn(
-                      "min-h-8 rounded-sm border px-3 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
-                      dataState === item.value
-                        ? "border-border bg-background text-foreground"
-                        : "border-transparent text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground",
-                    )}
-                  >
-                    {item.label}
-                  </button>
-                ))}
+                {DATA_STATES.map((item) => {
+                  const active = dataState === item.value;
+                  return (
+                    <button
+                      key={item.value}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setDataState(item.value)}
+                      className={cn(
+                        "relative min-h-8 rounded-sm px-3 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
+                        active
+                          ? "text-foreground"
+                          : "text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground",
+                      )}
+                    >
+                      {active && (
+                        <motion.span
+                          layoutId="data-state-pill"
+                          transition={reducedPreview ? { duration: 0 } : INDICATOR_SPRING}
+                          className="absolute inset-0 rounded-sm border border-border bg-background"
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span className="relative z-10">{item.label}</span>
+                    </button>
+                  );
+                })}
               </div>
 
               <button
@@ -253,7 +317,7 @@ export function DesignSystemShowcase() {
                 aria-pressed={reducedPreview}
                 onClick={() => setReducedPreview((v) => !v)}
                 className={cn(
-                  "inline-flex min-h-11 sm:min-h-9 items-center gap-2 rounded-lg border px-3 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
+                  "inline-flex min-h-11 sm:min-h-9 items-center gap-2 rounded-lg border px-3 text-xs font-medium transition-[background-color,border-color,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
                   reducedPreview
                     ? "border-primary bg-accent text-accent-foreground"
                     : "border-border bg-background text-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted",
@@ -266,7 +330,7 @@ export function DesignSystemShowcase() {
                 type="button"
                 aria-label={isDark ? "Switch to light mode" : "Switch to dark mode"}
                 onClick={() => setTheme(isDark ? "light" : "dark")}
-                className="inline-flex size-11 sm:size-9 items-center justify-center rounded-lg border border-border bg-background text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+                className="inline-flex size-11 sm:size-9 items-center justify-center rounded-lg border border-border bg-background text-foreground transition-[background-color,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.95] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
               >
                 {isDark ? <Sun className="size-4" aria-hidden="true" /> : <Moon className="size-4" aria-hidden="true" />}
               </button>
@@ -280,10 +344,10 @@ export function DesignSystemShowcase() {
             TodoWow design system
           </h1>
 
-          {/* 01 · Brand colors & type */}
+          {/* 01 · Brand colors, type & rolling numbers */}
           <section aria-labelledby="sec-tokens" className="space-y-4">
             <h2 id="sec-tokens" className="text-lg font-semibold tracking-tight text-foreground">
-              Brand colors and type
+              Brand colors, type and animated numbers
             </h2>
 
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
@@ -299,7 +363,7 @@ export function DesignSystemShowcase() {
             </div>
 
             <div className="grid gap-4 md:grid-cols-2">
-              <div className="rounded-xl border border-border bg-card p-4 space-y-2">
+              <div className="space-y-2 rounded-xl border border-border bg-card p-4">
                 <p className="text-xs font-medium text-muted-foreground">Inter · UI and tabular numbers</p>
                 <p className="text-base font-medium text-foreground">
                   Complete backup restore rehearsal before Friday
@@ -308,7 +372,7 @@ export function DesignSystemShowcase() {
                   29 Dec 2026 · 01:25:40 · 4h 30m planned · 12/15 tasks
                 </p>
               </div>
-              <div className="rounded-xl border border-border bg-card p-4 space-y-3">
+              <div className="space-y-3 rounded-xl border border-border bg-card p-4">
                 <p className="text-xs font-medium text-muted-foreground">
                   JetBrains Mono and priorities
                 </p>
@@ -319,7 +383,7 @@ export function DesignSystemShowcase() {
                 </div>
                 <div className="flex flex-wrap items-center gap-3">
                   {PRIORITY_SWATCHES.map((p) => (
-                    <span key={p.label} className="inline-flex items-center gap-1.5 text-xs text-foreground">
+                    <span key={p.label} className="inline-flex items-center gap-2 text-xs text-foreground">
                       <span className={cn("inline-block size-4 rounded-full border-2", p.className)} aria-hidden="true" />
                       {p.label}
                     </span>
@@ -327,22 +391,91 @@ export function DesignSystemShowcase() {
                 </div>
               </div>
             </div>
+
+            {/* Interactive rolling numbers demo strip */}
+            <div className="flex flex-col gap-4 rounded-xl border border-border bg-card p-4 sm:flex-row sm:items-center sm:justify-between">
+              <AnimatedNumberGroup>
+                <div className="flex flex-wrap items-baseline gap-6">
+                  <div>
+                    <p className="text-xs text-muted-foreground">Tasks done</p>
+                    <p className="font-mono text-2xl font-semibold text-foreground" data-testid="demo-task-count">
+                      <AnimatedNumber value={demoCount} />
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-muted-foreground">Planned time</p>
+                    <p className="font-mono text-2xl font-semibold text-foreground">
+                      <AnimatedDuration minutes={demoMinutes} />
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-muted-foreground">Elapsed</p>
+                    <p className="font-mono text-2xl font-semibold text-foreground">
+                      <AnimatedClock totalSeconds={demoMinutes * 60} />
+                    </p>
+                  </div>
+                </div>
+              </AnimatedNumberGroup>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  aria-label="Subtract task count"
+                  onClick={() => {
+                    setDemoCount((n) => Math.max(0, n - 1));
+                    setDemoMinutes((m) => Math.max(0, m - 15));
+                  }}
+                  className="inline-flex size-11 sm:size-9 items-center justify-center rounded-lg border border-border bg-background text-foreground transition-[background-color,transform] duration-150 active:scale-[0.95] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+                >
+                  <Minus className="size-4" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Add task count"
+                  onClick={() => {
+                    setDemoCount((n) => n + 1);
+                    setDemoMinutes((m) => m + 15);
+                  }}
+                  className="inline-flex min-h-11 sm:min-h-9 items-center gap-2 rounded-lg bg-primary px-4 text-xs font-medium text-primary-foreground transition-[opacity,transform] duration-150 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+                >
+                  <Plus className="size-4" aria-hidden="true" />
+                  <span>+1 and +15m</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label="Reset number demo"
+                  onClick={() => {
+                    setDemoCount(12);
+                    setDemoMinutes(165);
+                  }}
+                  className="inline-flex min-h-11 sm:min-h-9 items-center gap-2 rounded-lg border border-border bg-background px-4 text-xs font-medium text-foreground transition-[background-color,transform] duration-150 active:scale-[0.97] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+                >
+                  <RotateCcw className="size-3.5" aria-hidden="true" />
+                  <span>Reset</span>
+                </button>
+              </div>
+            </div>
           </section>
 
-          {/* 02 · Component 1: Task Tree & Project Tree */}
+          {/* 02 · Component 1: Task Tree & Project Tree with curved branch guides */}
           <section aria-labelledby="sec-trees" className="space-y-4">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <h2 id="sec-trees" className="text-lg font-semibold tracking-tight text-foreground">
                 1. Task row, four-level subtasks and project tree
               </h2>
-              <span className="text-xs tabular-nums text-muted-foreground">
-                {formatDurationMinutes(plannedStats.minutes)} planned · {plannedStats.unestimated} unestimated
-              </span>
+              <AnimatedNumberGroup>
+                <span className="inline-flex items-baseline gap-1 text-xs tabular-nums text-muted-foreground">
+                  <AnimatedDuration minutes={plannedStats.minutes} />
+                  <span>planned ·</span>
+                  <AnimatedNumber value={plannedStats.unestimated} />
+                  <span>unestimated</span>
+                </span>
+              </AnimatedNumberGroup>
             </div>
 
-            <div className="grid gap-4 lg:grid-cols-[224px_minmax(0,1fr)]">
+            <div className="grid gap-4 lg:grid-cols-[264px_minmax(0,1fr)]">
               <ProjectTree
-                nodes={SAMPLE_PROJECTS}
+                nodes={liveProjects}
                 selectedId={selectedProjectId}
                 onSelect={setSelectedProjectId}
               />
@@ -359,18 +492,18 @@ export function DesignSystemShowcase() {
             </div>
           </section>
 
-          {/* 03 · Component 2: Quick Add Bar */}
+          {/* 03 · Component 2: Quick Add Bar + Standalone Date/Time/Deadline/Duration/Reminder Pickers */}
           <section aria-labelledby="sec-capture" className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 id="sec-capture" className="text-lg font-semibold tracking-tight text-foreground">
-                2. Quick add and private URL extraction
+                2. Quick add, URL extraction and date-time pickers
               </h2>
               <button
                 type="button"
                 aria-pressed={simulateCaptureError}
                 onClick={() => setSimulateCaptureError((v) => !v)}
                 className={cn(
-                  "inline-flex min-h-11 sm:min-h-9 items-center rounded-lg border px-3 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
+                  "inline-flex min-h-11 sm:min-h-9 items-center rounded-lg border px-3 text-xs font-medium transition-[background-color,transform] duration-150 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
                   simulateCaptureError
                     ? "border-destructive/40 bg-destructive/10 text-destructive"
                     : "border-border bg-background text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground",
@@ -379,7 +512,37 @@ export function DesignSystemShowcase() {
                 {simulateCaptureError ? "Error simulation: ON" : "Simulate save error"}
               </button>
             </div>
+
             <QuickAddBar onAdd={handleAddTask} simulateError={simulateCaptureError} />
+
+            {/* Standalone interactive Date, Time, Deadline, Duration & Reminder strip */}
+            <div className="space-y-3 rounded-xl border border-border bg-card p-4">
+              <h3 className="text-sm font-semibold text-foreground">
+                Date, time, deadline, duration and reminder controls
+              </h3>
+              <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap sm:items-center">
+                <ScheduleDateTimePicker
+                  id="standalone-schedule-picker"
+                  value={pickerSchedule}
+                  onChange={setPickerSchedule}
+                />
+                <DeadlinePicker
+                  id="standalone-deadline-picker"
+                  value={pickerDeadline}
+                  onChange={setPickerDeadline}
+                />
+                <DurationPicker
+                  id="standalone-duration-picker"
+                  valueMinutes={pickerDuration}
+                  onChange={setPickerDuration}
+                />
+                <ReminderPicker
+                  id="standalone-reminder-picker"
+                  value={pickerReminder}
+                  onChange={setPickerReminder}
+                />
+              </div>
+            </div>
           </section>
 
           {/* 04 · Component 3: Shared Responsive Dialog & Phone Bottom Sheet */}
@@ -388,8 +551,8 @@ export function DesignSystemShowcase() {
               3. Shared responsive dialog and phone bottom sheet
             </h2>
             <div className="grid gap-4 rounded-xl border border-border bg-card p-4 sm:grid-cols-[1fr_auto_auto] sm:items-end">
-              <div className="space-y-1.5">
-                <label htmlFor="demo-adaptive-select" className="text-xs font-medium text-muted-foreground">
+              <div className="space-y-2">
+                <label htmlFor="demo-adaptive-select" className="block text-xs font-medium text-muted-foreground">
                   Adaptive select (Popover desktop, sheet on phone)
                 </label>
                 <AdaptiveSelect
@@ -408,7 +571,7 @@ export function DesignSystemShowcase() {
               <button
                 type="button"
                 onClick={() => setShortDialogOpen(true)}
-                className="inline-flex min-h-11 items-center justify-center rounded-lg border border-border bg-background px-4 text-sm font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                className="inline-flex min-h-11 items-center justify-center rounded-lg border border-border bg-background px-4 text-sm font-medium text-foreground transition-[background-color,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.97] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
               >
                 Open dialog / sheet
               </button>
@@ -416,7 +579,7 @@ export function DesignSystemShowcase() {
               <button
                 type="button"
                 onClick={() => setTallDialogOpen(true)}
-                className="inline-flex min-h-11 items-center justify-center rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground transition-[transform,opacity] duration-150 ease-[var(--ease-out)] active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                className="inline-flex min-h-11 items-center justify-center rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground transition-[transform,opacity] duration-150 ease-[var(--ease-out)] active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
               >
                 Open tall list sheet
               </button>
@@ -432,14 +595,14 @@ export function DesignSystemShowcase() {
                   <button
                     type="button"
                     onClick={() => setShortDialogOpen(false)}
-                    className="inline-flex min-h-10 items-center justify-center rounded-lg border border-border bg-background px-4 text-sm font-medium text-foreground"
+                    className="inline-flex min-h-11 sm:min-h-10 items-center justify-center rounded-lg border border-border bg-background px-4 text-sm font-medium text-foreground"
                   >
                     Cancel
                   </button>
                   <button
                     type="button"
                     onClick={() => setShortDialogOpen(false)}
-                    className="inline-flex min-h-10 items-center justify-center rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground"
+                    className="inline-flex min-h-11 sm:min-h-10 items-center justify-center rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground"
                   >
                     Move this occurrence
                   </button>
@@ -463,14 +626,14 @@ export function DesignSystemShowcase() {
                   <button
                     type="button"
                     onClick={() => setTallDialogOpen(false)}
-                    className="inline-flex min-h-10 items-center justify-center rounded-lg border border-border bg-background px-4 text-sm font-medium text-foreground"
+                    className="inline-flex min-h-11 sm:min-h-10 items-center justify-center rounded-lg border border-border bg-background px-4 text-sm font-medium text-foreground"
                   >
                     Cancel
                   </button>
                   <button
                     type="button"
                     onClick={() => setTallDialogOpen(false)}
-                    className="inline-flex min-h-10 items-center justify-center rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground"
+                    className="inline-flex min-h-11 sm:min-h-10 items-center justify-center rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground"
                   >
                     Select project
                   </button>
@@ -518,7 +681,7 @@ export function DesignSystemShowcase() {
               6. Empty state illustrations and reactive icon wrapper
             </h2>
 
-            <div className="rounded-xl border border-border bg-card p-4 space-y-4">
+            <div className="space-y-4 rounded-xl border border-border bg-card p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-sm font-medium text-foreground">
                   Reactive icon controls
@@ -527,7 +690,7 @@ export function DesignSystemShowcase() {
                   type="button"
                   aria-pressed={syncingDemo}
                   onClick={() => setSyncingDemo((v) => !v)}
-                  className="inline-flex min-h-11 sm:min-h-9 items-center gap-2 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground"
+                  className="inline-flex min-h-11 sm:min-h-9 items-center gap-2 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-[background-color,transform] duration-150 active:scale-[0.97]"
                 >
                   <ReactiveIcon
                     icon={RefreshCw}
@@ -543,7 +706,7 @@ export function DesignSystemShowcase() {
                 <IconTrigger>
                   <button
                     type="button"
-                    className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-border bg-background px-3 text-sm font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                    className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-border bg-background px-3 text-sm font-medium text-foreground transition-[background-color,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.97] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                   >
                     <ReactiveIcon icon={Bell} preset="bell-ring" />
                     Reminders
@@ -553,7 +716,7 @@ export function DesignSystemShowcase() {
                 <IconTrigger>
                   <button
                     type="button"
-                    className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-border bg-background px-3 text-sm font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                    className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-border bg-background px-3 text-sm font-medium text-foreground transition-[background-color,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.97] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                   >
                     <ReactiveIcon icon={Settings} preset="rotate-gear" />
                     Settings
@@ -563,7 +726,7 @@ export function DesignSystemShowcase() {
                 <IconTrigger>
                   <button
                     type="button"
-                    className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-border bg-background px-3 text-sm font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                    className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-border bg-background px-3 text-sm font-medium text-foreground transition-[background-color,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.97] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                   >
                     <ReactiveIcon icon={Sparkles} preset="wiggle" />
                     Highlights
@@ -573,7 +736,7 @@ export function DesignSystemShowcase() {
                 <IconTrigger>
                   <button
                     type="button"
-                    className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 text-sm font-medium text-destructive focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                    className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 text-sm font-medium text-destructive transition-transform duration-150 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                   >
                     <ReactiveIcon icon={Trash2} iconName="Trash2" serious />
                     Delete (calm)
@@ -583,7 +746,7 @@ export function DesignSystemShowcase() {
                 <IconTrigger>
                   <button
                     type="button"
-                    className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-border bg-background px-3 text-sm font-medium text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                    className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-border bg-background px-3 text-sm font-medium text-foreground transition-transform duration-150 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                   >
                     <ReactiveIcon icon={AlertTriangle} iconName="AlertTriangle" serious />
                     Warning (calm)
@@ -593,7 +756,7 @@ export function DesignSystemShowcase() {
                 <IconTrigger>
                   <button
                     type="button"
-                    className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-border bg-background px-3 text-sm font-medium text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                    className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-border bg-background px-3 text-sm font-medium text-foreground transition-transform duration-150 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                   >
                     <ReactiveIcon icon={ShieldCheck} iconName="ShieldCheck" serious />
                     Access (calm)

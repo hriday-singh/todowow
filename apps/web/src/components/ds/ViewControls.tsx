@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useRef, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import {
   CalendarDays,
   ChevronLeft,
@@ -17,13 +18,18 @@ import {
   type ShowcaseTask,
 } from "@todowow/shared";
 import { Badge } from "@/components/reui/badge";
+import { useIconReducedMotion } from "@/components/icons";
 import { cn } from "@/lib/utils";
+import { AnimatedNumber, AnimatedNumberGroup } from "./AnimatedNumber";
 import { AdaptiveSelect, ResponsiveDialog } from "./ResponsiveDialog";
 
 export interface ViewControlsProps {
   tasks: ShowcaseTask[];
   className?: string;
 }
+
+const EASE_OUT: [number, number, number, number] = [0.23, 1, 0.32, 1];
+const INDICATOR_SPRING = { type: "spring" as const, stiffness: 520, damping: 42 };
 
 const VIEW_TABS: Array<{ id: LayoutView; label: string; icon: typeof List }> = [
   { id: "list", label: "List", icon: List },
@@ -62,11 +68,13 @@ const SAMPLE_DATES = [
 ];
 
 /**
- * Shared View Switcher remembering layout per view context, unclipped phone Calendar header,
- * one-group-at-a-time phone Board with swipe and direct jump, and compact Table preview
- * opening full details in a bottom sheet.
+ * Shared View Switcher with sliding active indicator, quiet crossfade/slide transitions
+ * across List, Board, Calendar, and Table, rolling item counts, unclipped phone Calendar
+ * header, one-group-at-a-time phone Board with swipe and direct jump, and compact Table
+ * preview opening details in a bottom sheet.
  */
 export function ViewControls({ tasks, className }: ViewControlsProps) {
+  const reduced = useIconReducedMotion();
   const [contextKey, setContextKey] = useState("today");
   const [savedViewByContext, setSavedViewByContext] = useState<Record<string, LayoutView>>({
     today: "board",
@@ -76,15 +84,14 @@ export function ViewControls({ tasks, className }: ViewControlsProps) {
   const [groupBy, setGroupBy] = useState<GroupByOption>("section");
   const [displayOpen, setDisplayOpen] = useState(false);
 
-  // Calendar state: defaults to Day for phones.
   const [calendarSpan, setCalendarSpan] = useState<CalendarSpan>("day");
   const [dateIndex, setDateIndex] = useState(1);
+  const [dateDirection, setDateDirection] = useState(1);
 
-  // Board group state: preserves selected group on return.
   const [activeGroupName, setActiveGroupName] = useState<string>("Deep work");
+  const [groupDirection, setGroupDirection] = useState(1);
   const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
 
-  // Table state: title always visible + chosen optional columns.
   const [selectedCols, setSelectedCols] = useState<OptionalColKey[]>(["due", "duration"]);
   const [detailTask, setDetailTask] = useState<ShowcaseTask | null>(null);
   const [colsOpen, setColsOpen] = useState(false);
@@ -120,6 +127,18 @@ export function ViewControls({ tasks, className }: ViewControlsProps) {
   );
   const activeGroup = groups[resolvedGroupIndex] ?? groups[0];
 
+  const selectGroup = (name: string) => {
+    const nextIdx = groups.findIndex((g) => g.name === name);
+    setGroupDirection(nextIdx >= resolvedGroupIndex ? 1 : -1);
+    setActiveGroupName(name);
+  };
+
+  const changeDate = (nextIdx: number) => {
+    const clamped = Math.max(0, Math.min(SAMPLE_DATES.length - 1, nextIdx));
+    setDateDirection(clamped >= dateIndex ? 1 : -1);
+    setDateIndex(clamped);
+  };
+
   const handleBoardTouchStart = (event: React.TouchEvent<HTMLDivElement>) => {
     if (event.touches.length !== 1) return;
     swipeStartRef.current = {
@@ -139,7 +158,7 @@ export function ViewControls({ tasks, className }: ViewControlsProps) {
       dx < 0
         ? Math.min(groups.length - 1, resolvedGroupIndex + 1)
         : Math.max(0, resolvedGroupIndex - 1);
-    setActiveGroupName(groups[nextIdx].name);
+    selectGroup(groups[nextIdx].name);
   };
 
   const toggleColumn = (col: OptionalColKey) => {
@@ -171,7 +190,7 @@ export function ViewControls({ tasks, className }: ViewControlsProps) {
           <button
             type="button"
             onClick={() => setDisplayOpen(true)}
-            className="inline-flex min-h-11 sm:min-h-9 items-center justify-center gap-2 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring lg:hidden"
+            className="inline-flex min-h-11 sm:min-h-9 items-center justify-center gap-2 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-[background-color,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.97] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring lg:hidden"
           >
             <SlidersHorizontal className="size-3.5" aria-hidden="true" />
             <span>Display</span>
@@ -182,7 +201,7 @@ export function ViewControls({ tasks, className }: ViewControlsProps) {
           <div
             role="tablist"
             aria-label="View layout"
-            className="grid w-full grid-cols-4 gap-1 rounded-lg bg-muted p-1 sm:w-auto sm:inline-flex"
+            className="grid w-full grid-cols-4 gap-1 rounded-lg bg-muted p-1 sm:inline-flex sm:w-auto"
           >
             {VIEW_TABS.map((tab) => {
               const Icon = tab.icon;
@@ -195,14 +214,22 @@ export function ViewControls({ tasks, className }: ViewControlsProps) {
                   aria-selected={selected}
                   onClick={() => setActiveView(tab.id)}
                   className={cn(
-                    "inline-flex min-h-11 sm:min-h-9 items-center justify-center gap-1 rounded-sm border px-2 sm:px-3 text-xs font-medium whitespace-nowrap transition-[background-color,color,border-color] duration-150 ease-[var(--ease-out)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
+                    "relative inline-flex min-h-11 sm:min-h-9 items-center justify-center gap-2 rounded-sm px-2 sm:px-3 text-xs font-medium whitespace-nowrap transition-colors duration-150 ease-[var(--ease-out)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
                     selected
-                      ? "border-border bg-background text-foreground"
-                      : "border-transparent text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground",
+                      ? "text-foreground"
+                      : "text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground",
                   )}
                 >
-                  <Icon className="size-3.5 shrink-0 hidden min-[420px]:block" aria-hidden="true" />
-                  <span>{tab.label}</span>
+                  {selected && (
+                    <motion.span
+                      layoutId="view-switcher-pill"
+                      transition={reduced ? { duration: 0 } : INDICATOR_SPRING}
+                      className="absolute inset-0 rounded-sm border border-border bg-background"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <Icon className="relative z-10 hidden size-3.5 shrink-0 min-[420px]:block" aria-hidden="true" />
+                  <span className="relative z-10">{tab.label}</span>
                 </button>
               );
             })}
@@ -211,7 +238,7 @@ export function ViewControls({ tasks, className }: ViewControlsProps) {
           <button
             type="button"
             onClick={() => setDisplayOpen(true)}
-            className="hidden min-h-9 items-center justify-center gap-2 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring lg:inline-flex"
+            className="hidden min-h-9 items-center justify-center gap-2 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-[background-color,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.97] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring lg:inline-flex"
           >
             <SlidersHorizontal className="size-3.5" aria-hidden="true" />
             <span>Display</span>
@@ -219,289 +246,369 @@ export function ViewControls({ tasks, className }: ViewControlsProps) {
         </div>
       </div>
 
-      {/* Layout preview surface */}
-      {activeView === "list" && (
-        <div className="space-y-2 rounded-lg border border-border bg-sidebar/50 p-3">
-          {groups.map((group) => (
-            <div key={group.name} className="space-y-1">
-              <div className="flex items-center justify-between text-xs font-semibold text-foreground">
-                <span>{group.name}</span>
-                <span className="tabular-nums text-muted-foreground">{group.items.length}</span>
-              </div>
-              <ul className="divide-y divide-border/70 rounded-lg border border-border bg-card">
-                {group.items.map((item) => (
-                  <li key={item.id} className="flex min-h-11 items-center justify-between gap-2 px-3 py-2 text-sm">
-                    <span className="min-w-0 truncate text-foreground">{item.title}</span>
-                    {item.dueLabel && (
-                      <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-                        {item.dueLabel}
-                      </span>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {activeView === "board" && (
-        <div className="space-y-3">
-          {/* Direct jump bar for phones and narrow panes */}
-          <div className="flex items-center gap-2 overflow-x-auto pb-1">
-            {groups.map((group) => {
-              const selected = group.name === activeGroup?.name;
-              return (
-                <button
-                  key={group.name}
-                  type="button"
-                  aria-pressed={selected}
-                  onClick={() => setActiveGroupName(group.name)}
-                  className={cn(
-                    "inline-flex min-h-11 sm:min-h-9 shrink-0 items-center gap-2 rounded-full border px-3 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
-                    selected
-                      ? "border-primary bg-accent text-accent-foreground"
-                      : "border-border bg-background text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground",
-                  )}
-                >
-                  <span>{group.name}</span>
-                  <span className="tabular-nums opacity-80">{group.items.length}</span>
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Mobile: one full group with horizontal swipe (touch-action: pan-y) */}
-          <div
-            onTouchStart={handleBoardTouchStart}
-            onTouchEnd={handleBoardTouchEnd}
-            className="touch-pan-y md:hidden"
+      {/* Animated layout preview surface */}
+      <AnimatePresence mode="wait" initial={false}>
+        {activeView === "list" && (
+          <motion.div
+            key={`view-list-${groupBy}`}
+            initial={reduced ? { opacity: 1 } : { opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={reduced ? { opacity: 0 } : { opacity: 0, y: -4 }}
+            transition={{ duration: reduced ? 0 : 0.16, ease: EASE_OUT }}
+            className="space-y-3 rounded-lg border border-border bg-sidebar/50 p-4"
           >
-            {activeGroup && (
-              <div className="space-y-2 rounded-lg border border-border bg-sidebar p-3">
-                <div className="flex items-center justify-between">
-                  <h4 className="text-sm font-semibold text-foreground">{activeGroup.name}</h4>
-                  <span className="text-xs tabular-nums text-muted-foreground">
-                    {resolvedGroupIndex + 1} of {groups.length}
-                  </span>
-                </div>
-                {activeGroup.items.map((item) => (
-                  <div
-                    key={item.id}
-                    className="rounded-lg border border-border bg-card p-3 space-y-1.5"
-                  >
-                    <p className="text-sm font-medium text-foreground [overflow-wrap:anywhere]">
-                      {item.title}
-                    </p>
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                      <span>{item.projectName}</span>
-                      {item.dueLabel && <span className="tabular-nums">{item.dueLabel}</span>}
-                      {item.durationMinutes ? (
-                        <span className="tabular-nums">
-                          {formatDurationMinutes(item.durationMinutes)}
-                        </span>
-                      ) : null}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* Desktop: multi-column board */}
-          <div className="hidden gap-4 md:grid md:grid-cols-3">
             {groups.map((group) => (
-              <div
-                key={group.name}
-                className="space-y-2 rounded-lg border border-border bg-sidebar p-3"
-              >
-                <div className="flex items-center justify-between">
-                  <h4 className="text-sm font-semibold text-foreground">{group.name}</h4>
-                  <span className="text-xs tabular-nums text-muted-foreground">
-                    {group.items.length}
-                  </span>
+              <div key={group.name} className="space-y-2">
+                <div className="flex items-center justify-between text-xs font-semibold text-foreground">
+                  <span>{group.name}</span>
+                  <AnimatedNumber value={group.items.length} className="text-muted-foreground" />
                 </div>
-                {group.items.map((item) => (
-                  <div
-                    key={item.id}
-                    className="rounded-lg border border-border bg-card p-3 space-y-2"
-                  >
-                    <p className="text-sm font-medium text-foreground [overflow-wrap:anywhere]">
-                      {item.title}
-                    </p>
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                      <span>{item.projectName}</span>
-                      {item.deadlineLabel && (
-                        <Badge variant="primary-light" size="default" radius="full">
-                          Due {item.deadlineLabel}
-                        </Badge>
+                <ul className="divide-y divide-border/70 rounded-lg border border-border bg-card">
+                  {group.items.map((item) => (
+                    <li key={item.id} className="flex min-h-11 items-center justify-between gap-2 px-3 py-2 text-sm">
+                      <span className="min-w-0 truncate text-foreground">{item.title}</span>
+                      {item.dueLabel && (
+                        <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                          {item.dueLabel}
+                        </span>
                       )}
-                    </div>
-                  </div>
-                ))}
+                    </li>
+                  ))}
+                </ul>
               </div>
             ))}
-          </div>
-        </div>
-      )}
+          </motion.div>
+        )}
 
-      {activeView === "calendar" && (
-        <div className="space-y-3 rounded-lg border border-border bg-sidebar/50 p-3">
-          {/* Unclipped phone-first Calendar header: full date on its own line */}
-          <div className="space-y-2.5">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <h4 className="text-base font-semibold tracking-tight text-foreground">
-                {SAMPLE_DATES[dateIndex]}
-              </h4>
-              <span className="text-xs text-muted-foreground">Local schedule</span>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  aria-label="Previous day"
-                  disabled={dateIndex <= 0}
-                  onClick={() => setDateIndex((i) => Math.max(0, i - 1))}
-                  className="inline-flex size-11 items-center justify-center rounded-lg border border-border bg-background text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
-                >
-                  <ChevronLeft className="size-4" aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDateIndex(1)}
-                  className="inline-flex min-h-11 items-center rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
-                >
-                  Today
-                </button>
-                <button
-                  type="button"
-                  aria-label="Next day"
-                  disabled={dateIndex >= SAMPLE_DATES.length - 1}
-                  onClick={() => setDateIndex((i) => Math.min(SAMPLE_DATES.length - 1, i + 1))}
-                  className="inline-flex size-11 items-center justify-center rounded-lg border border-border bg-background text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
-                >
-                  <ChevronRight className="size-4" aria-hidden="true" />
-                </button>
-              </div>
-
-              <div role="group" aria-label="Calendar range" className="flex gap-1 rounded-lg bg-muted p-1">
-                {(["day", "week", "month"] as const).map((span) => (
+        {activeView === "board" && (
+          <motion.div
+            key={`view-board-${groupBy}`}
+            initial={reduced ? { opacity: 1 } : { opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={reduced ? { opacity: 0 } : { opacity: 0, y: -4 }}
+            transition={{ duration: reduced ? 0 : 0.16, ease: EASE_OUT }}
+            className="space-y-3"
+          >
+            {/* Direct jump bar with sliding highlight */}
+            <div className="flex items-center gap-2 overflow-x-auto pb-1">
+              {groups.map((group) => {
+                const selected = group.name === activeGroup?.name;
+                return (
                   <button
-                    key={span}
+                    key={group.name}
                     type="button"
-                    aria-pressed={calendarSpan === span}
-                    onClick={() => setCalendarSpan(span)}
+                    aria-pressed={selected}
+                    onClick={() => selectGroup(group.name)}
                     className={cn(
-                      "min-h-11 sm:min-h-9 rounded-sm border px-3 text-xs font-medium capitalize transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
-                      calendarSpan === span
-                        ? "border-border bg-background text-foreground"
-                        : "border-transparent text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground",
+                      "relative inline-flex min-h-11 sm:min-h-9 shrink-0 items-center gap-2 rounded-full border border-border px-3 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
+                      selected
+                        ? "border-primary/40 text-accent-foreground"
+                        : "bg-background text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground",
                     )}
                   >
-                    {span}
+                    {selected && (
+                      <motion.span
+                        layoutId="board-group-pill"
+                        transition={reduced ? { duration: 0 } : INDICATOR_SPRING}
+                        className="absolute inset-0 rounded-full border border-primary/50 bg-accent"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span className="relative z-10">{group.name}</span>
+                    <AnimatedNumber
+                      value={group.items.length}
+                      className="relative z-10 opacity-80"
+                    />
                   </button>
-                ))}
-              </div>
+                );
+              })}
             </div>
-          </div>
 
-          <div className="divide-y divide-border rounded-lg border border-border bg-card">
-            {tasks.slice(0, 3).map((item, idx) => (
-              <div key={item.id} className="flex min-h-14 items-center gap-3 px-3 py-2">
-                <span className="w-12 shrink-0 text-xs font-mono tabular-nums text-muted-foreground">
-                  {idx === 0 ? "10:00" : idx === 1 ? "14:00" : "16:30"}
-                </span>
-                <div className="min-w-0 flex-1 rounded-md border-l-[3px] border-l-brand-accent bg-accent/40 px-2.5 py-1.5">
-                  <p className="truncate text-sm font-medium text-foreground">{item.title}</p>
-                  <p className="text-xs tabular-nums text-muted-foreground">
-                    {item.durationMinutes ? formatDurationMinutes(item.durationMinutes) : "30m"} · {calendarSpan} view
-                  </p>
+            {/* Mobile: one full group with directional slide and horizontal swipe */}
+            <div
+              onTouchStart={handleBoardTouchStart}
+              onTouchEnd={handleBoardTouchEnd}
+              className="touch-pan-y md:hidden"
+            >
+              <AnimatePresence mode="wait" initial={false}>
+                {activeGroup && (
+                  <motion.div
+                    key={activeGroup.name}
+                    initial={reduced ? { opacity: 1 } : { opacity: 0, x: groupDirection * 12 }}
+                    animate={{ opacity: 1, x: 0 }}
+                    exit={reduced ? { opacity: 0 } : { opacity: 0, x: groupDirection * -12 }}
+                    transition={{ duration: reduced ? 0 : 0.16, ease: EASE_OUT }}
+                    className="space-y-2 rounded-lg border border-border bg-sidebar p-4"
+                  >
+                    <div className="flex items-center justify-between">
+                      <h4 className="text-sm font-semibold text-foreground">{activeGroup.name}</h4>
+                      <AnimatedNumberGroup>
+                        <span className="inline-flex items-baseline gap-1 text-xs tabular-nums text-muted-foreground">
+                          <AnimatedNumber value={resolvedGroupIndex + 1} />
+                          <span>of</span>
+                          <AnimatedNumber value={groups.length} />
+                        </span>
+                      </AnimatedNumberGroup>
+                    </div>
+                    {activeGroup.items.map((item) => (
+                      <div
+                        key={item.id}
+                        className="space-y-2 rounded-lg border border-border bg-card p-3"
+                      >
+                        <p className="text-sm font-medium text-foreground [overflow-wrap:anywhere]">
+                          {item.title}
+                        </p>
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                          <span>{item.projectName}</span>
+                          {item.dueLabel && <span className="tabular-nums">{item.dueLabel}</span>}
+                          {item.durationMinutes ? (
+                            <span className="tabular-nums">
+                              {formatDurationMinutes(item.durationMinutes)}
+                            </span>
+                          ) : null}
+                        </div>
+                      </div>
+                    ))}
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+
+            {/* Desktop: multi-column board */}
+            <div className="hidden gap-4 md:grid md:grid-cols-3">
+              {groups.map((group) => (
+                <div
+                  key={group.name}
+                  className="space-y-2 rounded-lg border border-border bg-sidebar p-4"
+                >
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-sm font-semibold text-foreground">{group.name}</h4>
+                    <AnimatedNumber value={group.items.length} className="text-xs text-muted-foreground" />
+                  </div>
+                  {group.items.map((item) => (
+                    <div
+                      key={item.id}
+                      className="space-y-2 rounded-lg border border-border bg-card p-3"
+                    >
+                      <p className="text-sm font-medium text-foreground [overflow-wrap:anywhere]">
+                        {item.title}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                        <span>{item.projectName}</span>
+                        {item.deadlineLabel && (
+                          <Badge variant="primary-light" size="default" radius="full">
+                            Due {item.deadlineLabel}
+                          </Badge>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ))}
+            </div>
+          </motion.div>
+        )}
+
+        {activeView === "calendar" && (
+          <motion.div
+            key="view-calendar"
+            initial={reduced ? { opacity: 1 } : { opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={reduced ? { opacity: 0 } : { opacity: 0, y: -4 }}
+            transition={{ duration: reduced ? 0 : 0.16, ease: EASE_OUT }}
+            className="space-y-3 rounded-lg border border-border bg-sidebar/50 p-4"
+          >
+            {/* Unclipped phone-first Calendar header */}
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <AnimatePresence mode="wait" initial={false}>
+                  <motion.h4
+                    key={SAMPLE_DATES[dateIndex]}
+                    initial={reduced ? { opacity: 1 } : { opacity: 0, x: dateDirection * 12 }}
+                    animate={{ opacity: 1, x: 0 }}
+                    exit={reduced ? { opacity: 0 } : { opacity: 0, x: dateDirection * -12 }}
+                    transition={{ duration: reduced ? 0 : 0.16, ease: EASE_OUT }}
+                    className="text-base font-semibold tracking-tight text-foreground"
+                  >
+                    {SAMPLE_DATES[dateIndex]}
+                  </motion.h4>
+                </AnimatePresence>
+                <span className="text-xs text-muted-foreground">Local schedule</span>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    aria-label="Previous day"
+                    disabled={dateIndex <= 0}
+                    onClick={() => changeDate(dateIndex - 1)}
+                    className="inline-flex size-11 items-center justify-center rounded-lg border border-border bg-background text-foreground transition-[background-color,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.95] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+                  >
+                    <ChevronLeft className="size-4" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => changeDate(1)}
+                    className="inline-flex min-h-11 items-center rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-[background-color,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.97] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+                  >
+                    Today
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Next day"
+                    disabled={dateIndex >= SAMPLE_DATES.length - 1}
+                    onClick={() => changeDate(dateIndex + 1)}
+                    className="inline-flex size-11 items-center justify-center rounded-lg border border-border bg-background text-foreground transition-[background-color,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.95] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+                  >
+                    <ChevronRight className="size-4" aria-hidden="true" />
+                  </button>
+                </div>
+
+                <div role="group" aria-label="Calendar range" className="flex gap-1 rounded-lg bg-muted p-1">
+                  {(["day", "week", "month"] as const).map((span) => (
+                    <button
+                      key={span}
+                      type="button"
+                      aria-pressed={calendarSpan === span}
+                      onClick={() => setCalendarSpan(span)}
+                      className={cn(
+                        "relative min-h-11 sm:min-h-9 rounded-sm px-3 text-xs font-medium capitalize transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
+                        calendarSpan === span
+                          ? "text-foreground"
+                          : "text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground",
+                      )}
+                    >
+                      {calendarSpan === span && (
+                        <motion.span
+                          layoutId="calendar-span-pill"
+                          transition={reduced ? { duration: 0 } : INDICATOR_SPRING}
+                          className="absolute inset-0 rounded-sm border border-border bg-background"
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span className="relative z-10">{span}</span>
+                    </button>
+                  ))}
                 </div>
               </div>
-            ))}
-          </div>
-        </div>
-      )}
+            </div>
 
-      {activeView === "table" && (
-        <div className="space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs text-muted-foreground">
-              Title stays pinned; extra fields open in a sheet.
-            </span>
-            <button
-              type="button"
-              onClick={() => setColsOpen(true)}
-              className="inline-flex min-h-11 sm:min-h-9 items-center gap-2 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
-            >
-              Columns ({selectedCols.length + 1})
-            </button>
-          </div>
-          <div className="overflow-x-auto rounded-lg border border-border">
-            <table className="w-full border-collapse text-left text-sm">
-              <thead className="bg-muted/60 text-xs text-muted-foreground">
-                <tr>
-                  <th className="px-3 py-2 font-medium">Task</th>
-                  {selectedCols.includes("project") && (
-                    <th className="hidden px-3 py-2 font-medium sm:table-cell">Project</th>
-                  )}
-                  {selectedCols.includes("due") && (
-                    <th className="px-3 py-2 font-medium whitespace-nowrap">Due</th>
-                  )}
-                  {selectedCols.includes("duration") && (
-                    <th className="hidden px-3 py-2 font-medium whitespace-nowrap min-[440px]:table-cell">
-                      Est.
-                    </th>
-                  )}
-                  {selectedCols.includes("priority") && (
-                    <th className="hidden px-3 py-2 font-medium sm:table-cell">Priority</th>
-                  )}
-                  <th className="px-2 py-2 text-right font-medium">Details</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border bg-card">
-                {tasks.map((task) => (
-                  <tr key={task.id}>
-                    <td className="max-w-[190px] px-3 py-2.5 font-medium text-foreground [overflow-wrap:anywhere]">
-                      {task.title}
-                    </td>
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.div
+                key={`${dateIndex}-${calendarSpan}`}
+                initial={reduced ? { opacity: 1 } : { opacity: 0, x: dateDirection * 12 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={reduced ? { opacity: 0 } : { opacity: 0, x: dateDirection * -12 }}
+                transition={{ duration: reduced ? 0 : 0.16, ease: EASE_OUT }}
+                className="divide-y divide-border rounded-lg border border-border bg-card"
+              >
+                {tasks.slice(0, 3).map((item, idx) => (
+                  <div key={item.id} className="flex min-h-14 items-center gap-3 px-3 py-2">
+                    <span className="w-12 shrink-0 font-mono text-xs tabular-nums text-muted-foreground">
+                      {idx === 0 ? "10:00" : idx === 1 ? "14:00" : "16:30"}
+                    </span>
+                    <div className="min-w-0 flex-1 rounded-md border-l-[3px] border-l-brand-accent bg-accent/40 px-3 py-2">
+                      <p className="truncate text-sm font-medium text-foreground">{item.title}</p>
+                      <p className="text-xs tabular-nums text-muted-foreground">
+                        {item.durationMinutes ? formatDurationMinutes(item.durationMinutes) : "30m"} · {calendarSpan} view
+                      </p>
+                    </div>
+                  </div>
+                ))}
+              </motion.div>
+            </AnimatePresence>
+          </motion.div>
+        )}
+
+        {activeView === "table" && (
+          <motion.div
+            key="view-table"
+            initial={reduced ? { opacity: 1 } : { opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={reduced ? { opacity: 0 } : { opacity: 0, y: -4 }}
+            transition={{ duration: reduced ? 0 : 0.16, ease: EASE_OUT }}
+            className="space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs text-muted-foreground">
+                Title stays pinned; extra fields open in a sheet.
+              </span>
+              <button
+                type="button"
+                onClick={() => setColsOpen(true)}
+                className="inline-flex min-h-11 sm:min-h-9 items-center gap-2 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-[background-color,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.97] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+              >
+                <span>Columns (</span>
+                <AnimatedNumber value={selectedCols.length + 1} />
+                <span>)</span>
+              </button>
+            </div>
+            <div className="overflow-x-auto rounded-lg border border-border">
+              <table className="w-full border-collapse text-left text-sm">
+                <thead className="bg-muted/60 text-xs text-muted-foreground">
+                  <tr>
+                    <th className="px-3 py-2 font-medium">Task</th>
                     {selectedCols.includes("project") && (
-                      <td className="hidden px-3 py-2.5 text-xs text-muted-foreground sm:table-cell">
-                        {task.projectName}
-                      </td>
+                      <th className="hidden px-3 py-2 font-medium sm:table-cell">Project</th>
                     )}
                     {selectedCols.includes("due") && (
-                      <td className="px-3 py-2.5 text-xs tabular-nums whitespace-nowrap text-muted-foreground">
-                        {task.dueLabel ?? "-"}
-                      </td>
+                      <th className="px-3 py-2 font-medium whitespace-nowrap">Due</th>
                     )}
                     {selectedCols.includes("duration") && (
-                      <td className="hidden px-3 py-2.5 text-xs tabular-nums whitespace-nowrap text-muted-foreground min-[440px]:table-cell">
-                        {task.durationMinutes ? formatDurationMinutes(task.durationMinutes) : "-"}
-                      </td>
+                      <th className="hidden px-3 py-2 font-medium whitespace-nowrap min-[440px]:table-cell">
+                        Est.
+                      </th>
                     )}
                     {selectedCols.includes("priority") && (
-                      <td className="hidden px-3 py-2.5 text-xs tabular-nums text-muted-foreground sm:table-cell">
-                        P{task.priority}
-                      </td>
+                      <th className="hidden px-3 py-2 font-medium sm:table-cell">Priority</th>
                     )}
-                    <td className="px-2 py-1 text-right">
-                      <button
-                        type="button"
-                        onClick={() => setDetailTask(task)}
-                        className="inline-flex min-h-10 items-center rounded-md px-2.5 text-xs font-medium text-brand-accent transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
-                      >
-                        Open
-                      </button>
-                    </td>
+                    <th className="px-2 py-2 text-right font-medium">Details</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
+                </thead>
+                <tbody className="divide-y divide-border bg-card">
+                  {tasks.map((task) => (
+                    <tr key={task.id}>
+                      <td className="max-w-[190px] px-3 py-2.5 font-medium text-foreground [overflow-wrap:anywhere]">
+                        {task.title}
+                      </td>
+                      {selectedCols.includes("project") && (
+                        <td className="hidden px-3 py-2.5 text-xs text-muted-foreground sm:table-cell">
+                          {task.projectName}
+                        </td>
+                      )}
+                      {selectedCols.includes("due") && (
+                        <td className="px-3 py-2.5 text-xs tabular-nums whitespace-nowrap text-muted-foreground">
+                          {task.dueLabel ?? "-"}
+                        </td>
+                      )}
+                      {selectedCols.includes("duration") && (
+                        <td className="hidden px-3 py-2.5 text-xs tabular-nums whitespace-nowrap text-muted-foreground min-[440px]:table-cell">
+                          {task.durationMinutes ? formatDurationMinutes(task.durationMinutes) : "-"}
+                        </td>
+                      )}
+                      {selectedCols.includes("priority") && (
+                        <td className="hidden px-3 py-2.5 text-xs tabular-nums text-muted-foreground sm:table-cell">
+                          P{task.priority}
+                        </td>
+                      )}
+                      <td className="px-2 py-1 text-right">
+                        <button
+                          type="button"
+                          onClick={() => setDetailTask(task)}
+                          className="inline-flex min-h-11 sm:min-h-9 items-center rounded-md px-3 text-xs font-medium text-brand-accent transition-[background-color,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.97] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+                        >
+                          Open
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Display options dialog/sheet */}
       <ResponsiveDialog
@@ -513,7 +620,7 @@ export function ViewControls({ tasks, className }: ViewControlsProps) {
           <button
             type="button"
             onClick={() => setDisplayOpen(false)}
-            className="inline-flex min-h-10 items-center justify-center rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground"
+            className="inline-flex min-h-11 sm:min-h-10 items-center justify-center rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground"
           >
             Done
           </button>
@@ -554,7 +661,7 @@ export function ViewControls({ tasks, className }: ViewControlsProps) {
           <button
             type="button"
             onClick={() => setColsOpen(false)}
-            className="inline-flex min-h-10 items-center justify-center rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground"
+            className="inline-flex min-h-11 sm:min-h-10 items-center justify-center rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground"
           >
             Done
           </button>
@@ -597,7 +704,7 @@ export function ViewControls({ tasks, className }: ViewControlsProps) {
           <button
             type="button"
             onClick={() => setDetailTask(null)}
-            className="inline-flex min-h-10 items-center justify-center rounded-lg border border-border px-4 text-sm font-medium text-foreground"
+            className="inline-flex min-h-11 sm:min-h-10 items-center justify-center rounded-lg border border-border px-4 text-sm font-medium text-foreground"
           >
             Close
           </button>
@@ -607,19 +714,19 @@ export function ViewControls({ tasks, className }: ViewControlsProps) {
           <dl className="grid grid-cols-2 gap-3 text-sm">
             <div>
               <dt className="text-xs text-muted-foreground">Due date</dt>
-              <dd className="mt-0.5 font-medium tabular-nums text-foreground">
+              <dd className="mt-1 font-medium tabular-nums text-foreground">
                 {detailTask.dueLabel ?? "Not set"}
               </dd>
             </div>
             <div>
               <dt className="text-xs text-muted-foreground">Deadline</dt>
-              <dd className="mt-0.5 font-medium tabular-nums text-foreground">
+              <dd className="mt-1 font-medium tabular-nums text-foreground">
                 {detailTask.deadlineLabel ?? "Not set"}
               </dd>
             </div>
             <div>
               <dt className="text-xs text-muted-foreground">Estimate</dt>
-              <dd className="mt-0.5 font-medium tabular-nums text-foreground">
+              <dd className="mt-1 font-medium tabular-nums text-foreground">
                 {detailTask.durationMinutes
                   ? formatDurationMinutes(detailTask.durationMinutes)
                   : "Not set"}
@@ -627,7 +734,7 @@ export function ViewControls({ tasks, className }: ViewControlsProps) {
             </div>
             <div>
               <dt className="text-xs text-muted-foreground">Priority</dt>
-              <dd className="mt-0.5 font-medium tabular-nums text-foreground">
+              <dd className="mt-1 font-medium tabular-nums text-foreground">
                 P{detailTask.priority}
               </dd>
             </div>
