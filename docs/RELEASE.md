@@ -11,7 +11,7 @@ Keep the six retired rows for migration context. Preserve all 28 original gaps b
 | Original gaps | What to do with them |
 | --- | --- |
 | COL-16 | Include project health and workload in web release one. Show the local reasons and workload breakdown. |
-| CAP-07, CAP-08, PLT-10, EXP-01, EXP-03, EXT-02 | Revisit browser extensions later if useful. Track email forwarding separately from ordinary Quick Add. Importers, automation and extra windows remain candidates. |
+| CAP-07, CAP-08, PLT-10, EXP-01, EXP-03, EXT-02 | Revisit browser extensions later if useful. Defer email forwarding to the Inbox, projects and task comments (CAP-07, CAP-08). Importers, automation and extra windows remain candidates. |
 | PLT-05, PLT-06, EXP-04 | No built-in AI integration. Save screenshots independently and consider OCR later. Ordinary attachments earn no extraction credit. |
 | ADM-01, ADM-02, ADM-03, EXP-02, EXP-05, EXT-01, CMP-01, INT-01 | Exclude billing, commercial plans and public projects (ADM-01, ADM-03, EXP-02). Keep domain discovery, experiments, extensions, chat and integration coverage visible. |
 | REM-03, REM-04, NAT-04, NAT-05, NAT-07, NAT-08, NAT-09 | Require evidence on the named platform. Standard Web Push cannot stand in for an urgent alarm, geofencing, widgets or a watch client. |
@@ -59,7 +59,8 @@ The owner selected these five additions for the first website plan. Use syntheti
 
 - Complete one occurrence on two offline devices. Advance the series once. Test January 31, February 28 and March 31 in 2027, and February 29 in 2028. Moving one occurrence must leave the rule intact unless the user edits the series.
 - Delete a task while another client edits it offline. Offer the still-authorized editor recovery without automatically restoring the task. Repeat after revocation and verify the draft is purged without export.
-- Start at a configurable 25 MB per file. Check at and over the limit, interrupted upload, retry and loss of access. Preserve the draft after failure. Save screenshots without requiring OCR.
+- Paste and attach synthetic screenshots to both tasks and projects (CAP-05, TSK-10, ORG-04). Verify that the destination permissions also govern previews and downloads, including after revocation. Check the configurable 25 MB per-file limit at and above the boundary, interrupted uploads and retries. Preserve authorized drafts on failure. Defer OCR and private Stash screenshot intake.
+- Verify Quick Add, Wispr Flow text with reversible splitting and private link capture with email forwarding disabled. Confirm that a private link remains owner-only.
 - Simulate the home service being unreachable during an MCP write. Report the failure or uncertain outcome clearly, keep local client edits working and avoid a second offline queue.
 - Delete a linked Google block. Retain the task, unlink the block and verify another sync does not recreate it. Verify generic lock-screen text by default and an explicit opt-in to titles for TodoWow notifications.
 

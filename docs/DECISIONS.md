@@ -54,7 +54,8 @@
 | Question | Owner decision | Effect |
 | --- | --- | --- |
 | What stays outside this private app? | No billing, subscriptions, commercial plans or public projects. | Retain invitation-based sharing, team-visible projects and the full team workspace. Keep excluded features in both parity totals. |
-| What about AI and screenshots? | I want to save screenshots. No built-in AI integrations. Consider OCR later for specific uses. | Save the image independently of text extraction. Keep existing external MCP clients and Wispr Flow text input. No OCR provider selected. |
+| Where do screenshots go in the first website release? | Let me paste or attach screenshots to tasks and projects using their existing permissions and the 25 MB per-file limit. | Save the image directly with the work. Defer private Stash screenshot intake and OCR. No built-in AI integrations. |
+| Which capture methods ship first? | Keep Quick Add, Wispr Flow text and private link capture. Defer email-to-task and email-to-comment forwarding. | I can still capture tasks and private links directly without setting up inbound email. |
 | When should we build a browser extension? | Revisit it after the main product works, if it proves useful. | No extension commitment for the initial website. |
 | How should repeats behave? | Advance a given occurrence once across devices. Keep the original month-end day and use the last valid day in shorter months. Move only this occurrence by default. | January 31 goes to February 28 in 2027, then March 31. Offer a separate action to change future dates. |
 | What if an offline edit meets a deletion? | Keep the edit recoverable for a user who still has access. Do not automatically restore the task. | A revoked user still loses the affected draft on reconnect without export. |
