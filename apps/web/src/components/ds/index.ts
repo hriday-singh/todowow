@@ -26,6 +26,12 @@ export {
   type CalendarTaskItem,
   type CalendarViewProps,
 } from "./CalendarView";
+export {
+  TableView,
+  type TableTaskGroup,
+  type TableTaskRow,
+  type TableViewProps,
+} from "./TableView";
 export { FocusTimerStrip, type FocusTimerStripProps } from "./FocusTimerStrip";
 export {
   AnimatedClock,

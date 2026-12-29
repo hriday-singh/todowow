@@ -80,14 +80,18 @@ async function enroll(page, address) {
 }
 
 async function navRoot(page) {
-  const toggle = button(page, "Open navigation");
-  if (await toggle.isVisible()) {
+  const width = page.viewportSize()?.width ?? 1440;
+  if (width < 1024) {
+    const toggle = button(page, "Open navigation");
+    await toggle.waitFor();
     await toggle.click();
     const dialog = page.getByRole("dialog", { name: "Navigation" });
     await dialog.waitFor();
     return dialog;
   }
-  return page.locator("aside");
+  const aside = page.locator("aside");
+  await aside.waitFor();
+  return aside;
 }
 
 async function selectProject(page, name, expandParent) {
@@ -716,7 +720,7 @@ async function checkViewsAndSubtasks(owner, member) {
   const selectCalendarSpan = async (page, span) => {
     const btn = page.getByRole("group", { name: "Calendar range" }).getByRole("button", { name: new RegExp("^" + span + "$", "i") });
     await btn.click();
-    assert.equal(await btn.getAttribute("aria-pressed"), "true");
+    await btn.and(page.locator('[aria-pressed="true"]')).waitFor();
     await synced(page);
   };
 
@@ -961,7 +965,7 @@ async function checkViewsAndSubtasks(owner, member) {
     await waitCounterMatches("^2 of \\d+$");
     const priority1Pill = boardGroupBar.getByRole("button", { name: /^Priority 1/ });
     await priority1Pill.click();
-    assert.equal(await priority1Pill.getAttribute("aria-pressed"), "true");
+    await priority1Pill.and(ownerPhone.locator('[aria-pressed="true"]')).waitFor();
     await synced(ownerPhone);
     await fits(ownerPhone);
     await ownerPhone.setViewportSize({ width: 320, height: 700 });
@@ -1034,7 +1038,7 @@ async function checkViewsAndSubtasks(owner, member) {
     await owner.locator("main").getByText("45m", { exact: true }).first().waitFor();
 
     await selectLayoutTab(owner, "Board");
-    const blockMeCard = button(owner, "Edit Block me").locator("..").locator("..");
+    const blockMeCard = button(owner, "Edit Block me").locator("..").locator("..").locator("..");
     await blockMeCard.waitFor();
     await blockMeCard.getByText(/10:00/).waitFor();
     await blockMeCard.getByText("45m", { exact: true }).waitFor();
@@ -1072,8 +1076,323 @@ async function checkViewsAndSubtasks(owner, member) {
   }
 }
 
+async function checkTableAndFocus(owner, member) {
+  const cli = (...args) => execFileSync(process.execPath, ["scripts/project.mjs", ...args], { env, encoding: "utf8" }).trim();
+  const selectLayoutTab = async (page, name) => {
+    const tab = page.getByRole("tab", { name, exact: true });
+    await tab.click();
+    await page.waitForFunction(label => {
+      const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
+      const target = tabs.find(el => el.textContent?.trim() === label);
+      return target?.getAttribute("aria-selected") === "true";
+    }, name);
+    await synced(page);
+  };
+  const selectDisplayGroup = async (page, labelPattern) => {
+    await button(page, "Display").click();
+    const displayDialog = page.getByRole("dialog", { name: "Display options" });
+    await displayDialog.waitFor();
+    await displayDialog.getByRole("radio", { name: labelPattern }).click();
+    await displayDialog.waitFor({ state: "detached" });
+    await synced(page);
+  };
+  const readFocusClock = async page => page.evaluate(() => {
+    const el = document.querySelector('[data-testid="focus-clock"]');
+    if (!el) return null;
+    const parts = [];
+    const walk = node => {
+      if (node.nodeType === Node.TEXT_NODE) {
+        parts.push(node.textContent || "");
+      } else if (node.nodeType === Node.ELEMENT_NODE) {
+        if (node.shadowRoot) {
+          for (const digit of node.shadowRoot.querySelectorAll(".digit__num:not([inert])")) {
+            parts.push(digit.textContent || "");
+          }
+        } else {
+          for (const child of node.childNodes) walk(child);
+        }
+      }
+    };
+    walk(el);
+    return parts.join("").replace(/\s+/g, "").trim();
+  });
+  const parseClockSeconds = text => {
+    if (!text) return null;
+    const segments = text.split(":").map(Number);
+    if (segments.some(n => !Number.isFinite(n))) return null;
+    if (segments.length === 2) return segments[0] * 60 + segments[1];
+    if (segments.length === 3) return segments[0] * 3600 + segments[1] * 60 + segments[2];
+    return null;
+  };
+  const waitHistoryCount = (page, count) => page.waitForFunction(expected => {
+    const btn = Array.from(document.querySelectorAll("button")).find(b => b.textContent?.includes("History ("));
+    if (!btn) return false;
+    const parts = [];
+    const walk = node => {
+      if (node.nodeType === Node.TEXT_NODE) parts.push(node.textContent || "");
+      else if (node.nodeType === Node.ELEMENT_NODE) {
+        if (node.shadowRoot) {
+          for (const d of node.shadowRoot.querySelectorAll(".digit__num:not([inert])")) parts.push(d.textContent || "");
+        } else {
+          for (const c of node.childNodes) walk(c);
+        }
+      }
+    };
+    walk(btn);
+    return parts.join("").replace(/\s+/g, "").includes(`History(${expected})`);
+  }, count);
+  const waitFullySynced = page => page.waitForFunction(() =>
+    Array.from(document.querySelectorAll('main [role="status"]')).some(
+      el => el.textContent?.trim() === "Saved to server",
+    ),
+  );
+
+  const ownerId = db.prepare('SELECT id FROM "user" WHERE email = ?').get(email).id;
+  const memberId = db.prepare('SELECT id FROM "user" WHERE email = ?').get("other@example.test").id;
+  const ownerPhone = await client(390);
+  try {
+    await ownerPhone.goto(origin);
+    await submit(ownerPhone, email, "Sign in");
+
+    // 1. Live Table view with pinned title, selectable columns, regrouping, cross-view edits, keyboard navigation, and phone detail sheet.
+    await owner.reload();
+    await selectProject(owner, "Board Team");
+    await selectLayoutTab(owner, "Table");
+    await owner.getByRole("columnheader", { name: "Task", exact: true }).waitFor();
+
+    // Toggle optional columns (Deadline and Section) and confirm persistence across reload.
+    await owner.locator("button", { hasText: "Columns (" }).click();
+    let dialog = owner.getByRole("dialog", { name: "Table columns" });
+    await dialog.waitFor();
+    await dialog.getByRole("checkbox", { name: /Deadline/ }).click();
+    await dialog.getByRole("checkbox", { name: /Section/ }).click();
+    await dialog.getByRole("button", { name: "Done", exact: true }).click();
+    await dialog.waitFor({ state: "detached" });
+    await synced(owner);
+    await owner.getByRole("columnheader", { name: "Deadline", exact: true }).waitFor();
+    await owner.getByRole("columnheader", { name: "Section", exact: true }).waitFor();
+
+    await owner.reload();
+    await selectProject(owner, "Board Team");
+    assert.equal(await owner.getByRole("tab", { name: "Table", exact: true }).getAttribute("aria-selected"), "true");
+    await owner.getByRole("columnheader", { name: "Deadline", exact: true }).waitFor();
+    await owner.getByRole("columnheader", { name: "Section", exact: true }).waitFor();
+
+    // Regrouping by label and priority does not move tasks across projects.
+    const boardTeamId = db.prepare("SELECT id FROM projects WHERE owner_id = ? AND name = 'Board Team'").get(ownerId).id;
+    const alphaBefore = db.prepare("SELECT id, project_id FROM tasks WHERE project_id = ? AND title = 'Alpha board'").get(boardTeamId);
+    await selectDisplayGroup(owner, /^Domain label/);
+    await owner.locator('th[scope="colgroup"]', { hasText: /^deep-work/ }).waitFor();
+    await selectDisplayGroup(owner, /^Priority/);
+    await owner.locator('th[scope="colgroup"]', { hasText: /^Priority 1/ }).waitFor();
+    assert.equal(db.prepare("SELECT project_id FROM tasks WHERE id = ?").get(alphaBefore.id).project_id, boardTeamId);
+
+    // Edit task from Table view and confirm update across Table, List, Board, and Calendar over the same ID.
+    await button(owner, "Edit Beta board").click();
+    dialog = owner.getByRole("dialog", { name: "Task details" });
+    await dialog.waitFor();
+    await dialog.getByLabel("Title", { exact: true }).fill("Beta renamed");
+    await dialog.getByRole("button", { name: "Save changes", exact: true }).click();
+    await dialog.waitFor({ state: "detached" });
+    await synced(owner);
+    const betaRenamedRow = db.prepare("SELECT id FROM tasks WHERE project_id = ? AND title = 'Beta renamed'").get(boardTeamId);
+    assert(betaRenamedRow);
+    await owner.getByText("Beta renamed", { exact: true }).waitFor();
+
+    await selectLayoutTab(owner, "List");
+    await button(owner, "Edit Beta renamed").waitFor();
+    await selectLayoutTab(owner, "Board");
+    await button(owner, "Edit Beta renamed").waitFor();
+    await selectLayoutTab(owner, "Calendar");
+    await owner.getByText("Beta renamed", { exact: true }).waitFor();
+    await selectLayoutTab(owner, "Table");
+    await owner.getByText("Beta renamed", { exact: true }).waitFor();
+
+    // Keyboard navigation: ArrowDown and Enter open row detail sheet.
+    const rows = owner.locator('[data-table-task-row="true"]');
+    await rows.nth(0).focus();
+    await owner.keyboard.press("ArrowDown");
+    await owner.keyboard.press("Enter");
+    dialog = owner.getByRole("dialog");
+    await dialog.waitFor();
+    await dialog.getByRole("button", { name: "Close", exact: true }).last().click();
+    await dialog.waitFor({ state: "detached" });
+
+    // Phone Table view at 390 px and 320 px with no page overflow and bottom detail sheet.
+    await ownerPhone.reload();
+    await selectProject(ownerPhone, "Board Team");
+    assert.equal(await ownerPhone.getByRole("tab", { name: "Table", exact: true }).getAttribute("aria-selected"), "true");
+    await fits(ownerPhone);
+    await ownerPhone.setViewportSize({ width: 320, height: 700 });
+    await fits(ownerPhone);
+    await ownerPhone.setViewportSize({ width: 390, height: 844 });
+    await ownerPhone.getByRole("button", { name: "Open details for Beta renamed", exact: true }).click();
+    dialog = ownerPhone.getByRole("dialog");
+    await dialog.waitFor();
+    await ownerPhone.locator('[data-slot="responsive-dialog-sheet"]').waitFor();
+    await dialog.getByRole("button", { name: "Edit task", exact: true }).waitFor();
+    await dialog.getByRole("button", { name: "Start focus", exact: true }).waitFor();
+    console.log("PASS live Table view, pinned title, persisted columns, regrouping, cross-view edits, keyboard nav and phone bottom sheet");
+
+    // 2. Focus Timer & Stopwatch continuity across reloads and offline gaps.
+    await dialog.getByRole("button", { name: "Start focus", exact: true }).click();
+    await dialog.waitFor({ state: "detached" });
+    await ownerPhone.locator('[data-testid="focus-clock"]').waitFor();
+    await button(ownerPhone, "Start timer").click();
+    await ownerPhone.getByText("Running", { exact: true }).waitFor();
+    await ownerPhone.waitForTimeout(2300);
+
+    // Reload while running and confirm countdown kept progressing without resetting to 25:00.
+    await ownerPhone.reload();
+    await ownerPhone.locator('[data-testid="focus-clock"]').waitFor();
+    await ownerPhone.waitForFunction(() => {
+      const el = document.querySelector('[data-testid="focus-clock"]');
+      if (!el) return false;
+      const parts = [];
+      const walk = node => {
+        if (node.nodeType === Node.TEXT_NODE) parts.push(node.textContent || "");
+        else if (node.nodeType === Node.ELEMENT_NODE) {
+          if (node.shadowRoot) {
+            for (const d of node.shadowRoot.querySelectorAll(".digit__num:not([inert])")) parts.push(d.textContent || "");
+          } else {
+            for (const c of node.childNodes) walk(c);
+          }
+        }
+      };
+      walk(el);
+      const t = parts.join("").replace(/\s+/g, "");
+      const m = t.match(/^(\d+):(\d+)$/);
+      return Boolean(m) && Number(m[1]) * 60 + Number(m[2]) <= 1498;
+    });
+    const runningClockText = await readFocusClock(ownerPhone);
+    const runningSec = parseClockSeconds(runningClockText);
+    assert(runningSec !== null && runningSec <= 1498, `Expected running countdown <= 1498s, got ${runningClockText}`);
+
+    // Pause, reload, and confirm paused clock remains frozen.
+    await button(ownerPhone, "Pause timer").click();
+    await ownerPhone.getByText("Paused", { exact: true }).waitFor();
+    await ownerPhone.waitForTimeout(350);
+    const pausedClockText = await readFocusClock(ownerPhone);
+    await ownerPhone.reload();
+    await ownerPhone.locator('[data-testid="focus-clock"]').waitFor();
+    await ownerPhone.getByText("Paused", { exact: true }).waitFor();
+    await ownerPhone.waitForTimeout(1200);
+    assert.equal(await readFocusClock(ownerPhone), pausedClockText);
+
+    // Resume, go offline, wait, save session offline, then reconnect and confirm SQLite sync.
+    await button(ownerPhone, "Resume timer").click();
+    await ownerPhone.context().setOffline(true);
+    await ownerPhone.getByRole("status").filter({ hasText: /Offline/ }).waitFor();
+    await ownerPhone.waitForTimeout(1500);
+    await button(ownerPhone, "Save session").click();
+    await ownerPhone.getByText("Saved privately to session history.", { exact: true }).waitFor();
+    await waitHistoryCount(ownerPhone, 1);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM focus_sessions WHERE owner_id = ?").get(ownerId).n, 0);
+
+    await ownerPhone.context().setOffline(false);
+    await waitFullySynced(ownerPhone);
+    const countdownRow = db.prepare("SELECT owner_id, task_id, project_id, mode, planned_seconds, duration_seconds FROM focus_sessions WHERE owner_id = ? AND mode = 'countdown'").get(ownerId);
+    assert(countdownRow);
+    assert.equal(countdownRow.owner_id, ownerId);
+    assert.equal(countdownRow.planned_seconds, 1500);
+    assert(countdownRow.duration_seconds >= 2);
+
+    // Stopwatch flow.
+    await ownerPhone.getByRole("tab", { name: "Stopwatch", exact: true }).click();
+    await button(ownerPhone, "Start stopwatch").waitFor();
+    await button(ownerPhone, "Start stopwatch").click();
+    await ownerPhone.getByText("Running", { exact: true }).waitFor();
+    await ownerPhone.waitForTimeout(1600);
+    await button(ownerPhone, "Save session").click();
+    await waitHistoryCount(ownerPhone, 2);
+    await waitFullySynced(ownerPhone);
+    const stopwatchRow = db.prepare("SELECT mode, planned_seconds, duration_seconds FROM focus_sessions WHERE owner_id = ? AND mode = 'stopwatch'").get(ownerId);
+    assert(stopwatchRow);
+    assert.equal(stopwatchRow.planned_seconds, null);
+    assert(stopwatchRow.duration_seconds >= 1);
+    await fits(ownerPhone);
+    console.log("PASS Focus timer and stopwatch persistence across reload and offline gap");
+
+    // 3. Collaborator privacy and revocation unlinking.
+    const focusTeamId = cli("create", "Focus Team", email);
+    cli("grant", focusTeamId, "other@example.test");
+    await owner.reload();
+    await selectProject(owner, "Focus Team");
+    await owner.getByLabel("New task", { exact: true }).fill("Shared focus target");
+    await button(owner, "Add task").click();
+    await button(owner, "Edit Shared focus target").waitFor();
+    await synced(owner);
+
+    await member.reload();
+    await selectProject(member, "Focus Team");
+    await button(member, "Edit Shared focus target").click();
+    dialog = member.getByRole("dialog", { name: "Task details" });
+    await dialog.waitFor();
+    await dialog.getByRole("button", { name: "Start focus", exact: true }).click();
+    await dialog.waitFor({ state: "detached" });
+    await member.locator('[data-testid="focus-clock"]').waitFor();
+    await member.getByRole("tab", { name: "Stopwatch", exact: true }).click();
+    await button(member, "Start stopwatch").waitFor();
+    await button(member, "Start stopwatch").click();
+    await member.getByText("Running", { exact: true }).waitFor();
+    await member.waitForTimeout(1500);
+    await button(member, "Save session").click();
+    await waitHistoryCount(member, 1);
+    await waitFullySynced(member);
+
+    // Verify strict privacy between owner and collaborator.
+    await member.getByRole("button", { name: /^Focus history/ }).click();
+    dialog = member.getByRole("dialog", { name: "Private focus history" });
+    await dialog.waitFor();
+    await dialog.getByText("Shared focus target", { exact: true }).waitFor();
+    assert.equal(await dialog.getByText("Beta renamed").count(), 0);
+    await dialog.getByRole("button", { name: "Close", exact: true }).last().click();
+    await dialog.waitFor({ state: "detached" });
+
+    await focus(owner);
+    await waitFullySynced(owner);
+    await owner.getByRole("button", { name: /^Focus history/ }).click();
+    dialog = owner.getByRole("dialog", { name: "Private focus history" });
+    await dialog.waitFor();
+    await dialog.getByText("Beta renamed", { exact: true }).first().waitFor();
+    assert.equal(await dialog.getByText("Shared focus target").count(), 0);
+    await dialog.getByRole("button", { name: "Close", exact: true }).last().click();
+    await dialog.waitFor({ state: "detached" });
+
+    // Start a second running timer as member, go offline, revoke member, verify trigger unlinks DB row and reconnect clears UI.
+    await button(member, "Start stopwatch").click();
+    await member.getByText("Running", { exact: true }).waitFor();
+    await member.waitForTimeout(1100);
+    await member.context().setOffline(true);
+    await member.getByRole("status").filter({ hasText: /Offline/ }).waitFor();
+    cli("revoke", focusTeamId, "other@example.test");
+    const revokedSessionRow = db.prepare("SELECT task_id, project_id FROM focus_sessions WHERE owner_id = ?").get(memberId);
+    assert.equal(revokedSessionRow.task_id, null);
+    assert.equal(revokedSessionRow.project_id, null);
+
+    await member.context().setOffline(false);
+    await focus(member);
+    await member.locator('[data-testid="focus-clock"]').waitFor({ state: "detached" });
+    await waitFullySynced(member);
+    await member.getByRole("button", { name: /^Focus history/ }).click();
+    dialog = member.getByRole("dialog", { name: "Private focus history" });
+    await dialog.waitFor();
+    await dialog.getByText("Unlinked task", { exact: true }).waitFor();
+    await dialog.getByText("Private", { exact: true }).first().waitFor();
+    assert.equal(await dialog.getByText("Shared focus target").count(), 0);
+    assert.equal(await dialog.getByText("Focus Team").count(), 0);
+    await dialog.getByRole("button", { name: "Close", exact: true }).last().click();
+    await dialog.waitFor({ state: "detached" });
+    await noVisibleAlerts(member);
+    await noVisibleAlerts(ownerPhone);
+    console.log("PASS Focus session privacy and immediate revocation unlinking");
+  } finally {
+    await ownerPhone.context().close();
+  }
+}
+
 try {
-  for (const migration of ["001-private-inbox", "002-auth", "003-private-links", "004-projects", "005-workspace", "006-scheduling", "007-views-and-subtasks"]) {
+  for (const migration of ["001-private-inbox", "002-auth", "003-private-links", "004-projects", "005-workspace", "006-scheduling", "007-views-and-subtasks", "008-table-and-focus"]) {
     db.exec(readFileSync("migrations/" + migration + ".sql", "utf8"));
   }
   server = spawn(
@@ -1186,6 +1505,7 @@ try {
   await checkProjects(desktop, phone);
   await checkScheduling(desktop, phone);
   await checkViewsAndSubtasks(desktop, phone);
+  await checkTableAndFocus(desktop, phone);
   assert.deepEqual(errors, []);
 } finally {
   await browser?.close();

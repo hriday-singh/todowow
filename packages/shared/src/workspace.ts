@@ -1,6 +1,6 @@
 import { SHARED_LINK_PATTERN } from "./projects";
 import type { RecurrenceSpec, TaskReminder, TaskScheduleInput } from "./schedule";
-import type { GroupByOption, LayoutView, Priority } from "./types";
+import type { FocusMode, GroupByOption, LayoutView, Priority } from "./types";
 
 export type WorkspaceProjectKind = "inbox" | "personal" | "restricted" | "team";
 
@@ -23,8 +23,34 @@ export const MAX_PROJECT_DEPTH = 4;
 export const MAX_TASK_DEPTH = 4;
 export const MAX_BOARD_GROUP_KEY_LENGTH = 160;
 
+export const TABLE_COLUMN_KEYS = [
+  "project",
+  "section",
+  "due",
+  "deadline",
+  "duration",
+  "priority",
+  "labels",
+] as const;
+
+export type TableColumnKey = (typeof TABLE_COLUMN_KEYS)[number];
+
+export const DEFAULT_MULTI_PROJECT_TABLE_COLUMNS: readonly TableColumnKey[] = [
+  "project",
+  "due",
+  "duration",
+  "priority",
+];
+
+export const DEFAULT_SINGLE_PROJECT_TABLE_COLUMNS: readonly TableColumnKey[] = [
+  "due",
+  "duration",
+  "priority",
+  "labels",
+];
+
 export type CalendarSpan = "day" | "week" | "month";
-export type LiveLayoutView = "list" | "board" | "calendar";
+export type LiveLayoutView = LayoutView;
 
 export interface WorkspaceViewPreference {
   viewKey: string;
@@ -32,6 +58,7 @@ export interface WorkspaceViewPreference {
   groupBy: GroupByOption;
   calendarSpan: CalendarSpan | null;
   boardGroupKey: string | null;
+  tableColumns?: TableColumnKey[] | null;
 }
 
 export interface WorkspaceProjectGrant {
@@ -244,6 +271,18 @@ export type WorkspaceOperation = { id: string } & (
       groupBy: GroupByOption;
       calendarSpan: CalendarSpan | null;
       boardGroupKey: string | null;
+      tableColumns?: TableColumnKey[] | null;
+    }
+  | {
+      kind: "focus.recordSession";
+      sessionId: string;
+      taskId: string;
+      projectId: string;
+      mode: FocusMode;
+      startedAt: string;
+      completedAt: string;
+      durationSeconds: number;
+      plannedSeconds: number | null;
     }
 );
 
@@ -320,6 +359,20 @@ const UUID_V4_PATTERN = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}
 const LAYOUT_VIEWS = new Set<LayoutView>(["list", "board", "calendar", "table"]);
 const GROUP_BY_OPTIONS = new Set<GroupByOption>(["section", "label", "priority"]);
 const CALENDAR_SPANS = new Set<CalendarSpan>(["day", "week", "month"]);
+const TABLE_COLUMN_KEY_SET = new Set<TableColumnKey>(TABLE_COLUMN_KEYS);
+
+export function validTableColumns(value: unknown): value is TableColumnKey[] {
+  if (!Array.isArray(value) || value.length > TABLE_COLUMN_KEYS.length) return false;
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (typeof item !== "string" || !TABLE_COLUMN_KEY_SET.has(item as TableColumnKey)) {
+      return false;
+    }
+    if (seen.has(item)) return false;
+    seen.add(item);
+  }
+  return true;
+}
 
 export function validViewKey(value: unknown): value is string {
   if (typeof value !== "string") return false;

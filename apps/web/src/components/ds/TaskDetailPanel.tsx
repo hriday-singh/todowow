@@ -15,6 +15,7 @@ import {
   Plus,
   Repeat,
   RotateCcw,
+  Timer,
   Trash2,
   Users,
   AlertCircle,
@@ -97,6 +98,8 @@ export interface TaskDetailPanelProps {
   }) => void | Promise<void>;
   onToggleComplete: (completed: boolean) => void | Promise<void>;
   onCompleteOccurrence?: (opts: { forever?: boolean }) => void | Promise<void>;
+  onStartFocus?: () => void;
+  focusSessionCount?: number;
   onSetLabels: (addLabelIds: string[], removeLabelIds: string[]) => void | Promise<void>;
   onMoveProject: (toGrantId: string, toSectionId: string | null) => void | Promise<void>;
   onDelete: () => void | Promise<void>;
@@ -519,6 +522,8 @@ interface TaskDetailPanelBodyProps {
   onSaveDetails: TaskDetailPanelProps["onSaveDetails"];
   onToggleComplete: TaskDetailPanelProps["onToggleComplete"];
   onCompleteOccurrence?: TaskDetailPanelProps["onCompleteOccurrence"];
+  onStartFocus?: TaskDetailPanelProps["onStartFocus"];
+  focusSessionCount?: number;
   onSetLabels: TaskDetailPanelProps["onSetLabels"];
   onMoveProject: TaskDetailPanelProps["onMoveProject"];
   onDelete: TaskDetailPanelProps["onDelete"];
@@ -542,6 +547,8 @@ function TaskDetailPanelBody({
   onSaveDetails,
   onToggleComplete,
   onCompleteOccurrence,
+  onStartFocus,
+  focusSessionCount,
   onSetLabels,
   onMoveProject,
   onDelete,
@@ -1436,6 +1443,31 @@ function TaskDetailPanelBody({
             className="size-4"
           />
           <span className="min-w-0 [overflow-wrap:anywhere]">{displayedError}</span>
+        </div>
+      )}
+
+      {onStartFocus && !task.deleted && !isDeletedConflict && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/25 px-3 py-2">
+          <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+            <Timer className="size-3.5 shrink-0 text-brand-accent" aria-hidden="true" />
+            <span>Private focus timer</span>
+            {(focusSessionCount ?? 0) > 0 && (
+              <Badge variant="secondary" size="default" radius="full" className="tabular-nums">
+                {focusSessionCount} {focusSessionCount === 1 ? "session" : "sessions"}
+              </Badge>
+            )}
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={busy}
+            onClick={onStartFocus}
+            className="min-h-11 gap-1.5 px-3 sm:min-h-9"
+          >
+            <Timer className="size-4 shrink-0" aria-hidden="true" />
+            <span>Start focus</span>
+          </Button>
         </div>
       )}
 
@@ -2432,6 +2464,8 @@ export function TaskDetailPanel({
   onSaveDetails,
   onToggleComplete,
   onCompleteOccurrence,
+  onStartFocus,
+  focusSessionCount,
   onSetLabels,
   onMoveProject,
   onDelete,
@@ -2473,6 +2507,8 @@ export function TaskDetailPanel({
           onSaveDetails={onSaveDetails}
           onToggleComplete={onToggleComplete}
           onCompleteOccurrence={onCompleteOccurrence}
+          onStartFocus={onStartFocus}
+          focusSessionCount={focusSessionCount}
           onSetLabels={onSetLabels}
           onMoveProject={onMoveProject}
           onDelete={onDelete}

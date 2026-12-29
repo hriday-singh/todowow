@@ -75,7 +75,7 @@ function makeCalendarItem(
 }
 
 describe("WorkspaceViewBar", () => {
-  it("renders only List, Board, and Calendar tabs and switches layouts", async () => {
+  it("renders List, Board, Calendar, and Table tabs and switches layouts", async () => {
     const user = userEvent.setup();
     const onLayoutChange = vi.fn();
 
@@ -93,14 +93,17 @@ describe("WorkspaceViewBar", () => {
       "List",
       "Board",
       "Calendar",
+      "Table",
     ]);
-    expect(screen.queryByRole("tab", { name: "Table" })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("tab", { name: "Board" }));
     expect(onLayoutChange).toHaveBeenCalledWith("board");
 
     await user.click(screen.getByRole("tab", { name: "Calendar" }));
     expect(onLayoutChange).toHaveBeenCalledWith("calendar");
+
+    await user.click(screen.getByRole("tab", { name: "Table" }));
+    expect(onLayoutChange).toHaveBeenCalledWith("table");
 
     await user.click(screen.getByRole("tab", { name: "List" }));
     expect(onLayoutChange).toHaveBeenCalledWith("list");

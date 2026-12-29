@@ -302,6 +302,34 @@ paths:
                     type: array
                     items: { $ref: '#/components/schemas/WorkspaceViewPreference' }
         default: { $ref: '#/components/responses/Error' }
+  /api/workspace/focus-sessions:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [scope, after]
+              properties:
+                scope: { $ref: '#/components/schemas/Scope' }
+                after: { type: [string, 'null'], format: uuid }
+      responses:
+        '200':
+          description: Ordered by session ID. Returns up to 50 owner-private completed focus sessions; taskId and projectId are null when unlinked or no longer accessible.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sessions, more]
+                properties:
+                  more: { type: boolean }
+                  sessions:
+                    type: array
+                    maxItems: 50
+                    items: { $ref: '#/components/schemas/WorkspaceFocusSession' }
+        default: { $ref: '#/components/responses/Error' }
   /api/workspace/snapshot:
     post:
       requestBody:
@@ -358,6 +386,7 @@ paths:
                         - task.move
                         - task.delete
                         - view.setPreference
+                        - focus.recordSession
       responses:
         '200':
           description: Per-field conflicts preserve current server values; deleted-task edits return conflicts containing deleted without restoring the task.
@@ -446,6 +475,8 @@ components:
         color: { enum: [vermilion, amber, cobalt, emerald, violet, slate] }
         projectId: { type: [string, 'null'], format: uuid }
         archived: { type: boolean }
+    TableColumnKey:
+      enum: [project, section, due, deadline, duration, priority, labels]
     WorkspaceViewPreference:
       type: object
       additionalProperties: false
@@ -459,6 +490,29 @@ components:
             - { enum: [day, week, month] }
             - { type: 'null' }
         boardGroupKey: { type: [string, 'null'], maxLength: 160 }
+        tableColumns:
+          oneOf:
+            - type: array
+              maxItems: 7
+              uniqueItems: true
+              items: { $ref: '#/components/schemas/TableColumnKey' }
+            - type: 'null'
+    WorkspaceFocusSession:
+      type: object
+      additionalProperties: false
+      required: [id, taskId, projectId, mode, startedAt, completedAt, durationSeconds, plannedSeconds]
+      properties:
+        id: { type: string, format: uuid }
+        taskId: { type: [string, 'null'], format: uuid }
+        projectId: { type: [string, 'null'], format: uuid }
+        mode: { enum: [countdown, stopwatch] }
+        startedAt: { type: string, format: date-time }
+        completedAt: { type: string, format: date-time }
+        durationSeconds: { type: integer, minimum: 1, maximum: 86400 }
+        plannedSeconds:
+          oneOf:
+            - { type: integer, minimum: 1, maximum: 86400 }
+            - { type: 'null' }
     RecurrenceSpec:
       type: object
       additionalProperties: false

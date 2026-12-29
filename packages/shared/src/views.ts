@@ -14,6 +14,14 @@ export interface TaskTreeNode<T extends WorkspaceTask = WorkspaceTask> {
   orphanedParentTitle?: string;
 }
 
+export interface FlattenedTableTask<T extends WorkspaceTask = WorkspaceTask> {
+  task: T;
+  depth: number;
+  parentTitle: string | null;
+  subtaskCount: number;
+  completedSubtaskCount: number;
+}
+
 export interface BoardTaskGroup<T> {
   key: string;
   label: string;
@@ -161,6 +169,30 @@ export function countSubtreeNodes(node: TaskTreeNode): number {
     count += countSubtreeNodes(child);
   }
   return count;
+}
+
+export function flattenTaskTreeForTable<T extends WorkspaceTask>(
+  roots: TaskTreeNode<T>[],
+): FlattenedTableTask<T>[] {
+  const rows: FlattenedTableTask<T>[] = [];
+  const walk = (node: TaskTreeNode<T>, directParentTitle: string | null) => {
+    const completedSubtaskCount = node.children.filter((child) => child.task.completed).length;
+    const parentTitle = directParentTitle ?? node.orphanedParentTitle ?? null;
+    rows.push({
+      task: node.task,
+      depth: Math.min(node.depth, MAX_TASK_DEPTH - 1),
+      parentTitle,
+      subtaskCount: node.children.length,
+      completedSubtaskCount,
+    });
+    for (const child of node.children) {
+      walk(child, node.task.title);
+    }
+  };
+  for (const root of roots) {
+    walk(root, null);
+  }
+  return rows;
 }
 
 export function getTaskDepth(tasks: WorkspaceTask[], taskId: string): number {

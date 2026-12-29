@@ -2,9 +2,30 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { CheckCircle2, History, Lock, Pause, Play, RotateCcw, Timer } from "lucide-react";
 import {
+  AlertCircle,
+  CheckCircle2,
+  History,
+  Lock,
+  Pause,
+  Play,
+  RotateCcw,
+  Timer,
+  X,
+} from "lucide-react";
+import {
+  FOCUS_COUNTDOWN_PRESETS_MINUTES,
+  buildCompletedFocusSession,
+  computeFocusDisplaySeconds,
+  computeFocusElapsedMs,
+  computeFocusProgressRatio,
   formatClockSeconds,
+  pauseFocusTimer,
+  resetFocusTimer,
+  setFocusPresetMinutes,
+  startFocusTimer,
+  switchFocusMode as switchFocusModeState,
+  type ActiveFocusTimerState,
   type FocusMode,
   type FocusSessionRecord,
   type ShowcaseTask,
@@ -13,23 +34,41 @@ import { Badge } from "@/components/reui/badge";
 import { ReactiveIcon, useIconReducedMotion, useIconTriggerControl } from "@/components/icons";
 import { cn } from "@/lib/utils";
 import { AnimatedClock, AnimatedNumber } from "./AnimatedNumber";
+import { EmptyState } from "./EmptyState";
 import { ResponsiveDialog } from "./ResponsiveDialog";
 
 export interface FocusTimerStripProps {
   task: ShowcaseTask;
   sessions: FocusSessionRecord[];
   onRecordSession: (session: FocusSessionRecord) => void;
+  timerState?: ActiveFocusTimerState;
+  onTimerStateChange?: (next: ActiveFocusTimerState) => void | Promise<void>;
+  onClose?: () => void;
+  error?: string;
   className?: string;
 }
 
 const EASE_OUT: [number, number, number, number] = [0.23, 1, 0.32, 1];
 const INDICATOR_SPRING = { type: "spring" as const, stiffness: 520, damping: 42 };
 
-const COUNTDOWN_PRESETS = [
-  { minutes: 15, label: "15m" },
-  { minutes: 25, label: "25m" },
-  { minutes: 45, label: "45m" },
-];
+const COUNTDOWN_PRESETS = FOCUS_COUNTDOWN_PRESETS_MINUTES.map((minutes) => ({
+  minutes,
+  label: `${minutes}m`,
+}));
+
+function formatCompletedLabel(isoOrDate: string | Date): string {
+  const date = typeof isoOrDate === "string" ? new Date(isoOrDate) : isoOrDate;
+  return `Today, ${String(date.getHours()).padStart(2, "0")}:${String(
+    date.getMinutes(),
+  ).padStart(2, "0")}`;
+}
+
+function makeFocusSessionId(nowMs: number): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `fs-${nowMs}`;
+}
 
 /**
  * Optional task focus bar supporting both countdown timer and stopwatch
@@ -40,14 +79,19 @@ export function FocusTimerStrip({
   task,
   sessions,
   onRecordSession,
+  timerState,
+  onTimerStateChange,
+  onClose,
+  error,
   className,
 }: FocusTimerStripProps) {
   const reduced = useIconReducedMotion();
-  const [mode, setMode] = useState<FocusMode>("countdown");
-  const [presetMinutes, setPresetMinutes] = useState(25);
-  const [running, setRunning] = useState(false);
+  const isControlled = timerState !== undefined;
+  const [localMode, setLocalMode] = useState<FocusMode>("countdown");
+  const [localPresetMinutes, setLocalPresetMinutes] = useState(25);
+  const [localRunning, setLocalRunning] = useState(false);
   const [accumulatedSeconds, setAccumulatedSeconds] = useState(0);
-  const [startedAtMs, setStartedAtMs] = useState<number | null>(null);
+  const [localStartedAtMs, setLocalStartedAtMs] = useState<number | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [historyOpen, setHistoryOpen] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
@@ -55,27 +99,52 @@ export function FocusTimerStrip({
   const playTrigger = useIconTriggerControl();
   const historyTrigger = useIconTriggerControl();
 
+  const mode = isControlled ? timerState.mode : localMode;
+  const presetMinutes = isControlled ? timerState.presetMinutes : localPresetMinutes;
+  const running = isControlled ? timerState.running : localRunning;
+
   useEffect(() => {
     if (!running) return;
-    const interval = window.setInterval(() => {
-      setNowMs(Date.now());
-    }, 250);
-    return () => window.clearInterval(interval);
+    const syncNow = () => setNowMs(Date.now());
+    const interval = window.setInterval(syncNow, 250);
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        syncNow();
+      }
+    };
+    window.addEventListener("focus", syncNow);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("focus", syncNow);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
   }, [running]);
 
   const elapsedSeconds = useMemo(() => {
+    if (isControlled) {
+      return computeFocusElapsedMs(timerState, nowMs) / 1000;
+    }
     const liveDelta =
-      running && startedAtMs !== null
-        ? Math.max(0, (nowMs - startedAtMs) / 1000)
+      localRunning && localStartedAtMs !== null
+        ? Math.max(0, (nowMs - localStartedAtMs) / 1000)
         : 0;
     return accumulatedSeconds + liveDelta;
-  }, [accumulatedSeconds, running, startedAtMs, nowMs]);
+  }, [isControlled, timerState, nowMs, localRunning, localStartedAtMs, accumulatedSeconds]);
 
-  const plannedSeconds = presetMinutes * 60;
-  const displayedSeconds =
-    mode === "countdown" ? Math.max(0, plannedSeconds - elapsedSeconds) : elapsedSeconds;
-  const progressRatio =
-    mode === "countdown" && plannedSeconds > 0
+  const plannedSeconds = isControlled
+    ? (timerState.plannedSeconds ?? timerState.presetMinutes * 60)
+    : localPresetMinutes * 60;
+
+  const displayedSeconds = isControlled
+    ? computeFocusDisplaySeconds(timerState, nowMs)
+    : localMode === "countdown"
+      ? Math.max(0, plannedSeconds - elapsedSeconds)
+      : elapsedSeconds;
+
+  const progressRatio = isControlled
+    ? computeFocusProgressRatio(timerState, nowMs)
+    : localMode === "countdown" && plannedSeconds > 0
       ? Math.min(1, Math.max(0, elapsedSeconds / plannedSeconds))
       : 0;
 
@@ -86,66 +155,117 @@ export function FocusTimerStrip({
 
   const handleToggleRun = () => {
     setSavedNotice(null);
-    if (running) {
-      if (startedAtMs !== null) {
-        const delta = Math.max(0, (Date.now() - startedAtMs) / 1000);
+    const now = Date.now();
+    setNowMs(now);
+    if (isControlled) {
+      const nextState = timerState.running
+        ? pauseFocusTimer(timerState, now)
+        : startFocusTimer(timerState, now);
+      void onTimerStateChange?.(nextState);
+      return;
+    }
+    if (localRunning) {
+      if (localStartedAtMs !== null) {
+        const delta = Math.max(0, (now - localStartedAtMs) / 1000);
         setAccumulatedSeconds((prev) => prev + delta);
       }
-      setStartedAtMs(null);
-      setRunning(false);
+      setLocalStartedAtMs(null);
+      setLocalRunning(false);
     } else {
-      const stamp = Date.now();
-      setStartedAtMs(stamp);
-      setNowMs(stamp);
-      setRunning(true);
+      setLocalStartedAtMs(now);
+      setLocalRunning(true);
     }
   };
 
   const handleReset = () => {
-    setStartedAtMs(null);
-    setRunning(false);
-    setAccumulatedSeconds(0);
+    const now = Date.now();
+    setNowMs(now);
     setSavedNotice(null);
+    if (isControlled) {
+      void onTimerStateChange?.(resetFocusTimer(timerState, now));
+      return;
+    }
+    setLocalStartedAtMs(null);
+    setLocalRunning(false);
+    setAccumulatedSeconds(0);
   };
 
   const handleFinishSession = () => {
+    const now = Date.now();
+    setNowMs(now);
+    if (isControlled) {
+      const completed = buildCompletedFocusSession(
+        timerState,
+        now,
+        makeFocusSessionId(now),
+      );
+      onRecordSession({
+        id: completed.id,
+        taskId: completed.taskId ?? task.id,
+        taskTitle: task.title,
+        mode: completed.mode,
+        durationSeconds: completed.durationSeconds,
+        ...(completed.plannedSeconds !== null
+          ? { plannedSeconds: completed.plannedSeconds }
+          : {}),
+        completedAtIso: completed.completedAt,
+        completedLabel: formatCompletedLabel(completed.completedAt),
+        audience: "private",
+      });
+      void onTimerStateChange?.(resetFocusTimer(timerState, now));
+      setSavedNotice("Saved privately to session history.");
+      return;
+    }
+
     const total = Math.max(
       1,
       Math.round(
-        running && startedAtMs !== null
-          ? accumulatedSeconds + (Date.now() - startedAtMs) / 1000
+        localRunning && localStartedAtMs !== null
+          ? accumulatedSeconds + (now - localStartedAtMs) / 1000
           : accumulatedSeconds,
       ),
     );
-    const now = new Date();
-    const label = `Today, ${String(now.getHours()).padStart(2, "0")}:${String(
-      now.getMinutes(),
-    ).padStart(2, "0")}`;
-
+    const nowDate = new Date(now);
     onRecordSession({
-      id: `fs-${Date.now()}`,
+      id: makeFocusSessionId(now),
       taskId: task.id,
       taskTitle: task.title,
-      mode,
+      mode: localMode,
       durationSeconds: total,
-      plannedSeconds: mode === "countdown" ? plannedSeconds : undefined,
-      completedAtIso: now.toISOString(),
-      completedLabel: label,
+      plannedSeconds: localMode === "countdown" ? plannedSeconds : undefined,
+      completedAtIso: nowDate.toISOString(),
+      completedLabel: formatCompletedLabel(nowDate),
       audience: "private",
     });
-    setStartedAtMs(null);
-    setRunning(false);
+    setLocalStartedAtMs(null);
+    setLocalRunning(false);
     setAccumulatedSeconds(0);
     setSavedNotice("Saved privately to session history.");
   };
 
-  const switchMode = (nextMode: FocusMode) => {
+  const handleSwitchMode = (nextMode: FocusMode, now: number) => {
     if (nextMode === mode) return;
-    setStartedAtMs(null);
-    setRunning(false);
-    setAccumulatedSeconds(0);
-    setMode(nextMode);
+    setNowMs(now);
     setSavedNotice(null);
+    if (isControlled) {
+      void onTimerStateChange?.(switchFocusModeState(timerState, nextMode, now));
+      return;
+    }
+    setLocalStartedAtMs(null);
+    setLocalRunning(false);
+    setAccumulatedSeconds(0);
+    setLocalMode(nextMode);
+  };
+
+  const handlePresetChange = (minutes: number, now: number) => {
+    setNowMs(now);
+    setSavedNotice(null);
+    if (isControlled) {
+      void onTimerStateChange?.(setFocusPresetMinutes(timerState, minutes, now));
+      return;
+    }
+    setLocalPresetMinutes(minutes);
+    setAccumulatedSeconds(0);
   };
 
   return (
@@ -163,28 +283,41 @@ export function FocusTimerStrip({
           </div>
         </div>
 
-        <button
-          type="button"
-          onPointerEnter={historyTrigger.triggerProps.onPointerEnter}
-          onFocus={historyTrigger.triggerProps.onFocus}
-          onClick={(event) => {
-            historyTrigger.triggerProps.onClick(event);
-            setHistoryOpen(true);
-          }}
-          className="inline-flex min-h-11 sm:min-h-9 items-center gap-2 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-[background-color,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.97] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
-        >
-          <ReactiveIcon
-            icon={History}
-            preset="rotate-once"
-            triggerCount={historyTrigger.triggerCount}
-            className="size-3.5"
-          />
-          <span className="inline-flex items-baseline gap-0.5 tabular-nums">
-            <span>History (</span>
-            <AnimatedNumber value={taskSessions.length} />
-            <span>)</span>
-          </span>
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onPointerEnter={historyTrigger.triggerProps.onPointerEnter}
+            onFocus={historyTrigger.triggerProps.onFocus}
+            onClick={(event) => {
+              historyTrigger.triggerProps.onClick(event);
+              setHistoryOpen(true);
+            }}
+            className="inline-flex min-h-11 sm:min-h-9 items-center gap-2 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-[background-color,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.97] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+          >
+            <ReactiveIcon
+              icon={History}
+              preset="rotate-once"
+              triggerCount={historyTrigger.triggerCount}
+              className="size-3.5"
+            />
+            <span className="inline-flex items-baseline gap-0.5 tabular-nums">
+              <span>History (</span>
+              <AnimatedNumber value={taskSessions.length} />
+              <span>)</span>
+            </span>
+          </button>
+
+          {onClose && (
+            <button
+              type="button"
+              aria-label="Close focus timer"
+              onClick={onClose}
+              className="inline-flex size-11 sm:size-9 shrink-0 items-center justify-center rounded-lg border border-border bg-background text-muted-foreground transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.95] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+            >
+              <X className="size-4" aria-hidden="true" />
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Mode toggle + countdown presets with sliding indicators */}
@@ -198,7 +331,7 @@ export function FocusTimerStrip({
                 type="button"
                 role="tab"
                 aria-selected={selected}
-                onClick={() => switchMode(tabMode)}
+                onClick={() => handleSwitchMode(tabMode, Date.now())}
                 className={cn(
                   "relative min-h-11 sm:min-h-9 rounded-sm px-3 text-xs font-medium capitalize transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
                   selected
@@ -242,10 +375,7 @@ export function FocusTimerStrip({
                     type="button"
                     aria-pressed={selected}
                     disabled={running}
-                    onClick={() => {
-                      setPresetMinutes(preset.minutes);
-                      setAccumulatedSeconds(0);
-                    }}
+                    onClick={() => handlePresetChange(preset.minutes, Date.now())}
                     className={cn(
                       "relative min-h-11 min-w-11 sm:min-h-9 rounded-md border border-border px-3 text-xs font-medium tabular-nums transition-colors disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
                       selected
@@ -360,6 +490,16 @@ export function FocusTimerStrip({
         )}
       </div>
 
+      {error && (
+        <div
+          role="alert"
+          className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive dark:border-destructive/40 dark:bg-destructive/15"
+        >
+          <AlertCircle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+          <span className="min-w-0 [overflow-wrap:anywhere]">{error}</span>
+        </div>
+      )}
+
       <AnimatePresence initial={false}>
         {savedNotice && (
           <motion.p
@@ -393,9 +533,12 @@ export function FocusTimerStrip({
         }
       >
         {taskSessions.length === 0 ? (
-          <p className="py-4 text-sm text-muted-foreground">
-            No saved sessions for this task yet. Start the countdown timer or stopwatch and save a session.
-          </p>
+          <EmptyState
+            variant="inbox-clear"
+            title="No saved sessions yet"
+            description="Start the countdown timer or stopwatch and save a session."
+            className="py-4"
+          />
         ) : (
           <ul className="divide-y divide-border rounded-lg border border-border bg-background">
             <AnimatePresence initial={false}>

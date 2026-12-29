@@ -3,6 +3,7 @@ import {
   addCivilMonths,
   buildTaskTree,
   countSubtreeNodes,
+  flattenTaskTreeForTable,
   formatTimeBlockRange,
   getCalendarHours,
   getMonthGridDates,
@@ -18,6 +19,7 @@ import {
   validCalendarSpan,
   validGroupByOption,
   validLayoutView,
+  validTableColumns,
   validViewKey,
   type WorkspaceLabel,
   type WorkspaceSection,
@@ -272,5 +274,37 @@ describe("calendar and view preference helpers", () => {
     expect(validCalendarSpan("week")).toBe(true);
     expect(validBoardGroupKey("priority:1")).toBe(true);
     expect(validBoardGroupKey("")).toBe(false);
+    expect(validLayoutView("table")).toBe(true);
+    expect(validTableColumns(["due", "duration", "priority"])).toBe(true);
+    expect(validTableColumns([])).toBe(true);
+    expect(validTableColumns(["due", "due"])).toBe(false);
+    expect(validTableColumns(["unknown"])).toBe(false);
+    expect(validTableColumns("due")).toBe(false);
+  });
+
+  it("flattens a four-level task tree for Table view with parent hints and direct subtask counts", () => {
+    const parentCompleted = makeTask({ id: "p0", title: "Archived parent", completed: true });
+    const l1 = makeTask({ id: "l1", title: "Root", parentId: "p0" });
+    const l2a = makeTask({ id: "l2a", title: "Child A", parentId: "l1", completed: true });
+    const l2b = makeTask({ id: "l2b", title: "Child B", parentId: "l1" });
+    const l3 = makeTask({ id: "l3", title: "Grandchild", parentId: "l2b" });
+    const l4 = makeTask({ id: "l4", title: "Leaf", parentId: "l3" });
+
+    const roots = buildTaskTree([l1, l2a, l2b, l3, l4], [parentCompleted, l1, l2a, l2b, l3, l4]);
+    const rows = flattenTaskTreeForTable(roots);
+
+    expect(rows.map((row) => ({
+      id: row.task.id,
+      depth: row.depth,
+      parentTitle: row.parentTitle,
+      subtaskCount: row.subtaskCount,
+      completedSubtaskCount: row.completedSubtaskCount,
+    }))).toEqual([
+      { id: "l1", depth: 0, parentTitle: "Archived parent", subtaskCount: 2, completedSubtaskCount: 1 },
+      { id: "l2a", depth: 1, parentTitle: "Root", subtaskCount: 0, completedSubtaskCount: 0 },
+      { id: "l2b", depth: 1, parentTitle: "Root", subtaskCount: 1, completedSubtaskCount: 0 },
+      { id: "l3", depth: 2, parentTitle: "Child B", subtaskCount: 1, completedSubtaskCount: 0 },
+      { id: "l4", depth: 3, parentTitle: "Grandchild", subtaskCount: 0, completedSubtaskCount: 0 },
+    ]);
   });
 });

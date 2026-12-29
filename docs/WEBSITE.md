@@ -1,6 +1,6 @@
 # Local website setup
 
-Use Node 24 and pnpm. Work from apps/web. No migration runs on startup. The owner applies [001](../apps/web/migrations/001-private-inbox.sql), [002](../apps/web/migrations/002-auth.sql), [003](../apps/web/migrations/003-private-links.sql), [004](../apps/web/migrations/004-projects.sql), [005](../apps/web/migrations/005-workspace.sql), [006](../apps/web/migrations/006-scheduling.sql), and [007](../apps/web/migrations/007-views-and-subtasks.sql) in order to a local SQLite file outside the checkout. Use a fresh disposable database for development. Never put an account database in a public directory.
+Use Node 24 and pnpm. Work from apps/web. No migration runs on startup. The owner applies [001](../apps/web/migrations/001-private-inbox.sql), [002](../apps/web/migrations/002-auth.sql), [003](../apps/web/migrations/003-private-links.sql), [004](../apps/web/migrations/004-projects.sql), [005](../apps/web/migrations/005-workspace.sql), [006](../apps/web/migrations/006-scheduling.sql), [007](../apps/web/migrations/007-views-and-subtasks.sql), and [008](../apps/web/migrations/008-table-and-focus.sql) in order to a local SQLite file outside the checkout. Use a fresh disposable database for development. Never put an account database in a public directory.
 
 Copy [.env.example](../apps/web/.env.example) to .env.local. Set the absolute database path, the exact site origin without a trailing slash and a unique random secret. Use HTTPS outside loopback. Run `pnpm dev` locally. The showcase remains at /design-system.
 
@@ -48,5 +48,13 @@ Migration 007 adds subtask parent version tracking, database triggers for same-p
 **Calendar** provides Day, Week, and Month views and built-in time-blocking over the same tasks without requiring an external calendar account. On phones, Calendar opens on Day with an unclipped date heading and keeps Week and Month readable without sideways clipping. Time-blocking a task updates its planned date and time while keeping any fixed deadline unchanged.
 
 **Subtasks** support up to four collapsible levels in List and Board. The server enforces same-project parenting and rejects cycles, depth above four levels, and cross-project moves that would expose a descendant containing restricted link text. On phones, subtasks offer focused branch navigation with a visible path back to parent levels.
+
+## Table view and focus timer
+
+Migration 008 adds remembered Table column selections (`table_columns_json`) on `user_view_preferences` and the owner-private `focus_sessions` table.
+
+**Table** is available in the view switcher across Today, Upcoming, Inbox, projects, and labels over the same task records as List, Board, and Calendar. The Task title column stays pinned while optional columns (Project, Section, Due date, Deadline, Estimate, Priority, and Labels) toggle through the Columns picker and scroll inside the table container without causing page-level horizontal overflow. Desktop rows support `ArrowDown`, `ArrowUp`, and `Enter` navigation; opening any row displays full details and actions in a modal on desktop or a bottom sheet on phones.
+
+**Focus Timer and Stopwatch** can be launched from task rows in List, Board, Table, or Task details. Active countdown (15, 25, or 45 minutes) and stopwatch start and pause timestamps persist locally in IndexedDB so page reloads and offline gaps do not drift or reset elapsed time. Completed sessions sync privately to the owning account and never appear to collaborators on shared tasks. If access to a shared project is revoked, the server trigger and client sync immediately clear any active timer targeting that project, drop queued focus writes for it, and unlink prior session references so they appear as **Unlinked task** in **Focus history**.
 
 See the [REST contract](openapi.yaml). The service uses database-backed per-minute limits shared across this small installation. It does not trust client forwarding headers. Before real users, test limits behind the home proxy and settle account recovery, retention, export, device cleanup, backups and restore reconciliation. Do not enable live use yet.

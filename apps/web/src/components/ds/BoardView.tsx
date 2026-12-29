@@ -12,6 +12,7 @@ import {
   Flag,
   FolderTree,
   Lock,
+  Timer,
   Users,
 } from "lucide-react";
 import {
@@ -52,6 +53,7 @@ export interface BoardViewProps {
   labelNameById: Map<string, string>;
   onToggleComplete: (grantId: string, task: WorkspaceTask) => void;
   onEdit: (grantId: string, task: WorkspaceTask) => void;
+  onStartFocus?: (grantId: string, task: WorkspaceTask) => void;
   emptyState?: ReactNode;
   className?: string;
 }
@@ -178,6 +180,7 @@ function BoardCardItem({
   onFocusBranch,
   onToggleComplete,
   onEdit,
+  onStartFocus,
 }: {
   node: BoardCardNode;
   visualDepth: number;
@@ -193,6 +196,7 @@ function BoardCardItem({
   onFocusBranch: (taskId: string) => void;
   onToggleComplete: (grantId: string, task: WorkspaceTask) => void;
   onEdit: (grantId: string, task: WorkspaceTask) => void;
+  onStartFocus?: (grantId: string, task: WorkspaceTask) => void;
 }) {
   const reduced = useIconReducedMotion();
   const { task } = node;
@@ -440,14 +444,27 @@ function BoardCardItem({
                 </span>
               )}
 
-              <button
-                type="button"
-                aria-label={`Edit ${task.title}`}
-                onClick={() => onEdit(node.grantId, task)}
-                className="ml-auto inline-flex min-h-11 sm:min-h-9 items-center rounded-md px-2.5 text-xs font-medium text-muted-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
-              >
-                Edit
-              </button>
+              <div className="ml-auto flex items-center gap-1">
+                {onStartFocus && (
+                  <button
+                    type="button"
+                    aria-label={`Start focus for ${task.title}`}
+                    onClick={() => onStartFocus(node.grantId, task)}
+                    className="inline-flex min-h-11 sm:min-h-9 items-center gap-1 rounded-md px-2.5 text-xs font-medium text-muted-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+                  >
+                    <Timer className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>Focus</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  aria-label={`Edit ${task.title}`}
+                  onClick={() => onEdit(node.grantId, task)}
+                  className="inline-flex min-h-11 sm:min-h-9 items-center rounded-md px-2.5 text-xs font-medium text-muted-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+                >
+                  Edit
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -481,6 +498,7 @@ function BoardCardItem({
                   onFocusBranch={onFocusBranch}
                   onToggleComplete={onToggleComplete}
                   onEdit={onEdit}
+                  onStartFocus={onStartFocus}
                 />
               ))}
             </motion.div>
@@ -507,6 +525,7 @@ export function BoardView({
   labelNameById,
   onToggleComplete,
   onEdit,
+  onStartFocus,
   emptyState,
   className,
 }: BoardViewProps) {
@@ -647,6 +666,7 @@ export function BoardView({
             onFocusBranch={handleFocusBranch}
             onToggleComplete={onToggleComplete}
             onEdit={onEdit}
+            onStartFocus={onStartFocus}
           />
         </div>
       </div>
@@ -772,6 +792,7 @@ export function BoardView({
                       onFocusBranch={handleFocusBranch}
                       onToggleComplete={onToggleComplete}
                       onEdit={onEdit}
+                      onStartFocus={onStartFocus}
                     />
                   ))}
                 </div>
@@ -825,6 +846,7 @@ export function BoardView({
                     onFocusBranch={handleFocusBranch}
                     onToggleComplete={onToggleComplete}
                     onEdit={onEdit}
+                    onStartFocus={onStartFocus}
                   />
                 ))}
               </div>

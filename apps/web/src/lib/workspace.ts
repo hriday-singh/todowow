@@ -1,21 +1,28 @@
 import {
   advanceOccurrence,
+  validActiveFocusTimerState,
   validBoardGroupKey,
   validCalendarSpan,
   validCivilDate,
   validDurationMinutes,
+  validFocusDurationSeconds,
+  validFocusMode,
   validGroupByOption,
   validInboxText,
+  validIsoTimestamp,
   validLabelColor,
   validLayoutView,
   validPriority,
   validPrivateUrls,
   validRecurrenceSpec,
   validSharedTitle,
+  validTableColumns,
   validTaskReminders,
   validTimeZone,
   validViewKey,
   validWallTime,
+  validWorkspaceFocusSession,
+  type ActiveFocusTimerState,
   type InboxScope,
   type ProjectScope,
   type RecurrenceSpec,
@@ -23,6 +30,7 @@ import {
   type TaskScheduleInput,
   type WorkspaceConflictDraft,
   type WorkspaceConflictField,
+  type WorkspaceFocusSession,
   type WorkspaceLabel,
   type WorkspaceOperation,
   type WorkspaceProjectGrant,
@@ -61,11 +69,19 @@ export interface LocalWorkspaceProject extends WorkspaceProjectGrant {
   conflicts: Record<string, WorkspaceConflictDraft>;
 }
 
+export interface PendingFocusSessionEntry {
+  grantId: string;
+  operation: Extract<WorkspaceOperation, { kind: "focus.recordSession" }>;
+}
+
 export interface WorkspaceMetaState {
   personalLabels: WorkspaceLabel[];
   accountPending: WorkspaceOperation[];
   inboxDraft: string;
   viewPreferences: Record<string, WorkspaceViewPreference>;
+  focusSessions: WorkspaceFocusSession[];
+  focusPending: PendingFocusSessionEntry[];
+  activeFocusTimer: ActiveFocusTimerState | null;
 }
 
 export type WorkspaceSyncErrorKind = "session" | "revoked" | "blocked" | "offline";
@@ -87,7 +103,10 @@ type MetaRow =
   | { key: "personalLabels"; value: WorkspaceLabel[] }
   | { key: "accountPending"; value: WorkspaceOperation[] }
   | { key: "inboxDraft"; value: string }
-  | { key: "viewPreferences"; value: Record<string, WorkspaceViewPreference> };
+  | { key: "viewPreferences"; value: Record<string, WorkspaceViewPreference> }
+  | { key: "focusSessions"; value: WorkspaceFocusSession[] }
+  | { key: "focusPending"; value: PendingFocusSessionEntry[] }
+  | { key: "activeFocusTimer"; value: ActiveFocusTimerState | null };
 
 const PROJECT_KINDS = new Set<WorkspaceProjectKind>(["inbox", "personal", "restricted", "team"]);
 const CONFLICT_FIELDS = new Set<WorkspaceConflictField>([
@@ -182,7 +201,42 @@ function validViewPreference(row: unknown): row is WorkspaceViewPreference {
     validLayoutView(pref.layout) &&
     validGroupByOption(pref.groupBy) &&
     (pref.calendarSpan === null || validCalendarSpan(pref.calendarSpan)) &&
-    (pref.boardGroupKey === null || validBoardGroupKey(pref.boardGroupKey))
+    (pref.boardGroupKey === null || validBoardGroupKey(pref.boardGroupKey)) &&
+    (pref.tableColumns === undefined ||
+      pref.tableColumns === null ||
+      validTableColumns(pref.tableColumns))
+  );
+}
+
+function validFocusSessionOp(
+  row: unknown,
+): row is Extract<WorkspaceOperation, { kind: "focus.recordSession" }> {
+  if (!row || typeof row !== "object") return false;
+  const op = row as Partial<Extract<WorkspaceOperation, { kind: "focus.recordSession" }>>;
+  if (op.kind !== "focus.recordSession") return false;
+  if (typeof op.id !== "string" || op.id.length === 0) return false;
+  if (typeof op.sessionId !== "string" || op.sessionId.length === 0) return false;
+  if (typeof op.taskId !== "string" || op.taskId.length === 0) return false;
+  if (typeof op.projectId !== "string" || op.projectId.length === 0) return false;
+  if (!validFocusMode(op.mode)) return false;
+  if (!validIsoTimestamp(op.startedAt) || !validIsoTimestamp(op.completedAt)) return false;
+  if (Date.parse(op.startedAt) > Date.parse(op.completedAt)) return false;
+  if (!validFocusDurationSeconds(op.durationSeconds)) return false;
+  if (op.mode === "countdown") {
+    if (!validFocusDurationSeconds(op.plannedSeconds)) return false;
+  } else if (op.plannedSeconds !== null) {
+    return false;
+  }
+  return true;
+}
+
+function validPendingFocusSessionEntry(row: unknown): row is PendingFocusSessionEntry {
+  if (!row || typeof row !== "object") return false;
+  const entry = row as Partial<PendingFocusSessionEntry>;
+  return (
+    typeof entry.grantId === "string" &&
+    entry.grantId.length > 0 &&
+    validFocusSessionOp(entry.operation)
   );
 }
 
@@ -313,6 +367,33 @@ async function fetchViewPreferences(scope: InboxScope): Promise<WorkspaceViewPre
     throw new WorkspaceSyncError("blocked");
   }
   return payload.preferences;
+}
+
+async function fetchFocusSessions(scope: InboxScope): Promise<WorkspaceFocusSession[]> {
+  const rows: WorkspaceFocusSession[] = [];
+  let after: string | null = null;
+  for (;;) {
+    const page = (await post("focus-sessions", { scope, after })) as {
+      sessions?: unknown;
+      more?: unknown;
+    };
+    if (
+      !Array.isArray(page?.sessions) ||
+      typeof page.more !== "boolean" ||
+      page.sessions.length > PAGE_LIMIT ||
+      (page.more && page.sessions.length === 0)
+    ) {
+      throw new WorkspaceSyncError("blocked");
+    }
+    for (const item of page.sessions) {
+      if (!validWorkspaceFocusSession(item) || item.id <= (after ?? "")) {
+        throw new WorkspaceSyncError("blocked");
+      }
+      rows.push(item);
+      after = item.id;
+    }
+    if (!page.more) return rows;
+  }
 }
 
 async function fetchSnapshot(scope: ProjectScope, kind: WorkspaceProjectKind) {
@@ -876,6 +957,38 @@ export function visibleWorkspaceTasks(
   return [...tasks.values()].filter(task => !task.deleted && (includeCompleted || !task.completed));
 }
 
+export function visibleFocusSessions(
+  meta: Pick<WorkspaceMetaState, "focusSessions" | "focusPending">,
+): WorkspaceFocusSession[] {
+  const byId = new Map<string, WorkspaceFocusSession>();
+  for (const session of meta.focusSessions) {
+    byId.set(session.id, session);
+  }
+  for (const entry of meta.focusPending) {
+    const op = entry.operation;
+    if (byId.has(op.sessionId)) continue;
+    byId.set(op.sessionId, {
+      id: op.sessionId,
+      taskId: op.taskId,
+      projectId: op.projectId,
+      mode: op.mode,
+      startedAt: op.startedAt,
+      completedAt: op.completedAt,
+      durationSeconds: op.durationSeconds,
+      plannedSeconds: op.plannedSeconds,
+    });
+  }
+  return [...byId.values()].sort((a, b) => {
+    if (a.completedAt !== b.completedAt) {
+      return a.completedAt < b.completedAt ? 1 : -1;
+    }
+    if (a.id !== b.id) {
+      return a.id < b.id ? 1 : -1;
+    }
+    return 0;
+  });
+}
+
 export function sortWorkspaceProjects(projects: LocalWorkspaceProject[]): LocalWorkspaceProject[] {
   return [...projects].sort((a, b) => {
     const aInbox = a.kind === "inbox" ? 0 : 1;
@@ -952,6 +1065,62 @@ function purgeProjectViewPreferences(
   return changed;
 }
 
+function purgeProjectFocusState(
+  meta: WorkspaceMetaState,
+  project: LocalWorkspaceProject,
+): boolean {
+  const taskIds = new Set<string>();
+  for (const task of project.tasks) {
+    taskIds.add(task.id);
+  }
+  for (const op of project.pending) {
+    if ("taskId" in op && typeof op.taskId === "string" && op.taskId.length > 0) {
+      taskIds.add(op.taskId);
+    }
+  }
+
+  let changed = false;
+
+  const nextPending = meta.focusPending.filter(
+    entry =>
+      entry.grantId !== project.grantId &&
+      entry.operation.projectId !== project.projectId &&
+      !taskIds.has(entry.operation.taskId),
+  );
+  if (nextPending.length !== meta.focusPending.length) {
+    meta.focusPending = nextPending;
+    changed = true;
+  }
+
+  let sessionsChanged = false;
+  const nextSessions = meta.focusSessions.map(session => {
+    if (
+      session.projectId === project.projectId ||
+      (session.taskId !== null && taskIds.has(session.taskId))
+    ) {
+      sessionsChanged = true;
+      return { ...session, taskId: null, projectId: null };
+    }
+    return session;
+  });
+  if (sessionsChanged) {
+    meta.focusSessions = nextSessions;
+    changed = true;
+  }
+
+  if (
+    meta.activeFocusTimer &&
+    (meta.activeFocusTimer.grantId === project.grantId ||
+      meta.activeFocusTimer.projectId === project.projectId ||
+      taskIds.has(meta.activeFocusTimer.taskId))
+  ) {
+    meta.activeFocusTimer = null;
+    changed = true;
+  }
+
+  return changed;
+}
+
 function referencesAnyLabel(op: WorkspaceOperation, labelIds: Set<string>): boolean {
   if (labelIds.size === 0) return false;
   if (op.kind === "task.create" && op.labelIds?.some(id => labelIds.has(id))) return true;
@@ -988,6 +1157,7 @@ function projectOpMatchesProject(op: WorkspaceOperation, projectId: string): boo
   if (op.kind === "label.update") return true;
   if (op.kind === "label.create") return op.projectId === projectId;
   if (op.kind === "view.setPreference") return false;
+  if (op.kind === "focus.recordSession") return false;
   return op.projectId === projectId;
 }
 
@@ -1058,6 +1228,9 @@ export async function openWorkspace(scope: InboxScope) {
       accountPending: [],
       inboxDraft: "",
       viewPreferences: {},
+      focusSessions: [],
+      focusPending: [],
+      activeFocusTimer: null,
     };
     for (const row of rows) {
       if (row.key === "personalLabels" && Array.isArray(row.value)) {
@@ -1073,6 +1246,13 @@ export async function openWorkspace(scope: InboxScope) {
         !Array.isArray(row.value)
       ) {
         state.viewPreferences = row.value;
+      } else if (row.key === "focusSessions" && Array.isArray(row.value)) {
+        state.focusSessions = row.value.filter(validWorkspaceFocusSession);
+      } else if (row.key === "focusPending" && Array.isArray(row.value)) {
+        state.focusPending = row.value.filter(validPendingFocusSessionEntry);
+      } else if (row.key === "activeFocusTimer") {
+        state.activeFocusTimer =
+          row.value !== null && validActiveFocusTimerState(row.value) ? row.value : null;
       }
     }
     return state;
@@ -1083,6 +1263,9 @@ export async function openWorkspace(scope: InboxScope) {
     await read(metaStore.put({ key: "accountPending", value: state.accountPending } satisfies MetaRow));
     await read(metaStore.put({ key: "inboxDraft", value: state.inboxDraft } satisfies MetaRow));
     await read(metaStore.put({ key: "viewPreferences", value: state.viewPreferences } satisfies MetaRow));
+    await read(metaStore.put({ key: "focusSessions", value: state.focusSessions } satisfies MetaRow));
+    await read(metaStore.put({ key: "focusPending", value: state.focusPending } satisfies MetaRow));
+    await read(metaStore.put({ key: "activeFocusTimer", value: state.activeFocusTimer } satisfies MetaRow));
   }
 
   async function getState(): Promise<{ projects: LocalWorkspaceProject[]; meta: WorkspaceMetaState }> {
@@ -1157,26 +1340,86 @@ export async function openWorkspace(scope: InboxScope) {
     if (!validViewPreference(pref)) {
       throw new Error("Invalid view preference.");
     }
-    const op: WorkspaceOperation = {
-      id: crypto.randomUUID(),
-      kind: "view.setPreference",
-      viewKey: pref.viewKey,
-      layout: pref.layout,
-      groupBy: pref.groupBy,
-      calendarSpan: pref.calendarSpan,
-      boardGroupKey: pref.boardGroupKey,
-    };
     const nextMeta = await transaction(["meta"], "readwrite", async tx => {
       const metaStore = tx.objectStore("meta");
       const meta = await readMetaFromTx(metaStore);
+      const existingPref = meta.viewPreferences[pref.viewKey];
+      const nextTableColumns =
+        pref.tableColumns !== undefined ? pref.tableColumns : existingPref?.tableColumns;
+      const op: WorkspaceOperation = {
+        id: crypto.randomUUID(),
+        kind: "view.setPreference",
+        viewKey: pref.viewKey,
+        layout: pref.layout,
+        groupBy: pref.groupBy,
+        calendarSpan: pref.calendarSpan,
+        boardGroupKey: pref.boardGroupKey,
+        ...(pref.tableColumns !== undefined
+          ? { tableColumns: pref.tableColumns === null ? null : [...pref.tableColumns] }
+          : {}),
+      };
       const filtered = meta.accountPending.filter(
         existing => !(existing.kind === "view.setPreference" && existing.viewKey === pref.viewKey),
       );
       meta.accountPending = [...filtered, op];
       meta.viewPreferences = {
         ...meta.viewPreferences,
-        [pref.viewKey]: { ...pref },
+        [pref.viewKey]: {
+          viewKey: pref.viewKey,
+          layout: pref.layout,
+          groupBy: pref.groupBy,
+          calendarSpan: pref.calendarSpan,
+          boardGroupKey: pref.boardGroupKey,
+          ...(nextTableColumns !== undefined
+            ? { tableColumns: nextTableColumns === null ? null : [...nextTableColumns] }
+            : {}),
+        },
       };
+      await writeMetaToTx(metaStore, meta);
+      return meta;
+    });
+    broadcast({ type: "changed" });
+    return nextMeta;
+  }
+
+  async function saveActiveFocusTimer(
+    state: ActiveFocusTimerState | null,
+  ): Promise<WorkspaceMetaState> {
+    if (state !== null && !validActiveFocusTimerState(state)) {
+      throw new Error("Invalid focus timer state.");
+    }
+    const nextMeta = await transaction(["meta"], "readwrite", async tx => {
+      const metaStore = tx.objectStore("meta");
+      const meta = await readMetaFromTx(metaStore);
+      meta.activeFocusTimer = state ? { ...state } : null;
+      await writeMetaToTx(metaStore, meta);
+      return meta;
+    });
+    broadcast({ type: "changed" });
+    return nextMeta;
+  }
+
+  async function enqueueFocusSession(
+    grantId: string,
+    op: Extract<WorkspaceOperation, { kind: "focus.recordSession" }>,
+    nextTimerState: ActiveFocusTimerState | null,
+  ): Promise<WorkspaceMetaState> {
+    if (!grantId || !validFocusSessionOp(op)) {
+      throw new Error("Invalid focus session.");
+    }
+    if (nextTimerState !== null && !validActiveFocusTimerState(nextTimerState)) {
+      throw new Error("Invalid focus timer state.");
+    }
+    const nextMeta = await transaction(["projects", "meta"], "readwrite", async tx => {
+      const projectsStore = tx.objectStore("projects");
+      const metaStore = tx.objectStore("meta");
+      const project = (await read(projectsStore.get(grantId))) as LocalWorkspaceProject | undefined;
+      if (!project || project.projectId !== op.projectId) {
+        throw new WorkspaceSyncError("revoked");
+      }
+      const meta = await readMetaFromTx(metaStore);
+      meta.focusPending = [...meta.focusPending, { grantId, operation: { ...op } }];
+      meta.activeFocusTimer = nextTimerState ? { ...nextTimerState } : null;
       await writeMetaToTx(metaStore, meta);
       return meta;
     });
@@ -1405,6 +1648,8 @@ export async function openWorkspace(scope: InboxScope) {
     projects: LocalWorkspaceProject[];
     personalLabels: WorkspaceLabel[];
     viewPreferences: Record<string, WorkspaceViewPreference>;
+    focusSessions: WorkspaceFocusSession[];
+    activeFocusTimer: ActiveFocusTimerState | null;
     removed: string[];
   }> {
     const grants = await fetchGrants(scope);
@@ -1423,8 +1668,12 @@ export async function openWorkspace(scope: InboxScope) {
           const revoked = (await read(projectsStore.get(rawKey))) as
             | LocalWorkspaceProject
             | undefined;
-          if (revoked && purgeProjectViewPreferences(meta, revoked)) {
-            metaChanged = true;
+          if (revoked) {
+            const prefsPurged = purgeProjectViewPreferences(meta, revoked);
+            const focusPurged = purgeProjectFocusState(meta, revoked);
+            if (prefsPurged || focusPurged) {
+              metaChanged = true;
+            }
           }
           await read(projectsStore.delete(rawKey));
           removed.push(key);
@@ -1456,29 +1705,41 @@ export async function openWorkspace(scope: InboxScope) {
         projects: sortWorkspaceProjects(allProjects),
         personalLabels: meta.personalLabels,
         viewPreferences: meta.viewPreferences,
+        focusSessions: visibleFocusSessions(meta),
+        activeFocusTimer: meta.activeFocusTimer,
         removed,
       };
     });
   }
 
-  async function removeRevokedGrant(
-    grantId: string,
-  ): Promise<Record<string, WorkspaceViewPreference>> {
-    const nextViewPreferences = await transaction(["projects", "meta"], "readwrite", async tx => {
+  async function removeRevokedGrant(grantId: string): Promise<{
+    viewPreferences: Record<string, WorkspaceViewPreference>;
+    focusSessions: WorkspaceFocusSession[];
+    activeFocusTimer: ActiveFocusTimerState | null;
+  }> {
+    const result = await transaction(["projects", "meta"], "readwrite", async tx => {
       const projectsStore = tx.objectStore("projects");
       const metaStore = tx.objectStore("meta");
       const revoked = (await read(projectsStore.get(grantId))) as
         | LocalWorkspaceProject
         | undefined;
       const meta = await readMetaFromTx(metaStore);
-      if (revoked && purgeProjectViewPreferences(meta, revoked)) {
-        await writeMetaToTx(metaStore, meta);
+      if (revoked) {
+        const prefsPurged = purgeProjectViewPreferences(meta, revoked);
+        const focusPurged = purgeProjectFocusState(meta, revoked);
+        if (prefsPurged || focusPurged) {
+          await writeMetaToTx(metaStore, meta);
+        }
       }
       await read(projectsStore.delete(grantId));
-      return meta.viewPreferences;
+      return {
+        viewPreferences: meta.viewPreferences,
+        focusSessions: visibleFocusSessions(meta),
+        activeFocusTimer: meta.activeFocusTimer,
+      };
     });
     broadcast({ type: "revoked", grantIds: [grantId] });
-    return nextViewPreferences;
+    return result;
   }
 
   async function refreshProject(
@@ -1555,6 +1816,8 @@ export async function openWorkspace(scope: InboxScope) {
       projects: LocalWorkspaceProject[],
       personalLabels: WorkspaceLabel[],
       viewPreferences: Record<string, WorkspaceViewPreference>,
+      focusSessions?: WorkspaceFocusSession[],
+      activeFocusTimer?: ActiveFocusTimerState | null,
     ) => void,
     active: () => boolean,
   ): Promise<void> {
@@ -1572,7 +1835,15 @@ export async function openWorkspace(scope: InboxScope) {
       let currentProjects = reconciled.projects;
       let currentLabels = reconciled.personalLabels;
       let currentViewPreferences = reconciled.viewPreferences;
-      display(currentProjects, currentLabels, currentViewPreferences);
+      let currentFocusSessions = reconciled.focusSessions;
+      let currentActiveFocusTimer = reconciled.activeFocusTimer;
+      display(
+        currentProjects,
+        currentLabels,
+        currentViewPreferences,
+        currentFocusSessions,
+        currentActiveFocusTimer,
+      );
 
       let failure: unknown;
 
@@ -1699,10 +1970,21 @@ export async function openWorkspace(scope: InboxScope) {
             }
           } catch (error) {
             if (error instanceof WorkspaceSyncError && error.message === "revoked") {
-              currentViewPreferences = await removeRevokedGrant(project.grantId);
+              const revokedResult = await removeRevokedGrant(project.grantId);
+              currentViewPreferences = revokedResult.viewPreferences;
+              currentFocusSessions = revokedResult.focusSessions;
+              currentActiveFocusTimer = revokedResult.activeFocusTimer;
               removedSet.add(project.grantId);
               currentProjects = currentProjects.filter(row => !removedSet.has(row.grantId));
-              if (active()) display(currentProjects, currentLabels, currentViewPreferences);
+              if (active()) {
+                display(
+                  currentProjects,
+                  currentLabels,
+                  currentViewPreferences,
+                  currentFocusSessions,
+                  currentActiveFocusTimer,
+                );
+              }
             } else if (error instanceof WorkspaceSyncError && error.message === "session") {
               throw error;
             } else {
@@ -1720,6 +2002,102 @@ export async function openWorkspace(scope: InboxScope) {
         await runProjectPass(refreshedState.projects.filter(p => needsTargetRefresh.has(p.grantId)));
       }
 
+      if (!active()) return;
+
+      // 5. Flush pending focus sessions after project operations and task creation.
+      const focusState = await getState();
+      const focusUnsentProjectIds = getPendingCreateProjectIds(focusState.meta.accountPending);
+      const focusUnsentTaskIds = new Set<string>();
+      const projectByGrant = new Map<string, LocalWorkspaceProject>();
+      for (const project of focusState.projects) {
+        if (!removedSet.has(project.grantId)) {
+          projectByGrant.set(project.grantId, project);
+        }
+        for (const op of project.pending) {
+          if (op.kind === "task.create") {
+            focusUnsentTaskIds.add(op.taskId);
+          }
+        }
+      }
+
+      const sentFocusOpIds = new Set<string>();
+      const droppedFocusOpIds = new Set<string>();
+
+      for (const entry of focusState.meta.focusPending) {
+        if (!active()) return;
+        const targetProject = projectByGrant.get(entry.grantId);
+        if (removedSet.has(entry.grantId) || !targetProject) {
+          droppedFocusOpIds.add(entry.operation.id);
+          continue;
+        }
+        if (
+          focusUnsentProjectIds.has(entry.operation.projectId) ||
+          focusUnsentTaskIds.has(entry.operation.taskId)
+        ) {
+          continue;
+        }
+        const targetScope: ProjectScope = {
+          ...scope,
+          projectId: entry.operation.projectId,
+          grantId: entry.grantId,
+        };
+        try {
+          const raw = await post("operations", { scope: targetScope, operation: entry.operation });
+          verifyReceipt(raw, entry.operation.id);
+          sentFocusOpIds.add(entry.operation.id);
+        } catch (error) {
+          if (error instanceof WorkspaceSyncError && error.message === "revoked") {
+            const revokedResult = await removeRevokedGrant(entry.grantId);
+            removedSet.add(entry.grantId);
+            projectByGrant.delete(entry.grantId);
+            currentProjects = currentProjects.filter(row => !removedSet.has(row.grantId));
+            currentViewPreferences = revokedResult.viewPreferences;
+            currentFocusSessions = revokedResult.focusSessions;
+            currentActiveFocusTimer = revokedResult.activeFocusTimer;
+            droppedFocusOpIds.add(entry.operation.id);
+            if (active()) {
+              display(
+                currentProjects,
+                currentLabels,
+                currentViewPreferences,
+                currentFocusSessions,
+                currentActiveFocusTimer,
+              );
+            }
+          } else if (error instanceof WorkspaceSyncError && error.message === "session") {
+            throw error;
+          } else {
+            failure ??= error;
+            break;
+          }
+        }
+      }
+
+      if (sentFocusOpIds.size > 0 || droppedFocusOpIds.size > 0) {
+        const updatedFocusMeta = await updateMeta(meta => {
+          meta.focusPending = meta.focusPending.filter(
+            entry =>
+              !sentFocusOpIds.has(entry.operation.id) && !droppedFocusOpIds.has(entry.operation.id),
+          );
+        });
+        currentFocusSessions = visibleFocusSessions(updatedFocusMeta);
+        currentActiveFocusTimer = updatedFocusMeta.activeFocusTimer;
+      }
+
+      if (!active()) return;
+
+      try {
+        const freshFocusSessions = await fetchFocusSessions(scope);
+        const savedMeta = await updateMeta(meta => {
+          meta.focusSessions = freshFocusSessions;
+        });
+        currentFocusSessions = visibleFocusSessions(savedMeta);
+        currentActiveFocusTimer = savedMeta.activeFocusTimer;
+      } catch (error) {
+        if (error instanceof WorkspaceSyncError && error.message === "session") throw error;
+        failure ??= error;
+      }
+
       if (active()) {
         const finalState = await getState();
         if (active()) {
@@ -1727,6 +2105,8 @@ export async function openWorkspace(scope: InboxScope) {
             finalState.projects,
             finalState.meta.personalLabels,
             finalState.meta.viewPreferences,
+            visibleFocusSessions(finalState.meta),
+            finalState.meta.activeFocusTimer,
           );
         }
       }
@@ -1742,6 +2122,8 @@ export async function openWorkspace(scope: InboxScope) {
     updateMeta,
     enqueueAccountOp,
     enqueueViewPreference,
+    saveActiveFocusTimer,
+    enqueueFocusSession,
     enqueueProjectOp,
     captureInbox,
     sync,

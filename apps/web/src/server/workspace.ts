@@ -13,8 +13,11 @@ import {
   validCivilDate,
   validDescription,
   validDurationMinutes,
+  validFocusDurationSeconds,
+  validFocusMode,
   validGroupByOption,
   validInboxText,
+  validIsoTimestamp,
   validLabelColor,
   validLayoutView,
   validPlainName,
@@ -22,6 +25,7 @@ import {
   validPrivateUrls,
   validRecurrenceSpec,
   validSharedTitle,
+  validTableColumns,
   validTaskReminders,
   validTimeZone,
   validViewKey,
@@ -31,10 +35,12 @@ import {
   type Priority,
   type ProjectScope,
   type RecurrenceSpec,
+  type TableColumnKey,
   type TaskReminder,
   type TaskScheduleInput,
   type VersionedField,
   type WorkspaceConflictField,
+  type WorkspaceFocusSession,
   type WorkspaceLabel,
   type WorkspaceOperation,
   type WorkspaceProjectGrant,
@@ -749,7 +755,16 @@ function parseOperation(input: unknown): WorkspaceOperation {
     }
 
     case "view.setPreference": {
-      if (!hasExactKeys(input, ["id", "kind", "viewKey", "layout", "groupBy", "calendarSpan", "boardGroupKey"])) {
+      if (!hasOnlyKeys(input, ["id", "kind", "viewKey", "layout", "groupBy", "calendarSpan", "boardGroupKey", "tableColumns"])) {
+        throw new Error("Invalid");
+      }
+      if (
+        !Object.hasOwn(input, "viewKey") ||
+        !Object.hasOwn(input, "layout") ||
+        !Object.hasOwn(input, "groupBy") ||
+        !Object.hasOwn(input, "calendarSpan") ||
+        !Object.hasOwn(input, "boardGroupKey")
+      ) {
         throw new Error("Invalid");
       }
       if (
@@ -761,7 +776,7 @@ function parseOperation(input: unknown): WorkspaceOperation {
       ) {
         throw new Error("Invalid");
       }
-      return {
+      const op: Extract<WorkspaceOperation, { kind: "view.setPreference" }> = {
         id,
         kind,
         viewKey: input.viewKey,
@@ -769,6 +784,57 @@ function parseOperation(input: unknown): WorkspaceOperation {
         groupBy: input.groupBy,
         calendarSpan: input.calendarSpan,
         boardGroupKey: input.boardGroupKey,
+      };
+      if (Object.hasOwn(input, "tableColumns")) {
+        if (input.tableColumns !== null && !validTableColumns(input.tableColumns)) {
+          throw new Error("Invalid");
+        }
+        op.tableColumns = input.tableColumns === null ? null : [...input.tableColumns];
+      }
+      return op;
+    }
+
+    case "focus.recordSession": {
+      if (!hasExactKeys(input, [
+        "id", "kind", "sessionId", "taskId", "projectId", "mode",
+        "startedAt", "completedAt", "durationSeconds", "plannedSeconds",
+      ])) {
+        throw new Error("Invalid");
+      }
+      if (!isUuid(input.sessionId) || !isUuid(input.taskId) || !isUuid(input.projectId)) {
+        throw new Error("Invalid");
+      }
+      if (!validFocusMode(input.mode)) {
+        throw new Error("Invalid");
+      }
+      if (
+        !validIsoTimestamp(input.startedAt) ||
+        !validIsoTimestamp(input.completedAt) ||
+        Date.parse(input.startedAt) > Date.parse(input.completedAt)
+      ) {
+        throw new Error("Invalid");
+      }
+      if (!validFocusDurationSeconds(input.durationSeconds)) {
+        throw new Error("Invalid");
+      }
+      if (input.mode === "countdown") {
+        if (!validFocusDurationSeconds(input.plannedSeconds)) {
+          throw new Error("Invalid");
+        }
+      } else if (input.plannedSeconds !== null) {
+        throw new Error("Invalid");
+      }
+      return {
+        id,
+        kind,
+        sessionId: input.sessionId,
+        taskId: input.taskId,
+        projectId: input.projectId,
+        mode: input.mode,
+        startedAt: input.startedAt,
+        completedAt: input.completedAt,
+        durationSeconds: input.durationSeconds,
+        plannedSeconds: input.plannedSeconds,
       };
     }
 
@@ -1011,7 +1077,7 @@ export function listViewPreferences(
   try {
     checkInboxScope(db, actor, scope);
     const rows = db.prepare(`
-      SELECT view_key, layout, group_by, calendar_span, board_group_key
+      SELECT view_key, layout, group_by, calendar_span, board_group_key, table_columns_json
       FROM user_view_preferences
       WHERE user_id = ?
       ORDER BY view_key ASC
@@ -1021,7 +1087,7 @@ export function listViewPreferences(
     for (const row of rows) {
       const viewKey = String(row.view_key);
       if (!hasViewKeyAccess(db, actor, viewKey)) continue;
-      preferences.push({
+      const pref: WorkspaceViewPreference = {
         viewKey,
         layout: String(row.layout) as WorkspaceViewPreference["layout"],
         groupBy: String(row.group_by) as WorkspaceViewPreference["groupBy"],
@@ -1029,11 +1095,78 @@ export function listViewPreferences(
           ? null
           : (String(row.calendar_span) as WorkspaceViewPreference["calendarSpan"]),
         boardGroupKey: row.board_group_key === null ? null : String(row.board_group_key),
-      });
+      };
+      if (row.table_columns_json !== null && row.table_columns_json !== undefined) {
+        pref.tableColumns = JSON.parse(String(row.table_columns_json)) as TableColumnKey[];
+      }
+      preferences.push(pref);
     }
 
     db.exec("COMMIT");
     return { preferences };
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+export function listFocusSessions(
+  db: DatabaseSync,
+  actor: string,
+  scope: InboxScope,
+  after: string | null,
+): { sessions: WorkspaceFocusSession[]; more: boolean } {
+  db.exec("BEGIN");
+  try {
+    checkInboxScope(db, actor, scope);
+    const rows = db.prepare(`
+      SELECT
+        fs.id,
+        fs.task_id,
+        fs.project_id,
+        fs.mode,
+        fs.started_at,
+        fs.completed_at,
+        fs.duration_seconds,
+        fs.planned_seconds,
+        CASE
+          WHEN fs.task_id IS NOT NULL
+            AND fs.project_id IS NOT NULL
+            AND EXISTS (
+              SELECT 1 FROM project_grants g
+              WHERE g.user_id = fs.owner_id AND g.project_id = fs.project_id
+            )
+            AND EXISTS (
+              SELECT 1 FROM tasks t
+              WHERE t.id = fs.task_id AND t.project_id = fs.project_id
+            )
+          THEN 1
+          ELSE 0
+        END AS has_access
+      FROM focus_sessions fs
+      WHERE fs.owner_id = ? AND fs.id > ?
+      ORDER BY fs.id ASC
+      LIMIT ?
+    `).all(actor, after ?? "", pageSize + 1) as Array<Record<string, unknown>>;
+
+    db.exec("COMMIT");
+    const page = rows.slice(0, pageSize);
+    return {
+      sessions: page.map(row => {
+        const hasAccess = Number(row.has_access) === 1 && row.task_id !== null && row.project_id !== null;
+        return {
+          id: String(row.id),
+          taskId: hasAccess ? String(row.task_id) : null,
+          projectId: hasAccess ? String(row.project_id) : null,
+          mode: String(row.mode) as WorkspaceFocusSession["mode"],
+          startedAt: String(row.started_at),
+          completedAt: String(row.completed_at),
+          durationSeconds: Number(row.duration_seconds),
+          plannedSeconds: row.planned_seconds === null ? null : Number(row.planned_seconds),
+        };
+      }),
+      more: rows.length > page.length,
+    };
   } catch (error) {
     db.exec("ROLLBACK");
     throw error;
@@ -2177,8 +2310,28 @@ export function applyWorkspaceOperation(
             WHERE task_id = ?
               AND label_id IN (SELECT id FROM labels WHERE project_id IS NOT NULL)
           `);
+          const updateFocusSessions = db.prepare(`
+            UPDATE focus_sessions
+            SET
+              task_id = CASE
+                WHEN EXISTS (
+                  SELECT 1 FROM project_grants g
+                  WHERE g.project_id = ? AND g.user_id = focus_sessions.owner_id
+                ) THEN task_id
+                ELSE NULL
+              END,
+              project_id = CASE
+                WHEN EXISTS (
+                  SELECT 1 FROM project_grants g
+                  WHERE g.project_id = ? AND g.user_id = focus_sessions.owner_id
+                ) THEN ?
+                ELSE NULL
+              END
+            WHERE task_id = ?
+          `);
           for (const id of subtreeIds) {
             deleteSharedLabels.run(id);
+            updateFocusSessions.run(op.toProjectId, op.toProjectId, op.toProjectId, id);
           }
         } else {
           db.prepare(`
@@ -2209,15 +2362,21 @@ export function applyWorkspaceOperation(
       }
 
       case "view.setPreference": {
+        const hasTableColumns = op.tableColumns !== undefined;
+        const tableColumnsJson = op.tableColumns ? JSON.stringify(op.tableColumns) : null;
         db.prepare(`
           INSERT INTO user_view_preferences (
-            user_id, view_key, layout, group_by, calendar_span, board_group_key, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            user_id, view_key, layout, group_by, calendar_span, board_group_key, table_columns_json, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(user_id, view_key) DO UPDATE SET
             layout = excluded.layout,
             group_by = excluded.group_by,
             calendar_span = excluded.calendar_span,
             board_group_key = excluded.board_group_key,
+            table_columns_json = CASE
+              WHEN ? = 1 THEN excluded.table_columns_json
+              ELSE user_view_preferences.table_columns_json
+            END,
             updated_at = excluded.updated_at
         `).run(
           actor,
@@ -2226,6 +2385,36 @@ export function applyWorkspaceOperation(
           op.groupBy,
           op.calendarSpan,
           op.boardGroupKey,
+          tableColumnsJson,
+          now,
+          hasTableColumns ? 1 : 0,
+        );
+        break;
+      }
+
+      case "focus.recordSession": {
+        const task = db.prepare(
+          "SELECT id FROM tasks WHERE id = ? AND project_id = ?"
+        ).get(op.taskId, op.projectId);
+        if (!task) throw new Error("Conflict");
+        if (db.prepare("SELECT 1 FROM focus_sessions WHERE id = ?").get(op.sessionId)) {
+          throw new Error("Conflict");
+        }
+        db.prepare(`
+          INSERT INTO focus_sessions (
+            id, owner_id, task_id, project_id, mode,
+            started_at, completed_at, duration_seconds, planned_seconds, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          op.sessionId,
+          actor,
+          op.taskId,
+          op.projectId,
+          op.mode,
+          op.startedAt,
+          op.completedAt,
+          op.durationSeconds,
+          op.plannedSeconds,
           now,
         );
         break;

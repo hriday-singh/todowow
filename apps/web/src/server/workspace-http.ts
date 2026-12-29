@@ -4,6 +4,7 @@ import { allowed, json, reply } from "./http";
 import type { Service } from "./service";
 import {
   applyWorkspaceOperation,
+  listFocusSessions,
   listPersonalLabels,
   listProjectSnapshot,
   listViewPreferences,
@@ -87,6 +88,13 @@ export async function workspaceRequest(service: Service, request: Request) {
       const scope = parseAccountScope(rawScope);
       if (!scope || !hasExactKeys(body, ["scope"])) return reply(400);
       return reply(200, listViewPreferences(db, user, scope));
+    }
+    if (path === "/api/workspace/focus-sessions") {
+      const scope = parseAccountScope(rawScope);
+      if (!scope || !hasExactKeys(body, ["scope", "after"]) || !(body.after === null || isId(body.after))) {
+        return reply(400);
+      }
+      return reply(200, listFocusSessions(db, user, scope, body.after));
     }
     if (path === "/api/workspace/snapshot") {
       const scope = parseProjectScope(rawScope);

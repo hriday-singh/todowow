@@ -1,18 +1,24 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type {
-  InboxScope,
-  WorkspaceLabel,
-  WorkspaceOperation,
-  WorkspaceProjectGrant,
-  WorkspaceSnapshotPage,
-  WorkspaceTask,
-  WorkspaceViewPreference,
+import {
+  computeFocusElapsedMs,
+  createIdleFocusTimerState,
+  pauseFocusTimer,
+  startFocusTimer,
+  type InboxScope,
+  type WorkspaceFocusSession,
+  type WorkspaceLabel,
+  type WorkspaceOperation,
+  type WorkspaceProjectGrant,
+  type WorkspaceSnapshotPage,
+  type WorkspaceTask,
+  type WorkspaceViewPreference,
 } from "@todowow/shared";
 import {
   buildConflictResolutionOp,
   mergeConflictDraft,
   openWorkspace,
   sortWorkspaceProjects,
+  visibleFocusSessions,
   visibleWorkspaceTasks,
   WorkspaceSyncError,
   type LocalWorkspaceProject,
@@ -398,6 +404,9 @@ describe("openWorkspace sync", () => {
         if (resource === "preferences") {
           return jsonResponse({ preferences: [] });
         }
+        if (resource === "focus-sessions") {
+          return jsonResponse({ sessions: [], more: false });
+        }
         if (resource === "operations") {
           const op = body.operation as WorkspaceOperation;
           if (op.kind === "project.create") createdOnServer = true;
@@ -477,6 +486,7 @@ describe("openWorkspace sync", () => {
         if (resource === "grants") return jsonResponse({ projects: [projectGrant], more: false });
         if (resource === "labels") return jsonResponse({ labels: [] });
         if (resource === "preferences") return jsonResponse({ preferences: [] });
+        if (resource === "focus-sessions") return jsonResponse({ sessions: [], more: false });
         if (resource === "operations") {
           const op = body.operation as WorkspaceOperation;
           if (op.id === "op-title") {
@@ -574,6 +584,7 @@ describe("openWorkspace sync", () => {
         }
         if (resource === "labels") return jsonResponse({ labels: personalLabels });
         if (resource === "preferences") return jsonResponse({ preferences: [] });
+        if (resource === "focus-sessions") return jsonResponse({ sessions: [], more: false });
         if (resource === "snapshot") {
           const target = body.scope as { grantId: string; projectId: string };
           if (mode === "revoke" && target.grantId === "g-revoked") {
@@ -640,6 +651,7 @@ describe("openWorkspace sync", () => {
         if (resource === "grants") return jsonResponse({ projects: [grant], more: false });
         if (resource === "labels") return jsonResponse({ labels: [] });
         if (resource === "preferences") return jsonResponse({ preferences: [] });
+        if (resource === "focus-sessions") return jsonResponse({ sessions: [], more: false });
         if (resource === "operations") {
           const op = body.operation as WorkspaceOperation;
           receivedIds.push(op.id);
@@ -721,6 +733,7 @@ describe("openWorkspace sync", () => {
         if (resource === "grants") return jsonResponse({ projects: [grant], more: false });
         if (resource === "labels") return jsonResponse({ labels: [] });
         if (resource === "preferences") return jsonResponse({ preferences: [] });
+        if (resource === "focus-sessions") return jsonResponse({ sessions: [], more: false });
         if (resource === "snapshot") {
           return jsonResponse({ tasks: [currentTask], sections: [], labels: [], more: false });
         }
@@ -805,6 +818,7 @@ describe("openWorkspace sync", () => {
         }
         if (resource === "labels") return jsonResponse({ labels: [] });
         if (resource === "preferences") return jsonResponse({ preferences: [] });
+        if (resource === "focus-sessions") return jsonResponse({ sessions: [], more: false });
         if (resource === "snapshot") {
           const target = body.scope as { grantId: string; projectId: string };
           const after = body.after as string | null;
@@ -866,6 +880,7 @@ describe("openWorkspace sync", () => {
         if (resource === "grants") return jsonResponse({ projects: [inboxGrant], more: false });
         if (resource === "labels") return jsonResponse({ labels: [] });
         if (resource === "preferences") return jsonResponse({ preferences: [] });
+        if (resource === "focus-sessions") return jsonResponse({ sessions: [], more: false });
         if (resource === "snapshot") {
           return jsonResponse({ tasks: [], sections: [], labels: [], more: false });
         }
@@ -931,6 +946,7 @@ describe("openWorkspace sync", () => {
         if (resource === "grants") return jsonResponse({ projects: [projectGrant], more: false });
         if (resource === "labels") return jsonResponse({ labels: [] });
         if (resource === "preferences") return jsonResponse({ preferences: [] });
+        if (resource === "focus-sessions") return jsonResponse({ sessions: [], more: false });
         if (resource === "operations") {
           const op = body.operation as WorkspaceOperation;
           return jsonResponse({
@@ -1576,6 +1592,7 @@ describe("subtasks and view preferences", () => {
         }
         if (resource === "labels") return jsonResponse({ labels: [] });
         if (resource === "preferences") return jsonResponse({ preferences: [] });
+        if (resource === "focus-sessions") return jsonResponse({ sessions: [], more: false });
         if (resource === "snapshot") {
           const target = body.scope as { projectId: string };
           if (target.projectId === "proj-src") {
@@ -1682,6 +1699,7 @@ describe("subtasks and view preferences", () => {
         if (resource === "grants") return jsonResponse({ projects: [projectGrant], more: false });
         if (resource === "labels") return jsonResponse({ labels: [] });
         if (resource === "preferences") return jsonResponse({ preferences: serverPreferences });
+        if (resource === "focus-sessions") return jsonResponse({ sessions: [], more: false });
         if (resource === "snapshot") {
           return jsonResponse({ tasks: [], sections: [], labels: [], more: false });
         }
@@ -1852,6 +1870,7 @@ describe("subtasks and view preferences", () => {
             ],
           });
         }
+        if (resource === "focus-sessions") return jsonResponse({ sessions: [], more: false });
         if (resource === "snapshot") {
           const target = body.scope as { grantId: string; projectId: string };
           if (target.grantId === "grant-rev") {
@@ -1999,6 +2018,549 @@ describe("subtasks and view preferences", () => {
     ).toBe(false);
 
     store.close();
+    store2.close();
+  });
+});
+
+describe("focus sessions, active timer, and tableColumns preferences", () => {
+  beforeEach(() => {
+    vi.stubGlobal("indexedDB", createFakeIndexedDB());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("persists activeFocusTimer start and pause timestamps across reopen without drift", async () => {
+    const startMs = Date.parse("2026-12-29T10:00:00.000Z");
+    const pauseMs = startMs + 123_456;
+    const resumeMs = pauseMs + 300_000;
+    const checkMs = resumeMs + 40_000;
+
+    const idle = createIdleFocusTimerState(
+      { taskId: "task-timer-1", projectId: "proj-timer-1", grantId: "grant-timer-1" },
+      startMs,
+      { mode: "countdown", presetMinutes: 25 },
+    );
+    const running = startFocusTimer(idle, startMs);
+
+    const store1 = await openWorkspace(scope);
+    await store1.saveActiveFocusTimer(running);
+    store1.close();
+
+    const store2 = await openWorkspace(scope);
+    const reopenedRunning = (await store2.getState()).meta.activeFocusTimer;
+    expect(reopenedRunning).toEqual(running);
+    expect(computeFocusElapsedMs(reopenedRunning!, pauseMs)).toBe(123_456);
+
+    const paused = pauseFocusTimer(reopenedRunning!, pauseMs);
+    await store2.saveActiveFocusTimer(paused);
+    store2.close();
+
+    const store3 = await openWorkspace(scope);
+    const reopenedPaused = (await store3.getState()).meta.activeFocusTimer;
+    expect(reopenedPaused).toEqual(paused);
+    expect(computeFocusElapsedMs(reopenedPaused!, resumeMs)).toBe(123_456);
+
+    const resumed = startFocusTimer(reopenedPaused!, resumeMs);
+    await store3.saveActiveFocusTimer(resumed);
+    store3.close();
+
+    const store4 = await openWorkspace(scope);
+    const reopenedResumed = (await store4.getState()).meta.activeFocusTimer;
+    expect(reopenedResumed).toEqual(resumed);
+    expect(computeFocusElapsedMs(reopenedResumed!, checkMs)).toBe(163_456);
+    store4.close();
+  });
+
+  it("queues focus.recordSession until offline task.create succeeds and merges visibleFocusSessions", async () => {
+    const projectId = "11111111-1111-4111-8111-111111111111";
+    const taskId = "22222222-2222-4222-8222-222222222222";
+    const sessionId = "33333333-3333-4333-8333-333333333333";
+    const olderSessionId = "44444444-4444-4444-8444-444444444444";
+    const grant = makeGrant({
+      projectId,
+      grantId: "grant-focus",
+      name: "Deep Work",
+      kind: "personal",
+    });
+
+    const callOrder: string[] = [];
+    let taskCreated = false;
+    let failTaskCreate = true;
+    const serverSessions: WorkspaceFocusSession[] = [
+      {
+        id: olderSessionId,
+        taskId: null,
+        projectId: null,
+        mode: "stopwatch",
+        startedAt: "2026-12-28T08:00:00.000Z",
+        completedAt: "2026-12-28T08:15:00.000Z",
+        durationSeconds: 900,
+        plannedSeconds: null,
+      },
+    ];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const resource = String(input).replace("/api/workspace/", "");
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        if (resource === "grants") return jsonResponse({ projects: [grant], more: false });
+        if (resource === "labels") return jsonResponse({ labels: [] });
+        if (resource === "preferences") return jsonResponse({ preferences: [] });
+        if (resource === "focus-sessions") {
+          const ordered = [...serverSessions].sort((a, b) => a.id.localeCompare(b.id));
+          return jsonResponse({ sessions: ordered, more: false });
+        }
+        if (resource === "snapshot") {
+          return jsonResponse({
+            tasks: taskCreated ? [makeTask({ id: taskId, projectId, title: "Write spec" })] : [],
+            sections: [],
+            labels: [],
+            more: false,
+          });
+        }
+        if (resource === "operations") {
+          const op = body.operation as WorkspaceOperation;
+          callOrder.push(op.kind);
+          if (op.kind === "task.create") {
+            if (failTaskCreate) return jsonResponse({ error: "offline" }, 503);
+            taskCreated = true;
+            return jsonResponse({ receipt: op.id, outcome: "applied" });
+          }
+          if (op.kind === "focus.recordSession") {
+            serverSessions.push({
+              id: op.sessionId,
+              taskId: op.taskId,
+              projectId: op.projectId,
+              mode: op.mode,
+              startedAt: op.startedAt,
+              completedAt: op.completedAt,
+              durationSeconds: op.durationSeconds,
+              plannedSeconds: op.plannedSeconds,
+            });
+            return jsonResponse({ receipt: op.id, outcome: "applied" });
+          }
+        }
+        throw new Error(`Unexpected resource: ${resource}`);
+      }),
+    );
+
+    const store = await openWorkspace(scope);
+    await store.sync({ kind: "project", grantId: "grant-focus" }, () => {}, () => true);
+
+    await store.enqueueProjectOp("grant-focus", {
+      id: "op-task-create-focus",
+      kind: "task.create",
+      taskId,
+      projectId,
+      title: "Write spec",
+    });
+
+    await store.enqueueFocusSession(
+      "grant-focus",
+      {
+        id: "op-focus-record",
+        kind: "focus.recordSession",
+        sessionId,
+        taskId,
+        projectId,
+        mode: "countdown",
+        startedAt: "2026-12-29T09:00:00.000Z",
+        completedAt: "2026-12-29T09:25:00.000Z",
+        durationSeconds: 1500,
+        plannedSeconds: 1500,
+      },
+      null,
+    );
+
+    const localMeta = (await store.getState()).meta;
+    expect(localMeta.focusPending).toHaveLength(1);
+    expect(visibleFocusSessions(localMeta).map(session => session.id)).toEqual([
+      sessionId,
+      olderSessionId,
+    ]);
+
+    // While task.create fails, focus.recordSession must remain queued and must not be sent.
+    await expect(
+      store.sync({ kind: "project", grantId: "grant-focus" }, () => {}, () => true),
+    ).rejects.toMatchObject({ message: "offline" });
+    expect(callOrder).toEqual(["task.create"]);
+    expect((await store.getState()).meta.focusPending).toHaveLength(1);
+
+    // Once task.create succeeds, focus.recordSession sends right after it.
+    failTaskCreate = false;
+    callOrder.length = 0;
+    const displayedSessions: WorkspaceFocusSession[][] = [];
+    await store.sync(
+      { kind: "project", grantId: "grant-focus" },
+      (_projects, _labels, _prefs, sessions) => {
+        if (sessions) displayedSessions.push(sessions);
+      },
+      () => true,
+    );
+
+    expect(callOrder).toEqual(["task.create", "focus.recordSession"]);
+    const finalMeta = (await store.getState()).meta;
+    expect(finalMeta.focusPending).toEqual([]);
+    expect(finalMeta.focusSessions.map(session => session.id)).toEqual([sessionId, olderSessionId]);
+    expect(displayedSessions[displayedSessions.length - 1].map(session => session.id)).toEqual([
+      sessionId,
+      olderSessionId,
+    ]);
+
+    store.close();
+  });
+
+  it("clears activeFocusTimer, purges focusPending, and unlinks matching focusSessions on revocation without affecting unrelated state", async () => {
+    const revokedProjectId = "11111111-1111-4111-8111-111111111111";
+    const personalProjectId = "22222222-2222-4222-8222-222222222222";
+    const revokedTaskId = "33333333-3333-4333-8333-333333333333";
+    const personalTaskId = "44444444-4444-4444-8444-444444444444";
+    const revokedSessionId = "55555555-5555-4555-8555-555555555555";
+    const personalSessionId = "66666666-6666-4666-8666-666666666666";
+    const revokedPendingSessionId = "77777777-7777-4777-8777-777777777777";
+    const personalPendingSessionId = "88888888-8888-4888-8888-888888888888";
+
+    const revokedGrant = makeGrant({
+      projectId: revokedProjectId,
+      grantId: "grant-revoked-focus",
+      name: "Shared Team",
+      kind: "team",
+      sortOrder: 1,
+    });
+    const personalGrant = makeGrant({
+      projectId: personalProjectId,
+      grantId: "grant-personal-focus",
+      name: "Personal",
+      kind: "personal",
+      sortOrder: 2,
+    });
+
+    const serverSessions: WorkspaceFocusSession[] = [
+      {
+        id: revokedSessionId,
+        taskId: revokedTaskId,
+        projectId: revokedProjectId,
+        mode: "countdown",
+        startedAt: "2026-12-29T07:00:00.000Z",
+        completedAt: "2026-12-29T07:25:00.000Z",
+        durationSeconds: 1500,
+        plannedSeconds: 1500,
+      },
+      {
+        id: personalSessionId,
+        taskId: personalTaskId,
+        projectId: personalProjectId,
+        mode: "stopwatch",
+        startedAt: "2026-12-29T08:00:00.000Z",
+        completedAt: "2026-12-29T08:10:00.000Z",
+        durationSeconds: 600,
+        plannedSeconds: null,
+      },
+    ];
+
+    let revokeInGrants = false;
+    let failFocusOps = false;
+    let revokeOnFocusOp = false;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const resource = String(input).replace("/api/workspace/", "");
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        if (resource === "grants") {
+          return jsonResponse({
+            projects: revokeInGrants ? [personalGrant] : [revokedGrant, personalGrant],
+            more: false,
+          });
+        }
+        if (resource === "labels") return jsonResponse({ labels: [] });
+        if (resource === "preferences") return jsonResponse({ preferences: [] });
+        if (resource === "focus-sessions") {
+          if (failFocusOps || revokeOnFocusOp) return jsonResponse({ error: "offline" }, 503);
+          return jsonResponse({ sessions: serverSessions, more: false });
+        }
+        if (resource === "snapshot") {
+          const target = body.scope as { grantId: string; projectId: string };
+          if (target.grantId === "grant-revoked-focus") {
+            return jsonResponse({
+              tasks: [makeTask({ id: revokedTaskId, projectId: revokedProjectId })],
+              sections: [],
+              labels: [],
+              more: false,
+            });
+          }
+          return jsonResponse({
+            tasks: [makeTask({ id: personalTaskId, projectId: personalProjectId })],
+            sections: [],
+            labels: [],
+            more: false,
+          });
+        }
+        if (resource === "operations") {
+          const op = body.operation as WorkspaceOperation;
+          const target = body.scope as { grantId?: string };
+          if (revokeOnFocusOp && target.grantId === "grant-revoked-focus") {
+            return jsonResponse({ error: "revoked" }, 403);
+          }
+          if (failFocusOps) return jsonResponse({ error: "offline" }, 503);
+          return jsonResponse({ receipt: op.id, outcome: "applied" });
+        }
+        throw new Error(`Unexpected resource: ${resource}`);
+      }),
+    );
+
+    const store = await openWorkspace(scope);
+    await store.sync({ kind: "today" }, () => {}, () => true);
+
+    const revokedTimer = createIdleFocusTimerState(
+      { taskId: revokedTaskId, projectId: revokedProjectId, grantId: "grant-revoked-focus" },
+      1000,
+    );
+    await store.enqueueFocusSession(
+      "grant-revoked-focus",
+      {
+        id: "op-rev-focus",
+        kind: "focus.recordSession",
+        sessionId: revokedPendingSessionId,
+        taskId: revokedTaskId,
+        projectId: revokedProjectId,
+        mode: "countdown",
+        startedAt: "2026-12-29T09:00:00.000Z",
+        completedAt: "2026-12-29T09:15:00.000Z",
+        durationSeconds: 900,
+        plannedSeconds: 900,
+      },
+      revokedTimer,
+    );
+
+    const personalTimer = createIdleFocusTimerState(
+      { taskId: personalTaskId, projectId: personalProjectId, grantId: "grant-personal-focus" },
+      2000,
+    );
+    await store.enqueueFocusSession(
+      "grant-personal-focus",
+      {
+        id: "op-pers-focus",
+        kind: "focus.recordSession",
+        sessionId: personalPendingSessionId,
+        taskId: personalTaskId,
+        projectId: personalProjectId,
+        mode: "countdown",
+        startedAt: "2026-12-29T09:30:00.000Z",
+        completedAt: "2026-12-29T09:45:00.000Z",
+        durationSeconds: 900,
+        plannedSeconds: 900,
+      },
+      revokedTimer,
+    );
+
+    // Path A: reconcileGrants removes the revoked grant.
+    revokeInGrants = true;
+    failFocusOps = true;
+    await expect(store.sync({ kind: "today" }, () => {}, () => true)).rejects.toMatchObject({
+      message: "offline",
+    });
+
+    const afterReconcile = (await store.getState()).meta;
+    expect(afterReconcile.activeFocusTimer).toBeNull();
+    expect(afterReconcile.focusPending.map(entry => entry.operation.sessionId)).toEqual([
+      personalPendingSessionId,
+    ]);
+    expect(afterReconcile.focusSessions.find(s => s.id === revokedSessionId)).toMatchObject({
+      taskId: null,
+      projectId: null,
+    });
+    expect(afterReconcile.focusSessions.find(s => s.id === personalSessionId)).toMatchObject({
+      taskId: personalTaskId,
+      projectId: personalProjectId,
+    });
+
+    // Re-seed revoked project and verify unrelated activeFocusTimer survives revocation.
+    revokeInGrants = false;
+    failFocusOps = false;
+    await store.sync({ kind: "today" }, () => {}, () => true);
+    await store.enqueueFocusSession(
+      "grant-revoked-focus",
+      {
+        id: "op-rev-focus-2",
+        kind: "focus.recordSession",
+        sessionId: revokedPendingSessionId,
+        taskId: revokedTaskId,
+        projectId: revokedProjectId,
+        mode: "countdown",
+        startedAt: "2026-12-29T10:00:00.000Z",
+        completedAt: "2026-12-29T10:15:00.000Z",
+        durationSeconds: 900,
+        plannedSeconds: 900,
+      },
+      personalTimer,
+    );
+
+    // Path B: 403 revoked returned during focus.recordSession upload.
+    revokeOnFocusOp = true;
+    const displayedTimers: Array<unknown> = [];
+    await expect(
+      store.sync(
+        { kind: "today" },
+        (_projects, _labels, _prefs, _sessions, timer) => {
+          displayedTimers.push(timer);
+        },
+        () => true,
+      ),
+    ).rejects.toMatchObject({ message: "offline" });
+
+    const after403 = (await store.getState()).meta;
+    expect(after403.activeFocusTimer).toEqual(personalTimer);
+    expect(after403.focusPending).toEqual([]);
+    expect(after403.focusSessions.find(s => s.id === revokedSessionId)).toMatchObject({
+      taskId: null,
+      projectId: null,
+    });
+    expect(after403.focusSessions.find(s => s.id === personalSessionId)).toMatchObject({
+      taskId: personalTaskId,
+      projectId: personalProjectId,
+    });
+    expect(displayedTimers[displayedTimers.length - 1]).toEqual(personalTimer);
+
+    store.close();
+  });
+
+  it("persists tableColumns view preferences across reopen, syncs, and purges on revocation", async () => {
+    const revokedProjectId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const keptProjectId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const revokedGrant = makeGrant({
+      projectId: revokedProjectId,
+      grantId: "grant-table-rev",
+      name: "Revoked Table",
+      sortOrder: 1,
+    });
+    const keptGrant = makeGrant({
+      projectId: keptProjectId,
+      grantId: "grant-table-kept",
+      name: "Kept Table",
+      sortOrder: 2,
+    });
+
+    let serverPreferences: WorkspaceViewPreference[] = [];
+    let revokeInGrants = false;
+    let failOps = true;
+    const sentPrefOps: WorkspaceOperation[] = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const resource = String(input).replace("/api/workspace/", "");
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        if (resource === "grants") {
+          return jsonResponse({
+            projects: revokeInGrants ? [keptGrant] : [revokedGrant, keptGrant],
+            more: false,
+          });
+        }
+        if (resource === "labels") return jsonResponse({ labels: [] });
+        if (resource === "preferences") return jsonResponse({ preferences: serverPreferences });
+        if (resource === "focus-sessions") return jsonResponse({ sessions: [], more: false });
+        if (resource === "snapshot") {
+          return jsonResponse({ tasks: [], sections: [], labels: [], more: false });
+        }
+        if (resource === "operations") {
+          const op = body.operation as WorkspaceOperation;
+          if (failOps) return jsonResponse({ error: "offline" }, 503);
+          sentPrefOps.push(op);
+          if (op.kind === "view.setPreference") {
+            serverPreferences = [
+              ...serverPreferences.filter(pref => pref.viewKey !== op.viewKey),
+              {
+                viewKey: op.viewKey,
+                layout: op.layout,
+                groupBy: op.groupBy,
+                calendarSpan: op.calendarSpan,
+                boardGroupKey: op.boardGroupKey,
+                ...(op.tableColumns !== undefined ? { tableColumns: op.tableColumns } : {}),
+              },
+            ];
+          }
+          return jsonResponse({ receipt: op.id, outcome: "applied" });
+        }
+        throw new Error(`Unexpected resource: ${resource}`);
+      }),
+    );
+
+    const store1 = await openWorkspace(scope);
+    await store1.sync({ kind: "today" }, () => {}, () => true);
+
+    await store1.enqueueViewPreference({
+      viewKey: `project:${keptProjectId}`,
+      layout: "table",
+      groupBy: "section",
+      calendarSpan: null,
+      boardGroupKey: null,
+      tableColumns: ["due", "duration", "priority"],
+    });
+    await store1.enqueueViewPreference({
+      viewKey: `project:${revokedProjectId}`,
+      layout: "table",
+      groupBy: "priority",
+      calendarSpan: null,
+      boardGroupKey: null,
+      tableColumns: ["due", "deadline"],
+    });
+    store1.close();
+
+    const store2 = await openWorkspace(scope);
+    const reopened = await store2.getState();
+    expect(reopened.meta.viewPreferences[`project:${keptProjectId}`]?.tableColumns).toEqual([
+      "due",
+      "duration",
+      "priority",
+    ]);
+    expect(reopened.meta.viewPreferences[`project:${revokedProjectId}`]?.tableColumns).toEqual([
+      "due",
+      "deadline",
+    ]);
+
+    // Syncing an update that omits tableColumns preserves the existing tableColumns locally.
+    await store2.enqueueViewPreference({
+      viewKey: `project:${keptProjectId}`,
+      layout: "board",
+      groupBy: "priority",
+      calendarSpan: null,
+      boardGroupKey: null,
+    });
+    expect(
+      (await store2.getState()).meta.viewPreferences[`project:${keptProjectId}`]?.tableColumns,
+    ).toEqual(["due", "duration", "priority"]);
+
+    // Restore explicit tableColumns and revoke the other project.
+    await store2.enqueueViewPreference({
+      viewKey: `project:${keptProjectId}`,
+      layout: "table",
+      groupBy: "section",
+      calendarSpan: null,
+      boardGroupKey: null,
+      tableColumns: ["due", "labels"],
+    });
+    revokeInGrants = true;
+    failOps = false;
+    await store2.sync({ kind: "today" }, () => {}, () => true);
+
+    expect(sentPrefOps).toHaveLength(1);
+    expect(sentPrefOps[0]).toMatchObject({
+      kind: "view.setPreference",
+      viewKey: `project:${keptProjectId}`,
+      layout: "table",
+      tableColumns: ["due", "labels"],
+    });
+    const afterSync = await store2.getState();
+    expect(afterSync.meta.viewPreferences[`project:${revokedProjectId}`]).toBeUndefined();
+    expect(afterSync.meta.viewPreferences[`project:${keptProjectId}`]?.tableColumns).toEqual([
+      "due",
+      "labels",
+    ]);
+
     store2.close();
   });
 });

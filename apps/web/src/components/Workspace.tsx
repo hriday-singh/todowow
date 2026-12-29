@@ -9,15 +9,21 @@ import {
   ChevronRight,
   Clock,
   FolderPlus,
+  Lock,
   Menu,
   Pencil,
   Plus,
   RefreshCw,
   Tag,
+  Timer,
 } from "lucide-react";
 import {
   addCivilDays,
   buildTaskTree,
+  DEFAULT_MULTI_PROJECT_TABLE_COLUMNS,
+  DEFAULT_SINGLE_PROJECT_TABLE_COLUMNS,
+  flattenTaskTreeForTable,
+  formatClockSeconds,
   formatDurationMinutes,
   formatRecurrenceSummary,
   formatTimeInViewerZone,
@@ -25,16 +31,21 @@ import {
   groupRootItemsForBoard,
   localTodayDate,
   MAX_PROJECT_DEPTH,
+  resetFocusTimer,
+  type ActiveFocusTimerState,
   type BoardTaskGroup,
   type CalendarSpan,
+  type FocusSessionRecord,
   type GroupByOption,
   type InboxScope,
   type LabelColor,
   type LiveLayoutView,
   type ProjectTreeNode,
   type ShowcaseTask,
+  type TableColumnKey,
   type TaskTreeNode,
   type WorkspaceConflictDraft,
+  type WorkspaceFocusSession,
   type WorkspaceLabel,
   type WorkspaceProjectGrant,
   type WorkspaceSection,
@@ -48,9 +59,13 @@ import { ReactiveIcon } from "./icons";
 import {
   BoardView,
   CalendarView,
+  FocusTimerStrip,
+  TableView,
   WorkspaceViewBar,
   type BoardCardNode,
   type CalendarTaskItem,
+  type TableTaskGroup,
+  type TableTaskRow,
 } from "./ds";
 import { BrandMark } from "./ds/BrandMark";
 import { EmptyState } from "./ds/EmptyState";
@@ -214,6 +229,24 @@ function getViewerTimeZone(): string {
   } catch {
     return "UTC";
   }
+}
+
+function formatFocusCompletedLabel(iso: string, todayStr: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  const hh = String(date.getHours()).padStart(2, "0");
+  const mm = String(date.getMinutes()).padStart(2, "0");
+  const localDateStr = `${String(date.getFullYear()).padStart(4, "0")}-${String(
+    date.getMonth() + 1,
+  ).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  const yesterdayStr = addCivilDays(todayStr, -1);
+  if (localDateStr === todayStr) return `Today, ${hh}:${mm}`;
+  if (localDateStr === yesterdayStr) return `Yesterday, ${hh}:${mm}`;
+  const formattedDay = new Intl.DateTimeFormat("en-US", {
+    day: "numeric",
+    month: "short",
+  }).format(date);
+  return `${formattedDay}, ${hh}:${mm}`;
 }
 
 function toShowcaseTask(
@@ -643,6 +676,12 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
     personalLabels,
     viewPreferences,
     setViewPreference,
+    focusSessions,
+    activeFocusTimer,
+    hasPendingFocus,
+    setActiveFocusTimer,
+    startFocusOnTask,
+    recordFocusSession,
     selectedView,
     selectView,
     status,
@@ -673,6 +712,8 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
   const [unscheduledCollapsed, setUnscheduledCollapsed] = useState(false);
   const [leaving, setLeaving] = useState(false);
   const [actionError, setActionError] = useState("");
+  const [focusError, setFocusError] = useState("");
+  const [focusHistoryOpen, setFocusHistoryOpen] = useState(false);
   const [detailTarget, setDetailTarget] = useState<{ grantId: string; taskId: string } | null>(null);
   const [dialogMode, setDialogMode] = useState<ProjectDialogProps["mode"] | null>(null);
   const [anchorDateByView, setAnchorDateByView] = useState<Record<string, string>>({});
@@ -712,27 +753,49 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
       : null;
   }, [selectedProject, selectedView]);
 
+  const isGlobalView =
+    selectedView.kind === "today" ||
+    selectedView.kind === "upcoming" ||
+    selectedView.kind === "label";
+
   const savedPref = currentViewKey ? viewPreferences[currentViewKey] : undefined;
   const effectiveLayout: LiveLayoutView =
-    savedPref?.layout === "board" || savedPref?.layout === "calendar" ? savedPref.layout : "list";
+    savedPref?.layout === "board" ||
+    savedPref?.layout === "calendar" ||
+    savedPref?.layout === "table"
+      ? savedPref.layout
+      : "list";
   const effectiveGroupBy: GroupByOption = savedPref?.groupBy ?? "section";
   const effectiveCalendarSpan: CalendarSpan =
     savedPref?.calendarSpan ?? (isMobile ? "day" : "week");
   const activeBoardGroupKey = savedPref?.boardGroupKey ?? null;
+  const defaultTableColumns = isGlobalView
+    ? DEFAULT_MULTI_PROJECT_TABLE_COLUMNS
+    : DEFAULT_SINGLE_PROJECT_TABLE_COLUMNS;
+  const effectiveTableColumns: TableColumnKey[] =
+    savedPref?.tableColumns !== undefined && savedPref.tableColumns !== null
+      ? savedPref.tableColumns
+      : [...defaultTableColumns];
 
   const updateViewPreference = (
     patch: Partial<
-      Pick<WorkspaceViewPreference, "layout" | "groupBy" | "calendarSpan" | "boardGroupKey">
+      Pick<
+        WorkspaceViewPreference,
+        "layout" | "groupBy" | "calendarSpan" | "boardGroupKey" | "tableColumns"
+      >
     >,
   ) => {
     if (!currentViewKey) return;
     setActionError("");
+    const nextTableColumns =
+      patch.tableColumns !== undefined ? patch.tableColumns : savedPref?.tableColumns;
     void setViewPreference({
       viewKey: currentViewKey,
       layout: effectiveLayout,
       groupBy: effectiveGroupBy,
       calendarSpan: savedPref?.calendarSpan ?? null,
       boardGroupKey: activeBoardGroupKey,
+      ...(nextTableColumns !== undefined ? { tableColumns: nextTableColumns } : {}),
       ...patch,
     }).catch(() => {
       setActionError("Could not save view preference on this device. Try again.");
@@ -817,12 +880,8 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
         ? selectedView.grantId
         : "";
 
-  const isGlobalView =
-    selectedView.kind === "today" ||
-    selectedView.kind === "upcoming" ||
-    selectedView.kind === "label";
-
   const hasPending =
+    hasPendingFocus ||
     (selectedProject?.pending.length ?? 0) > 0 ||
     (isGlobalView && projects.some(project => project.pending.length > 0));
 
@@ -1393,6 +1452,202 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
     selectedView.kind,
   ]);
 
+  const tableGroups = useMemo<TableTaskGroup[]>(() => {
+    if (effectiveLayout !== "table") return [];
+
+    const toTableRows = (roots: TaskTreeNode[]): TableTaskRow[] =>
+      flattenTaskTreeForTable(roots)
+        .map(flat => {
+          const project = projectById.get(flat.task.projectId);
+          if (!project) return null;
+          return {
+            task: flat.task,
+            grantId: project.grantId,
+            projectName: project.name,
+            sectionName: flat.task.sectionId ? (sectionNameById.get(flat.task.sectionId) ?? null) : null,
+            isShared: isSharedProject(project),
+            depth: flat.depth,
+            parentTitle: flat.parentTitle,
+            subtaskCount: flat.subtaskCount,
+            completedSubtaskCount: flat.completedSubtaskCount,
+            labelNames: flat.task.labelIds
+              .map(id => labelNameById.get(id))
+              .filter((name): name is string => Boolean(name)),
+          } satisfies TableTaskRow;
+        })
+        .filter((row): row is TableTaskRow => row !== null);
+
+    const mapGroups = (grouped: BoardTaskGroup<TaskTreeNode>[]): TableTaskGroup[] =>
+      grouped
+        .map(group => {
+          const rows = toTableRows(group.items);
+          return {
+            key: group.key,
+            label: group.label,
+            rows,
+            taskCount: rows.length,
+          };
+        })
+        .filter(group => group.rows.length > 0);
+
+    if (selectedView.kind === "today") {
+      const tasks = dedupeTasksById([...openOverdueItems, ...todayItems]);
+      const roots = buildTaskTree(tasks, allReferenceTasks);
+      return mapGroups(
+        groupRootItemsForBoard(roots, {
+          groupBy: effectiveGroupBy,
+          sections: allActiveSections,
+          labelsById: allLabelMap,
+          singleProject: false,
+          projectNamesById,
+        }),
+      );
+    }
+
+    if (selectedView.kind === "upcoming") {
+      return mapGroups(upcomingGroupedRoots);
+    }
+
+    if (selectedView.kind === "label") {
+      return mapGroups(labelGroupedRoots);
+    }
+
+    if (!selectedProject || projectVisibleTasks.length === 0) return [];
+    return mapGroups(projectGroupedRoots);
+  }, [
+    allActiveSections,
+    allLabelMap,
+    allReferenceTasks,
+    effectiveGroupBy,
+    effectiveLayout,
+    labelGroupedRoots,
+    labelNameById,
+    openOverdueItems,
+    projectById,
+    projectGroupedRoots,
+    projectNamesById,
+    projectVisibleTasks.length,
+    sectionNameById,
+    selectedProject,
+    selectedView.kind,
+    todayItems,
+    upcomingGroupedRoots,
+  ]);
+
+  const showTableGroupHeaders =
+    effectiveGroupBy !== "section" ||
+    tableGroups.length > 1 ||
+    (tableGroups.length === 1 && tableGroups[0].key !== "section:none");
+
+  const focusSessionCountByTaskId = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const session of focusSessions) {
+      if (session.taskId) {
+        counts[session.taskId] = (counts[session.taskId] ?? 0) + 1;
+      }
+    }
+    return counts;
+  }, [focusSessions]);
+
+  const activeFocusEntry = useMemo(() => {
+    if (!activeFocusTimer) return null;
+    const project = projects.find(
+      row =>
+        row.grantId === activeFocusTimer.grantId && row.projectId === activeFocusTimer.projectId,
+    );
+    if (!project) return null;
+    const task = visibleWorkspaceTasks(project, true).find(
+      row => row.id === activeFocusTimer.taskId && !row.deleted,
+    );
+    if (!task) return null;
+    return { project, task };
+  }, [activeFocusTimer, projects]);
+
+  const activeFocusShowcaseTask = useMemo(() => {
+    if (!activeFocusEntry) return null;
+    const { project, task } = activeFocusEntry;
+    const sectionName = task.sectionId ? (sectionNameById.get(task.sectionId) ?? "") : "";
+    return toShowcaseTask(
+      task,
+      project,
+      labelNameById,
+      sectionName,
+      todayStr,
+      tomorrowStr,
+      viewerTz,
+    );
+  }, [activeFocusEntry, labelNameById, sectionNameById, todayStr, tomorrowStr, viewerTz]);
+
+  const activeFocusTaskSessions = useMemo<FocusSessionRecord[]>(() => {
+    if (!activeFocusEntry) return [];
+    const { task } = activeFocusEntry;
+    return focusSessions
+      .filter(session => session.taskId === task.id)
+      .map(session => ({
+        id: session.id,
+        taskId: task.id,
+        taskTitle: task.title,
+        mode: session.mode,
+        durationSeconds: session.durationSeconds,
+        ...(session.plannedSeconds !== null ? { plannedSeconds: session.plannedSeconds } : {}),
+        completedAtIso: session.completedAt,
+        completedLabel: formatFocusCompletedLabel(session.completedAt, todayStr),
+        audience: "private" as const,
+      }));
+  }, [activeFocusEntry, focusSessions, todayStr]);
+
+  const handleStartFocus = async (project: LocalWorkspaceProject, task: WorkspaceTask) => {
+    setFocusError("");
+    setActionError("");
+    try {
+      await startFocusOnTask(project, task);
+    } catch {
+      setFocusError("Could not start the focus timer on this device. Try again.");
+    }
+  };
+
+  const handleFocusTimerStateChange = async (next: ActiveFocusTimerState) => {
+    setFocusError("");
+    try {
+      await setActiveFocusTimer(next);
+    } catch {
+      setFocusError("Could not save the focus timer state on this device.");
+    }
+  };
+
+  const handleRecordFocusSession = (record: FocusSessionRecord) => {
+    if (!activeFocusTimer || !activeFocusEntry) return;
+    setFocusError("");
+    const completedMs = Number.isFinite(Date.parse(record.completedAtIso))
+      ? Date.parse(record.completedAtIso)
+      : Date.now();
+    const fallbackStarted = new Date(
+      Math.max(0, completedMs - record.durationSeconds * 1000),
+    ).toISOString();
+    const rawStarted = activeFocusTimer.sessionStartedAtIso ?? fallbackStarted;
+    const startedAt =
+      Date.parse(rawStarted) <= completedMs ? rawStarted : record.completedAtIso;
+    const workspaceSession: WorkspaceFocusSession = {
+      id: record.id,
+      taskId: activeFocusEntry.task.id,
+      projectId: activeFocusEntry.project.projectId,
+      mode: record.mode,
+      startedAt,
+      completedAt: record.completedAtIso,
+      durationSeconds: record.durationSeconds,
+      plannedSeconds:
+        record.mode === "countdown"
+          ? (record.plannedSeconds ??
+            activeFocusTimer.plannedSeconds ??
+            activeFocusTimer.presetMinutes * 60)
+          : null,
+    };
+    const nextIdle = resetFocusTimer(activeFocusTimer, completedMs);
+    void recordFocusSession(activeFocusTimer.grantId, workspaceSession, nextIdle).catch(() => {
+      setFocusError("Could not save this focus session on your device. Try again.");
+    });
+  };
+
   const calendarAnchorDate =
     (currentViewKey ? anchorDateByView[currentViewKey] : undefined) ?? todayStr;
 
@@ -1546,6 +1801,10 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
           const hit = itemLookupById.get(row.id);
           if (hit) setDetailTarget({ grantId: hit.project.grantId, taskId: hit.task.id });
         }}
+        onStartFocus={row => {
+          const hit = itemLookupById.get(row.id);
+          if (hit) void handleStartFocus(hit.project, hit.task);
+        }}
         onToggleComplete={id => {
           const hit = itemLookupById.get(id);
           if (hit) void toggleComplete(hit.project, hit.task);
@@ -1602,6 +1861,36 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
         if (proj) void toggleComplete(proj, task);
       }}
       onEdit={(grantId, task) => setDetailTarget({ grantId, taskId: task.id })}
+      onStartFocus={(grantId, task) => {
+        const proj = projects.find(p => p.grantId === grantId);
+        if (proj) void handleStartFocus(proj, task);
+      }}
+      emptyState={emptyState}
+    />
+  );
+
+  const renderTableView = (emptyState?: ReactNode) => (
+    <TableView
+      groups={tableGroups}
+      showGroupHeaders={showTableGroupHeaders}
+      selectedColumns={effectiveTableColumns}
+      onSelectedColumnsChange={tableColumns => updateViewPreference({ tableColumns })}
+      defaultColumns={defaultTableColumns}
+      showProjectColumnOption={isGlobalView}
+      todayStr={todayStr}
+      tomorrowStr={tomorrowStr}
+      viewerTz={viewerTz}
+      activeFocusTaskId={activeFocusEntry?.task.id ?? null}
+      focusSessionCountByTaskId={focusSessionCountByTaskId}
+      onToggleComplete={(grantId, task) => {
+        const proj = projects.find(p => p.grantId === grantId);
+        if (proj) void toggleComplete(proj, task);
+      }}
+      onEdit={(grantId, task) => setDetailTarget({ grantId, taskId: task.id })}
+      onStartFocus={(grantId, task) => {
+        const proj = projects.find(p => p.grantId === grantId);
+        if (proj) void handleStartFocus(proj, task);
+      }}
       emptyState={emptyState}
     />
   );
@@ -1951,6 +2240,20 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
               )}
               <Button
                 type="button"
+                variant="outline"
+                onClick={() => setFocusHistoryOpen(true)}
+                className="min-h-11 gap-1.5 px-3 text-xs sm:min-h-9"
+              >
+                <Timer className="size-3.5 shrink-0 text-brand-accent" aria-hidden="true" />
+                <span>Focus history</span>
+                {focusSessions.length > 0 && (
+                  <Badge variant="secondary" size="sm" radius="full" className="tabular-nums">
+                    {focusSessions.length}
+                  </Badge>
+                )}
+              </Button>
+              <Button
+                type="button"
                 variant="ghost"
                 aria-pressed={showCompleted}
                 onClick={() => setShowCompleted(value => !value)}
@@ -1968,6 +2271,23 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
               showGroupBy={effectiveLayout !== "calendar"}
               onLayoutChange={layout => updateViewPreference({ layout })}
               onGroupByChange={groupBy => updateViewPreference({ groupBy })}
+            />
+          )}
+
+          {activeFocusTimer && activeFocusEntry && activeFocusShowcaseTask && (
+            <FocusTimerStrip
+              task={activeFocusShowcaseTask}
+              sessions={activeFocusTaskSessions}
+              timerState={activeFocusTimer}
+              onTimerStateChange={handleFocusTimerStateChange}
+              onRecordSession={handleRecordFocusSession}
+              onClose={() => {
+                setFocusError("");
+                void setActiveFocusTimer(null).catch(() => {
+                  setFocusError("Could not close the focus timer on this device.");
+                });
+              }}
+              error={focusError || undefined}
             />
           )}
 
@@ -2031,6 +2351,22 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
                     />
                   ),
                 )
+              ) : effectiveLayout === "table" ? (
+                renderTableView(
+                  !anyActiveLoaded && failed ? (
+                    <EmptyState
+                      variant="sync-error"
+                      title="Tasks are unavailable"
+                      description="Reconnect to load your schedule. You can still add a task on this device."
+                    />
+                  ) : (
+                    <EmptyState
+                      variant="inbox-clear"
+                      title="All clear for today"
+                      description="Nothing scheduled for today. Add a task above or check Upcoming."
+                    />
+                  ),
+                )
               ) : (
                 <>
                   {renderOverdueSection()}
@@ -2069,6 +2405,22 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
                 renderCalendarView()
               ) : effectiveLayout === "board" ? (
                 renderBoardView(
+                  !anyActiveLoaded && failed ? (
+                    <EmptyState
+                      variant="sync-error"
+                      title="Schedule unavailable"
+                      description="Reconnect to load your upcoming tasks."
+                    />
+                  ) : (
+                    <EmptyState
+                      variant="project-empty"
+                      title="Nothing scheduled yet"
+                      description="Schedule a task or add a duration estimate to plan upcoming work."
+                    />
+                  ),
+                )
+              ) : effectiveLayout === "table" ? (
+                renderTableView(
                   !anyActiveLoaded && failed ? (
                     <EmptyState
                       variant="sync-error"
@@ -2203,6 +2555,14 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
                     description="No open tasks have this label yet."
                   />,
                 )
+              ) : effectiveLayout === "table" ? (
+                renderTableView(
+                  <EmptyState
+                    variant="no-search-results"
+                    title="No matching tasks"
+                    description="No open tasks have this label yet."
+                  />,
+                )
               ) : labelViewItems.length === 0 ? (
                 <EmptyState
                   variant="no-search-results"
@@ -2272,6 +2632,32 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
                 renderCalendarView()
               ) : effectiveLayout === "board" ? (
                 renderBoardView(
+                  !selectedProject.loaded && failed ? (
+                    <EmptyState
+                      variant="sync-error"
+                      title="Tasks are unavailable"
+                      description="Reconnect to load this project. You can still add a task on this device."
+                    />
+                  ) : selectedProject.kind === "inbox" ? (
+                    <EmptyState
+                      variant="inbox-clear"
+                      title="All clear for today"
+                      description="Nothing left in your inbox. Add a task when something new comes up."
+                    />
+                  ) : (
+                    <EmptyState
+                      variant="project-empty"
+                      title="No open tasks"
+                      description={
+                        isSharedProject(selectedProject)
+                          ? "Add a task above to share it with project members."
+                          : "Add a task above to plan your work."
+                      }
+                    />
+                  ),
+                )
+              ) : effectiveLayout === "table" ? (
+                renderTableView(
                   !selectedProject.loaded && failed ? (
                     <EmptyState
                       variant="sync-error"
@@ -2516,6 +2902,11 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
             await completeOccurrence(detailTask, opts);
             setDetailTarget(null);
           }}
+          onStartFocus={() => {
+            void handleStartFocus(detailProject, detailTask);
+            setDetailTarget(null);
+          }}
+          focusSessionCount={focusSessionCountByTaskId[detailTask.id] ?? 0}
           onSetLabels={(addIds, removeIds) =>
             setTaskLabels(detailProject.grantId, detailTask.id, addIds, removeIds)
           }
@@ -2559,6 +2950,64 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
           mode={dialogMode}
         />
       )}
+
+      {/* Owner-private focus session history modal / phone bottom sheet */}
+      <ResponsiveDialog
+        open={focusHistoryOpen}
+        onOpenChange={setFocusHistoryOpen}
+        title="Private focus history"
+        description="Completed countdown and stopwatch sessions stay strictly private to your account."
+        footer={
+          <Button
+            type="button"
+            onClick={() => setFocusHistoryOpen(false)}
+            className="min-h-11 w-full sm:min-h-10 sm:w-auto"
+          >
+            Close
+          </Button>
+        }
+      >
+        {focusSessions.length === 0 ? (
+          <EmptyState
+            variant="inbox-clear"
+            title="No focus sessions yet"
+            description="Start a countdown timer or stopwatch from any task to record private sessions."
+          />
+        ) : (
+          <ul className="divide-y divide-border rounded-lg border border-border bg-background">
+            {focusSessions.map(session => {
+              const linked = session.taskId ? itemLookupById.get(session.taskId) : undefined;
+              return (
+                <li
+                  key={session.id}
+                  className="flex min-h-12 flex-wrap items-center justify-between gap-3 px-3 py-2.5"
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <p className="text-sm font-medium text-foreground [overflow-wrap:anywhere]">
+                      {linked ? linked.task.title : "Unlinked task"}
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      <span className="capitalize">{session.mode}</span>
+                      {" · "}
+                      <span>{formatFocusCompletedLabel(session.completedAt, todayStr)}</span>
+                      {linked ? ` · ${linked.project.name}` : ""}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <Badge variant="secondary" size="default" radius="full" className="gap-1">
+                      <Lock className="size-3" aria-hidden="true" />
+                      <span>Private</span>
+                    </Badge>
+                    <span className="font-mono text-sm font-semibold tabular-nums text-foreground">
+                      {formatClockSeconds(session.durationSeconds)}
+                    </span>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </ResponsiveDialog>
     </div>
   );
 }

@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { motion } from "motion/react";
-import { CalendarDays, Columns3, List, SlidersHorizontal } from "lucide-react";
+import { CalendarDays, Columns3, List, SlidersHorizontal, Table2 } from "lucide-react";
 import type { GroupByOption, LiveLayoutView } from "@todowow/shared";
 import { Badge } from "@/components/reui/badge";
 import { useIconReducedMotion } from "@/components/icons";
@@ -24,6 +24,7 @@ const LIVE_VIEW_TABS: Array<{ id: LiveLayoutView; label: string; icon: typeof Li
   { id: "list", label: "List", icon: List },
   { id: "board", label: "Board", icon: Columns3 },
   { id: "calendar", label: "Calendar", icon: CalendarDays },
+  { id: "table", label: "Table", icon: Table2 },
 ];
 
 const GROUP_OPTIONS: Array<{ value: GroupByOption; label: string; hint: string }> = [
@@ -39,7 +40,7 @@ const GROUP_BADGE_LABELS: Record<GroupByOption, string> = {
 };
 
 /**
- * Live workspace view bar for switching between List, Board, and Calendar layouts
+ * Live workspace view bar for switching between List, Board, Calendar, and Table layouts
  * and configuring non-destructive grouping via Display options.
  */
 export function WorkspaceViewBar({
@@ -65,7 +66,7 @@ export function WorkspaceViewBar({
       <div
         role="tablist"
         aria-label="View layout"
-        className="grid w-full grid-cols-3 gap-1 rounded-lg bg-muted p-1 sm:inline-flex sm:w-auto"
+        className="grid w-full grid-cols-4 gap-1 rounded-lg bg-muted p-1 sm:inline-flex sm:w-auto"
       >
         {LIVE_VIEW_TABS.map((tab) => {
           const Icon = tab.icon;
@@ -93,7 +94,7 @@ export function WorkspaceViewBar({
                 />
               )}
               <Icon
-                className="relative z-10 hidden size-3.5 shrink-0 min-[380px]:block"
+                className="relative z-10 hidden size-3.5 shrink-0 min-[420px]:block"
                 aria-hidden="true"
               />
               <span className="relative z-10">{tab.label}</span>

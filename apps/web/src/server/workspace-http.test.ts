@@ -58,6 +58,7 @@ it("enforces HTTP origin, session, shape, isolation, revocation, conflicts, and 
       "005-workspace",
       "006-scheduling",
       "007-views-and-subtasks",
+      "008-table-and-focus",
     ]) {
       db.exec(readFileSync(`migrations/${migration}.sql`, "utf8"));
     }
@@ -254,6 +255,7 @@ it("supports scheduling fields, task.completeOccurrence, validation, C24/C34, an
       "005-workspace",
       "006-scheduling",
       "007-views-and-subtasks",
+      "008-table-and-focus",
     ]) {
       db.exec(readFileSync(`migrations/${migration}.sql`, "utf8"));
     }
@@ -480,6 +482,7 @@ it("supports view.setPreference, POST /api/workspace/preferences, validation, sh
       "005-workspace",
       "006-scheduling",
       "007-views-and-subtasks",
+      "008-table-and-focus",
     ]) {
       db.exec(readFileSync(`migrations/${migration}.sql`, "utf8"));
     }
@@ -716,6 +719,336 @@ it("supports view.setPreference, POST /api/workspace/preferences, validation, sh
     expect(snap.tasks.find(t => t.id === parentTaskId)).toMatchObject({
       parentId: null,
       parentVersion: 1,
+    });
+  } finally {
+    service.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30000);
+
+it("supports tableColumns, focus.recordSession, POST /api/workspace/focus-sessions, privacy, validation, and revocation over HTTP", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tw-workspace-focus-http-"));
+  const file = join(dir, "test.sqlite");
+  const origin = "http://localhost:3000";
+  const password = randomBytes(20).toString("hex");
+  const env = { ...process.env, BETTER_AUTH_URL: origin, TODOWOW_DB: file };
+
+  const post = (path: string, body: unknown, cookie = "", source = origin) =>
+    new Request(origin + "/api/" + path, {
+      method: "POST",
+      body: JSON.stringify(body),
+      headers: { "content-type": "application/json", origin: source, cookie },
+    });
+
+  const inviteFor = (address: string) => {
+    const link = execFileSync(process.execPath, ["scripts/invite.mjs", address], { env, encoding: "utf8" });
+    return new URL(link.trim()).hash.slice("#invite=".length);
+  };
+
+  const projectCli = (...args: string[]) =>
+    execFileSync(process.execPath, ["scripts/project.mjs", ...args], { env, encoding: "utf8" }).trim();
+
+  writeFileSync(file, "");
+  const service = createService(file, origin, randomBytes(32).toString("hex"));
+  const { db } = service;
+
+  const enroll = async (email: string) => {
+    const res = await authenticate(service, post("auth/accept-invite", {
+      email,
+      password,
+      invite: inviteFor(email),
+    }));
+    expect(res.status).toBe(200);
+    return res.headers.getSetCookie()[0].split(";")[0];
+  };
+
+  const call = (resource: string, body: unknown, cookie = "", source = origin) =>
+    workspaceRequest(service, post("workspace/" + resource, body, cookie, source));
+
+  try {
+    for (const migration of [
+      "001-private-inbox",
+      "002-auth",
+      "003-private-links",
+      "004-projects",
+      "005-workspace",
+      "006-scheduling",
+      "007-views-and-subtasks",
+      "008-table-and-focus",
+    ]) {
+      db.exec(readFileSync(`migrations/${migration}.sql`, "utf8"));
+    }
+
+    const ownerEmail = "focus-owner@example.test";
+    const memberEmail = "focus-member@example.test";
+    const ownerCookie = await enroll(ownerEmail);
+    const memberCookie = await enroll(memberEmail);
+
+    const scopeFor = async (cookie: string) => {
+      const res = await inboxRequest(service, new Request(origin + "/api/inbox/scope", { headers: { cookie } }));
+      expect(res.status).toBe(200);
+      return await res.json() as { ownerId: string; generation: string };
+    };
+
+    const ownerInbox = await scopeFor(ownerCookie);
+    const memberInbox = await scopeFor(memberCookie);
+    const sharedProjectId = projectCli("create", "Focus Team", ownerEmail);
+    const memberGrant = projectCli("grant", sharedProjectId, memberEmail);
+    const memberScope = { ...memberInbox, projectId: sharedProjectId, grantId: memberGrant };
+
+    const ownerGrants = await (await call("grants", { scope: ownerInbox, after: null }, ownerCookie)).json() as {
+      projects: Array<{ projectId: string; grantId: string }>;
+    };
+    const ownerSharedGrant = ownerGrants.projects.find(p => p.projectId === sharedProjectId)!;
+    const ownerScope = { ...ownerInbox, projectId: sharedProjectId, grantId: ownerSharedGrant.grantId };
+
+    // Bad Origin returns 403 with null body.
+    const badOrigin = await call("focus-sessions", { scope: ownerInbox, after: null }, ownerCookie, "https://elsewhere.test");
+    expect(badOrigin.status).toBe(403);
+    expect(await badOrigin.json()).toBeNull();
+
+    // Missing or mismatched session returns 401.
+    expect((await call("focus-sessions", { scope: ownerInbox, after: null })).status).toBe(401);
+    expect((await call("focus-sessions", { scope: ownerInbox, after: null }, memberCookie)).status).toBe(401);
+
+    // Invalid shapes return 400.
+    expect((await call("focus-sessions", { scope: ownerInbox, after: "bad-id" }, ownerCookie)).status).toBe(400);
+    expect((await call("focus-sessions", { scope: ownerScope, after: null }, ownerCookie)).status).toBe(400);
+    expect((await call("focus-sessions", { scope: ownerInbox, after: null, extra: 1 }, ownerCookie)).status).toBe(400);
+
+    // tableColumns persist, preserve when omitted, clear on null, and reject invalid values with 400.
+    expect((await call("operations", {
+      scope: ownerInbox,
+      operation: {
+        id: randomUUID(),
+        kind: "view.setPreference",
+        viewKey: "today",
+        layout: "table",
+        groupBy: "section",
+        calendarSpan: null,
+        boardGroupKey: null,
+        tableColumns: ["project", "due"],
+      },
+    }, ownerCookie)).status).toBe(200);
+    expect((await call("operations", {
+      scope: ownerInbox,
+      operation: {
+        id: randomUUID(),
+        kind: "view.setPreference",
+        viewKey: "today",
+        layout: "list",
+        groupBy: "section",
+        calendarSpan: null,
+        boardGroupKey: null,
+      },
+    }, ownerCookie)).status).toBe(200);
+    expect(await (await call("preferences", { scope: ownerInbox }, ownerCookie)).json()).toEqual({
+      preferences: [
+        {
+          viewKey: "today",
+          layout: "list",
+          groupBy: "section",
+          calendarSpan: null,
+          boardGroupKey: null,
+          tableColumns: ["project", "due"],
+        },
+      ],
+    });
+    expect((await call("operations", {
+      scope: ownerInbox,
+      operation: {
+        id: randomUUID(),
+        kind: "view.setPreference",
+        viewKey: "today",
+        layout: "table",
+        groupBy: "section",
+        calendarSpan: null,
+        boardGroupKey: null,
+        tableColumns: ["due", "due"],
+      },
+    }, ownerCookie)).status).toBe(400);
+    expect((await call("operations", {
+      scope: ownerInbox,
+      operation: {
+        id: randomUUID(),
+        kind: "view.setPreference",
+        viewKey: "today",
+        layout: "table",
+        groupBy: "section",
+        calendarSpan: null,
+        boardGroupKey: null,
+        tableColumns: ["invalid"],
+      },
+    }, ownerCookie)).status).toBe(400);
+    expect((await call("operations", {
+      scope: ownerInbox,
+      operation: {
+        id: randomUUID(),
+        kind: "view.setPreference",
+        viewKey: "today",
+        layout: "table",
+        groupBy: "section",
+        calendarSpan: null,
+        boardGroupKey: null,
+        tableColumns: null,
+      },
+    }, ownerCookie)).status).toBe(200);
+    expect(await (await call("preferences", { scope: ownerInbox }, ownerCookie)).json()).toEqual({
+      preferences: [
+        {
+          viewKey: "today",
+          layout: "table",
+          groupBy: "section",
+          calendarSpan: null,
+          boardGroupKey: null,
+        },
+      ],
+    });
+
+    // Create a shared task for focus sessions.
+    const taskId = randomUUID();
+    expect((await call("operations", {
+      scope: ownerScope,
+      operation: {
+        id: randomUUID(),
+        kind: "task.create",
+        taskId,
+        projectId: sharedProjectId,
+        title: "Deep work",
+      },
+    }, ownerCookie)).status).toBe(200);
+
+    // Invalid focus.recordSession payloads return 400.
+    const baseOp = {
+      id: randomUUID(),
+      kind: "focus.recordSession" as const,
+      sessionId: randomUUID(),
+      taskId,
+      projectId: sharedProjectId,
+      mode: "countdown" as const,
+      startedAt: "2026-12-29T09:00:00.000Z",
+      completedAt: "2026-12-29T09:25:00.000Z",
+      durationSeconds: 1500,
+      plannedSeconds: 1500,
+    };
+    for (const bad of [
+      { mode: "stopwatch", plannedSeconds: 1500 },
+      { mode: "countdown", plannedSeconds: null },
+      { durationSeconds: 0 },
+      { durationSeconds: 86_401 },
+      { startedAt: "2026-12-29T10:00:00.000Z", completedAt: "2026-12-29T09:00:00.000Z" },
+      { completedAt: "2026-12-29T09:25:00+05:30" },
+    ]) {
+      expect((await call("operations", {
+        scope: ownerScope,
+        operation: { ...baseOp, id: randomUUID(), sessionId: randomUUID(), ...bad },
+      }, ownerCookie)).status).toBe(400);
+    }
+
+    // Missing task returns 409.
+    expect((await call("operations", {
+      scope: ownerScope,
+      operation: { ...baseOp, id: randomUUID(), sessionId: randomUUID(), taskId: randomUUID() },
+    }, ownerCookie)).status).toBe(409);
+
+    // Record owner countdown session and member stopwatch session.
+    expect((await call("operations", { scope: ownerScope, operation: baseOp }, ownerCookie)).status).toBe(200);
+    expect((await call("operations", { scope: ownerScope, operation: baseOp }, ownerCookie)).status).toBe(200);
+    expect((await call("operations", {
+      scope: ownerScope,
+      operation: { ...baseOp, id: randomUUID() },
+    }, ownerCookie)).status).toBe(409);
+
+    const memberSessionId = randomUUID();
+    expect((await call("operations", {
+      scope: memberScope,
+      operation: {
+        id: randomUUID(),
+        kind: "focus.recordSession",
+        sessionId: memberSessionId,
+        taskId,
+        projectId: sharedProjectId,
+        mode: "stopwatch",
+        startedAt: "2026-12-29T10:00:00.000Z",
+        completedAt: "2026-12-29T10:12:00.000Z",
+        durationSeconds: 720,
+        plannedSeconds: null,
+      },
+    }, memberCookie)).status).toBe(200);
+
+    // Strict owner privacy over HTTP.
+    const ownerSessionsRes = await call("focus-sessions", { scope: ownerInbox, after: null }, ownerCookie);
+    expect(ownerSessionsRes.status).toBe(200);
+    expect(await ownerSessionsRes.json()).toEqual({
+      sessions: [
+        {
+          id: baseOp.sessionId,
+          taskId,
+          projectId: sharedProjectId,
+          mode: "countdown",
+          startedAt: baseOp.startedAt,
+          completedAt: baseOp.completedAt,
+          durationSeconds: 1500,
+          plannedSeconds: 1500,
+        },
+      ],
+      more: false,
+    });
+
+    const memberSessionsRes = await call("focus-sessions", { scope: memberInbox, after: null }, memberCookie);
+    expect(memberSessionsRes.status).toBe(200);
+    expect(await memberSessionsRes.json()).toEqual({
+      sessions: [
+        {
+          id: memberSessionId,
+          taskId,
+          projectId: sharedProjectId,
+          mode: "stopwatch",
+          startedAt: "2026-12-29T10:00:00.000Z",
+          completedAt: "2026-12-29T10:12:00.000Z",
+          durationSeconds: 720,
+          plannedSeconds: null,
+        },
+      ],
+      more: false,
+    });
+
+    // Revoking member unlinks their session and returns 403 revoked for stale grant writes.
+    projectCli("revoke", sharedProjectId, memberEmail);
+    const revokedOp = await call("operations", {
+      scope: memberScope,
+      operation: {
+        id: randomUUID(),
+        kind: "focus.recordSession",
+        sessionId: randomUUID(),
+        taskId,
+        projectId: sharedProjectId,
+        mode: "stopwatch",
+        startedAt: "2026-12-29T11:00:00.000Z",
+        completedAt: "2026-12-29T11:05:00.000Z",
+        durationSeconds: 300,
+        plannedSeconds: null,
+      },
+    }, memberCookie);
+    expect(revokedOp.status).toBe(403);
+    expect(await revokedOp.json()).toEqual({ error: "revoked" });
+
+    const afterRevokeRes = await call("focus-sessions", { scope: memberInbox, after: null }, memberCookie);
+    expect(afterRevokeRes.status).toBe(200);
+    expect(await afterRevokeRes.json()).toEqual({
+      sessions: [
+        {
+          id: memberSessionId,
+          taskId: null,
+          projectId: null,
+          mode: "stopwatch",
+          startedAt: "2026-12-29T10:00:00.000Z",
+          completedAt: "2026-12-29T10:12:00.000Z",
+          durationSeconds: 720,
+          plannedSeconds: null,
+        },
+      ],
+      more: false,
     });
   } finally {
     service.close();

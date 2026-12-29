@@ -8,6 +8,7 @@ import { expect, it } from "vitest";
 import {
   applyWorkspaceOperation,
   ensureInboxProject,
+  listFocusSessions,
   listPersonalLabels,
   listProjectSnapshot,
   listViewPreferences,
@@ -22,6 +23,7 @@ const migrations = [
   "005-workspace",
   "006-scheduling",
   "007-views-and-subtasks",
+  "008-table-and-focus",
 ];
 
 function createWorkspaceDb() {
@@ -2043,6 +2045,349 @@ it("persists view preferences and filters revoked projects and inaccessible labe
         boardGroupKey: null,
       }),
     ).toThrow("Forbidden");
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+it("persists tableColumns, preserves them when omitted, clears on null, and rejects invalid arrays", () => {
+  const ctx = createWorkspaceDb();
+  try {
+    const owner = ctx.addUser("owner-1", "owner@example.test");
+
+    // Set tableColumns explicitly.
+    applyWorkspaceOperation(ctx.db, owner.ownerId, owner, {
+      id: randomUUID(),
+      kind: "view.setPreference",
+      viewKey: "today",
+      layout: "table",
+      groupBy: "section",
+      calendarSpan: null,
+      boardGroupKey: null,
+      tableColumns: ["project", "due", "priority"],
+    });
+    expect(listViewPreferences(ctx.db, owner.ownerId, owner).preferences).toEqual([
+      {
+        viewKey: "today",
+        layout: "table",
+        groupBy: "section",
+        calendarSpan: null,
+        boardGroupKey: null,
+        tableColumns: ["project", "due", "priority"],
+      },
+    ]);
+
+    // Subsequent update omitting tableColumns preserves the existing selection.
+    applyWorkspaceOperation(ctx.db, owner.ownerId, owner, {
+      id: randomUUID(),
+      kind: "view.setPreference",
+      viewKey: "today",
+      layout: "list",
+      groupBy: "priority",
+      calendarSpan: null,
+      boardGroupKey: null,
+    });
+    expect(listViewPreferences(ctx.db, owner.ownerId, owner).preferences).toEqual([
+      {
+        viewKey: "today",
+        layout: "list",
+        groupBy: "priority",
+        calendarSpan: null,
+        boardGroupKey: null,
+        tableColumns: ["project", "due", "priority"],
+      },
+    ]);
+
+    // Setting tableColumns to null clears it and omits the property from the response.
+    applyWorkspaceOperation(ctx.db, owner.ownerId, owner, {
+      id: randomUUID(),
+      kind: "view.setPreference",
+      viewKey: "today",
+      layout: "table",
+      groupBy: "section",
+      calendarSpan: null,
+      boardGroupKey: null,
+      tableColumns: null,
+    });
+    const cleared = listViewPreferences(ctx.db, owner.ownerId, owner).preferences;
+    expect(cleared).toEqual([
+      {
+        viewKey: "today",
+        layout: "table",
+        groupBy: "section",
+        calendarSpan: null,
+        boardGroupKey: null,
+      },
+    ]);
+    expect("tableColumns" in cleared[0]).toBe(false);
+
+    // Reject invalid arrays, duplicates, unknown keys, and non-arrays.
+    for (const badColumns of [
+      ["due", "due"],
+      ["unknown"],
+      "due",
+      ["project", "section", "due", "deadline", "duration", "priority", "labels", "extra"],
+    ]) {
+      expect(() =>
+        applyWorkspaceOperation(ctx.db, owner.ownerId, owner, {
+          id: randomUUID(),
+          kind: "view.setPreference",
+          viewKey: "today",
+          layout: "table",
+          groupBy: "section",
+          calendarSpan: null,
+          boardGroupKey: null,
+          tableColumns: badColumns,
+        }),
+      ).toThrow("Invalid");
+    }
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+it("records private focus sessions, validates payloads, handles conflicts, paginates, unlinks on revoke, and updates on task.move", () => {
+  const ctx = createWorkspaceDb();
+  try {
+    const owner = ctx.addUser("owner-1", "owner@example.test");
+    const member = ctx.addUser("member-1", "member@example.test");
+    const shared = ctx.addSharedProject(owner.ownerId, "Shared Focus Project");
+    const memberGrant = ctx.grantUser(shared.projectId, member.ownerId);
+    const ownerSharedScope = { ...owner, ...shared };
+    const memberSharedScope = { ...member, projectId: shared.projectId, grantId: memberGrant };
+
+    const ownerPersonal = { projectId: randomUUID(), grantId: randomUUID() };
+    applyWorkspaceOperation(ctx.db, owner.ownerId, owner, {
+      id: randomUUID(),
+      kind: "project.create",
+      ...ownerPersonal,
+      name: "Owner Personal",
+      parentId: null,
+    });
+
+    const sharedTaskId = randomUUID();
+    applyWorkspaceOperation(ctx.db, owner.ownerId, ownerSharedScope, {
+      id: randomUUID(),
+      kind: "task.create",
+      taskId: sharedTaskId,
+      projectId: shared.projectId,
+      title: "Shared focus task",
+    });
+
+    const personalTaskId = randomUUID();
+    applyWorkspaceOperation(ctx.db, owner.ownerId, { ...owner, ...ownerPersonal }, {
+      id: randomUUID(),
+      kind: "task.create",
+      taskId: personalTaskId,
+      projectId: ownerPersonal.projectId,
+      title: "Personal focus task",
+    });
+
+    // Record countdown session for owner and stopwatch session for member.
+    const ownerSessionId = randomUUID();
+    const ownerOp = {
+      id: randomUUID(),
+      kind: "focus.recordSession" as const,
+      sessionId: ownerSessionId,
+      taskId: sharedTaskId,
+      projectId: shared.projectId,
+      mode: "countdown" as const,
+      startedAt: "2026-12-29T10:00:00.000Z",
+      completedAt: "2026-12-29T10:25:00.000Z",
+      durationSeconds: 1500,
+      plannedSeconds: 1500,
+    };
+    const r1 = applyWorkspaceOperation(ctx.db, owner.ownerId, ownerSharedScope, ownerOp);
+    expect(r1).toEqual({ receipt: ownerOp.id, outcome: "applied" });
+
+    // Idempotent retry returns the same receipt.
+    expect(applyWorkspaceOperation(ctx.db, owner.ownerId, ownerSharedScope, ownerOp)).toEqual(r1);
+
+    // Duplicate sessionId with a new operation id throws Conflict.
+    expect(() =>
+      applyWorkspaceOperation(ctx.db, owner.ownerId, ownerSharedScope, {
+        ...ownerOp,
+        id: randomUUID(),
+      }),
+    ).toThrow("Conflict");
+
+    // Cross-project and missing task references throw Conflict.
+    expect(() =>
+      applyWorkspaceOperation(ctx.db, owner.ownerId, ownerSharedScope, {
+        ...ownerOp,
+        id: randomUUID(),
+        sessionId: randomUUID(),
+        taskId: personalTaskId,
+      }),
+    ).toThrow("Conflict");
+    expect(() =>
+      applyWorkspaceOperation(ctx.db, owner.ownerId, ownerSharedScope, {
+        ...ownerOp,
+        id: randomUUID(),
+        sessionId: randomUUID(),
+        taskId: randomUUID(),
+      }),
+    ).toThrow("Conflict");
+
+    // Validation rejections.
+    for (const bad of [
+      { mode: "stopwatch", plannedSeconds: 600 },
+      { mode: "countdown", plannedSeconds: null },
+      { durationSeconds: 0 },
+      { durationSeconds: 86_401 },
+      { startedAt: "2026-12-29T11:00:00.000Z", completedAt: "2026-12-29T10:00:00.000Z" },
+      { startedAt: "2026-12-29T10:00:00+02:00" },
+    ]) {
+      expect(() =>
+        applyWorkspaceOperation(ctx.db, owner.ownerId, ownerSharedScope, {
+          ...ownerOp,
+          id: randomUUID(),
+          sessionId: randomUUID(),
+          ...bad,
+        }),
+      ).toThrow("Invalid");
+    }
+
+    const memberSessionId = randomUUID();
+    applyWorkspaceOperation(ctx.db, member.ownerId, memberSharedScope, {
+      id: randomUUID(),
+      kind: "focus.recordSession",
+      sessionId: memberSessionId,
+      taskId: sharedTaskId,
+      projectId: shared.projectId,
+      mode: "stopwatch",
+      startedAt: "2026-12-29T11:00:00.000Z",
+      completedAt: "2026-12-29T11:10:00.000Z",
+      durationSeconds: 600,
+      plannedSeconds: null,
+    });
+
+    // Strict owner privacy: owner and member only see their own sessions.
+    expect(listFocusSessions(ctx.db, owner.ownerId, owner, null).sessions).toEqual([
+      {
+        id: ownerSessionId,
+        taskId: sharedTaskId,
+        projectId: shared.projectId,
+        mode: "countdown",
+        startedAt: "2026-12-29T10:00:00.000Z",
+        completedAt: "2026-12-29T10:25:00.000Z",
+        durationSeconds: 1500,
+        plannedSeconds: 1500,
+      },
+    ]);
+    expect(listFocusSessions(ctx.db, member.ownerId, member, null).sessions).toEqual([
+      {
+        id: memberSessionId,
+        taskId: sharedTaskId,
+        projectId: shared.projectId,
+        mode: "stopwatch",
+        startedAt: "2026-12-29T11:00:00.000Z",
+        completedAt: "2026-12-29T11:10:00.000Z",
+        durationSeconds: 600,
+        plannedSeconds: null,
+      },
+    ]);
+
+    // Moving sharedTaskId to owner's personal project relinks owner session and unlinks member session.
+    applyWorkspaceOperation(ctx.db, owner.ownerId, ownerSharedScope, {
+      id: randomUUID(),
+      kind: "task.move",
+      taskId: sharedTaskId,
+      fromProjectId: shared.projectId,
+      toProjectId: ownerPersonal.projectId,
+      toGrantId: ownerPersonal.grantId,
+    });
+    expect(listFocusSessions(ctx.db, owner.ownerId, owner, null).sessions[0]).toMatchObject({
+      id: ownerSessionId,
+      taskId: sharedTaskId,
+      projectId: ownerPersonal.projectId,
+    });
+    expect(listFocusSessions(ctx.db, member.ownerId, member, null).sessions[0]).toMatchObject({
+      id: memberSessionId,
+      taskId: null,
+      projectId: null,
+    });
+
+    // Record another member session on a second shared task, then revoke and re-invite.
+    const sharedTask2 = randomUUID();
+    applyWorkspaceOperation(ctx.db, owner.ownerId, ownerSharedScope, {
+      id: randomUUID(),
+      kind: "task.create",
+      taskId: sharedTask2,
+      projectId: shared.projectId,
+      title: "Second shared task",
+    });
+    const memberSession2 = randomUUID();
+    applyWorkspaceOperation(ctx.db, member.ownerId, memberSharedScope, {
+      id: randomUUID(),
+      kind: "focus.recordSession",
+      sessionId: memberSession2,
+      taskId: sharedTask2,
+      projectId: shared.projectId,
+      mode: "countdown",
+      startedAt: "2026-12-29T12:00:00.000Z",
+      completedAt: "2026-12-29T12:15:00.000Z",
+      durationSeconds: 900,
+      plannedSeconds: 900,
+    });
+
+    ctx.db.prepare("DELETE FROM project_grants WHERE project_id = ? AND user_id = ?").run(
+      shared.projectId,
+      member.ownerId,
+    );
+    const afterRevoke = listFocusSessions(ctx.db, member.ownerId, member, null).sessions.find(
+      s => s.id === memberSession2,
+    );
+    expect(afterRevoke).toMatchObject({ taskId: null, projectId: null });
+
+    // Stale grant fails with Forbidden.
+    expect(() =>
+      applyWorkspaceOperation(ctx.db, member.ownerId, memberSharedScope, {
+        id: randomUUID(),
+        kind: "focus.recordSession",
+        sessionId: randomUUID(),
+        taskId: sharedTask2,
+        projectId: shared.projectId,
+        mode: "stopwatch",
+        startedAt: "2026-12-29T13:00:00.000Z",
+        completedAt: "2026-12-29T13:05:00.000Z",
+        durationSeconds: 300,
+        plannedSeconds: null,
+      }),
+    ).toThrow("Forbidden");
+
+    // Re-inviting with a new grant leaves old session unlinked.
+    ctx.grantUser(shared.projectId, member.ownerId);
+    const afterReinvite = listFocusSessions(ctx.db, member.ownerId, member, null).sessions.find(
+      s => s.id === memberSession2,
+    );
+    expect(afterReinvite).toMatchObject({ taskId: null, projectId: null });
+
+    // Pagination (>50 rows) ordered by id ASC with more flag.
+    for (let i = 0; i < 54; i += 1) {
+      applyWorkspaceOperation(ctx.db, owner.ownerId, { ...owner, ...ownerPersonal }, {
+        id: randomUUID(),
+        kind: "focus.recordSession",
+        sessionId: randomUUID(),
+        taskId: personalTaskId,
+        projectId: ownerPersonal.projectId,
+        mode: "stopwatch",
+        startedAt: "2026-12-29T14:00:00.000Z",
+        completedAt: "2026-12-29T14:01:00.000Z",
+        durationSeconds: 60,
+        plannedSeconds: null,
+      });
+    }
+    const page1 = listFocusSessions(ctx.db, owner.ownerId, owner, null);
+    expect(page1.sessions).toHaveLength(50);
+    expect(page1.more).toBe(true);
+    const ids1 = page1.sessions.map(s => s.id);
+    expect(ids1).toEqual([...ids1].sort());
+
+    const page2 = listFocusSessions(ctx.db, owner.ownerId, owner, ids1[ids1.length - 1]);
+    expect(page2.sessions).toHaveLength(5);
+    expect(page2.more).toBe(false);
+    expect(page2.sessions[0].id > ids1[ids1.length - 1]).toBe(true);
   } finally {
     ctx.cleanup();
   }

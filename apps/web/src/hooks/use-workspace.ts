@@ -2,13 +2,16 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  createIdleFocusTimerState,
   localTodayDate,
+  type ActiveFocusTimerState,
   type InboxScope,
   type LabelColor,
   type Priority,
   type RecurrenceSpec,
   type TaskReminder,
   type WorkspaceConflictDraft,
+  type WorkspaceFocusSession,
   type WorkspaceLabel,
   type WorkspaceOperation,
   type WorkspaceProjectGrant,
@@ -19,6 +22,7 @@ import {
   buildConflictResolutionOp,
   openWorkspace,
   sortWorkspaceProjects,
+  visibleFocusSessions,
   WorkspaceSyncError,
   type InboxCaptureScheduleOptions,
   type LocalWorkspaceProject,
@@ -34,6 +38,9 @@ export function useWorkspace(scope: InboxScope, onSignedOut: () => void) {
   const [projects, setProjects] = useState<LocalWorkspaceProject[]>([]);
   const [personalLabels, setPersonalLabels] = useState<WorkspaceLabel[]>([]);
   const [viewPreferences, setViewPreferences] = useState<Record<string, WorkspaceViewPreference>>({});
+  const [focusSessions, setFocusSessions] = useState<WorkspaceFocusSession[]>([]);
+  const [activeFocusTimer, setActiveFocusTimerState] = useState<ActiveFocusTimerState | null>(null);
+  const [hasPendingFocus, setHasPendingFocus] = useState(false);
   const [inboxDraft, setInboxDraft] = useState("");
   const [inboxDraftLoaded, setInboxDraftLoaded] = useState(false);
   const [selectedView, setSelectedView] = useState<WorkspaceView>({ kind: "today" });
@@ -69,12 +76,20 @@ export function useWorkspace(scope: InboxScope, onSignedOut: () => void) {
       rows: LocalWorkspaceProject[],
       labels: WorkspaceLabel[],
       preferences: Record<string, WorkspaceViewPreference>,
+      sessions?: WorkspaceFocusSession[],
+      timer?: ActiveFocusTimerState | null,
     ) {
       if (closed) return;
       const sorted = sortWorkspaceProjects(rows);
       setProjects(sorted);
       setPersonalLabels(labels);
       setViewPreferences(preferences);
+      if (sessions !== undefined) {
+        setFocusSessions(sessions);
+      }
+      if (timer !== undefined) {
+        setActiveFocusTimerState(timer);
+      }
       fallbackIfRevoked(sorted);
     }
 
@@ -86,6 +101,9 @@ export function useWorkspace(scope: InboxScope, onSignedOut: () => void) {
         setProjects(snapshot.projects);
         setPersonalLabels(snapshot.meta.personalLabels);
         setViewPreferences(snapshot.meta.viewPreferences);
+        setFocusSessions(visibleFocusSessions(snapshot.meta));
+        setActiveFocusTimerState(snapshot.meta.activeFocusTimer);
+        setHasPendingFocus(snapshot.meta.focusPending.length > 0);
         setInboxDraft(snapshot.meta.inboxDraft);
         setInboxDraftLoaded(true);
         fallbackIfRevoked(snapshot.projects);
@@ -113,6 +131,7 @@ export function useWorkspace(scope: InboxScope, onSignedOut: () => void) {
         await store.sync(currentView.current, display, () => !closed);
         delay = 1000;
         if (!closed) {
+          await refreshFromLocal();
           setStatus(typeof navigator === "undefined" || navigator.onLine ? "synced" : "offline");
         }
       } catch (error) {
@@ -125,6 +144,7 @@ export function useWorkspace(scope: InboxScope, onSignedOut: () => void) {
           setStatus("blocked");
           return;
         }
+        await refreshFromLocal();
         setStatus("offline");
         wait = delay;
         delay = Math.min(delay * 2, 30_000);
@@ -178,6 +198,7 @@ export function useWorkspace(scope: InboxScope, onSignedOut: () => void) {
                 currentView.current = next;
                 setSelectedView(next);
               }
+              void refreshFromLocal();
             } else if (data.type === "changed") {
               void refreshFromLocal();
             }
@@ -223,8 +244,83 @@ export function useWorkspace(scope: InboxScope, onSignedOut: () => void) {
     setProjects(snapshot.projects);
     setPersonalLabels(snapshot.meta.personalLabels);
     setViewPreferences(snapshot.meta.viewPreferences);
+    setFocusSessions(visibleFocusSessions(snapshot.meta));
+    setActiveFocusTimerState(snapshot.meta.activeFocusTimer);
+    setHasPendingFocus(snapshot.meta.focusPending.length > 0);
     setInboxDraft(snapshot.meta.inboxDraft);
   }, []);
+
+  const setActiveFocusTimer = useCallback(
+    async (next: ActiveFocusTimerState | null) => {
+      const active = requireActive();
+      const nextMeta = await active.store.saveActiveFocusTimer(next);
+      if (active !== controller.current) return;
+      setActiveFocusTimerState(nextMeta.activeFocusTimer);
+    },
+    [requireActive],
+  );
+
+  const startFocusOnTask = useCallback(
+    async (
+      project: Pick<LocalWorkspaceProject, "projectId" | "grantId">,
+      task: Pick<WorkspaceTask, "id">,
+    ): Promise<ActiveFocusTimerState> => {
+      const active = requireActive();
+      const { meta } = await active.store.getState();
+      const current = meta.activeFocusTimer;
+      if (
+        current &&
+        current.taskId === task.id &&
+        current.projectId === project.projectId &&
+        current.grantId === project.grantId
+      ) {
+        if (active === controller.current) {
+          setActiveFocusTimerState(current);
+        }
+        return current;
+      }
+      const next = createIdleFocusTimerState(
+        { taskId: task.id, projectId: project.projectId, grantId: project.grantId },
+        Date.now(),
+        { mode: "countdown", presetMinutes: 25 },
+      );
+      const nextMeta = await active.store.saveActiveFocusTimer(next);
+      if (active === controller.current) {
+        setActiveFocusTimerState(nextMeta.activeFocusTimer);
+      }
+      return next;
+    },
+    [requireActive],
+  );
+
+  const recordFocusSession = useCallback(
+    async (
+      grantId: string,
+      session: WorkspaceFocusSession,
+      nextTimerState: ActiveFocusTimerState | null,
+    ) => {
+      if (session.taskId === null || session.projectId === null) {
+        throw new Error("Focus session requires a task and project.");
+      }
+      const active = requireActive();
+      const op: Extract<WorkspaceOperation, { kind: "focus.recordSession" }> = {
+        id: crypto.randomUUID(),
+        kind: "focus.recordSession",
+        sessionId: session.id,
+        taskId: session.taskId,
+        projectId: session.projectId,
+        mode: session.mode,
+        startedAt: session.startedAt,
+        completedAt: session.completedAt,
+        durationSeconds: session.durationSeconds,
+        plannedSeconds: session.plannedSeconds,
+      };
+      await active.store.enqueueFocusSession(grantId, op, nextTimerState);
+      await syncLocalState(active);
+      active.sync();
+    },
+    [requireActive, syncLocalState],
+  );
 
   const setViewPreference = useCallback(
     async (pref: WorkspaceViewPreference) => {
@@ -736,6 +832,12 @@ export function useWorkspace(scope: InboxScope, onSignedOut: () => void) {
     personalLabels,
     viewPreferences,
     setViewPreference,
+    focusSessions,
+    activeFocusTimer,
+    hasPendingFocus,
+    setActiveFocusTimer,
+    startFocusOnTask,
+    recordFocusSession,
     selectedView,
     selectView,
     status,
