@@ -1,5 +1,7 @@
 # Checked tasks
 
+- [x] W02a · P0 [AUTO] 30 Dec 2026 · 72e0774 · Added in-app personal project sharing, Viewer and Editor roles, private URL review and privatization, manual email invitations, leaving, removal, offline revocation purging, and [migration 010](../apps/web/migrations/010-project-sharing.sql). Passed 225 tests in 28 files, lint, typecheck, production build, 25 Chrome checks, and Better Design comprehension and spacing reviews. See the [project sharing handover](handovers/2026-12-30-project-sharing.md).
+
 - [x] W01j · P0 [AUTO] 30 Dec 2026 · 9aaa2b3 · Added [task and project images](WEBSITE.md#task-and-project-images), [migration 009](../apps/web/migrations/009-attachments.sql), metadata-free previews, original downloads, removal permissions, live move confirmation and automatic offline retries. All 215 tests, lint, typecheck, production build and 24 browser checks passed. Verified the 25 MB boundary and HEIC conversion. See the [audit and handover](handovers/2026-12-30-audit-and-attachments.md).
 
 - [x] W01i · P0 [AUTO] 30 Dec 2026 · ae360c9 · Completed Better Design comprehension and spacing checks on ten workspace surfaces at 390, 1440 and 1728 px. Aligned dialog footers, phone timer and subtask controls, simplified dismissals and improved Calendar labels and Table sheets. No critical or serious findings remained. See [results by surface](handovers/2026-12-30-audit-and-attachments.md#better-design-results).

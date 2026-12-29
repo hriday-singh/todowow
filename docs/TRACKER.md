@@ -2,7 +2,7 @@
 
 ## Right now
 
-30 December 2026. Today, List, Board, Calendar, Table, subtasks and private Focus history are live locally. The [layout audit and screenshot attachments](handovers/2026-12-30-audit-and-attachments.md) passed local checks. Next, confirm W02 team workflows or W04 additions and any undecided behavior with the owner. The owner still needs to apply [migration 009](../apps/web/migrations/009-attachments.sql) before using the new build on an existing database. Physical Galaxy tests and a backup destination remain open. See [setup](WEBSITE.md), [decisions](DECISIONS.md), [release plan](RELEASE.md), [architecture](ARCHITECTURE.md) and [parity counts](PARITY.md).
+30 December 2026. Today, List, Board, Calendar, Table, subtasks, private Focus history, screenshot attachments and personal project sharing (W02a) are live locally. The [project sharing handover](handovers/2026-12-30-project-sharing.md) records the passing unit, Chrome, and Better Design checks. Next, complete the remaining W02 team workspace checks (invitation links, team visibility, guest isolation and reporting) after confirming undecided behavior with the owner. The owner still needs to apply [migration 009](../apps/web/migrations/009-attachments.sql) and [migration 010](../apps/web/migrations/010-project-sharing.sql) in order after a backup before using the new build on an existing database. Physical Galaxy tests and a backup destination remain open. See [setup](WEBSITE.md), [decisions](DECISIONS.md), [release plan](RELEASE.md), [architecture](ARCHITECTURE.md) and [parity counts](PARITY.md).
 
 | ID | Priority | Owner | Outcome and check |
 | --- | --- | --- | --- |

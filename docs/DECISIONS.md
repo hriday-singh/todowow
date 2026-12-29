@@ -117,6 +117,16 @@ I approve the [database and sync design](ARCHITECTURE.md) and all four recommend
 | Which view opens after sign-in? | Open Today once navigation and scheduling exist in `W01f`, with Inbox pinned at the top of the sidebar. Keep Inbox as the landing screen during `W01e`. | Puts the daily schedule first while keeping capture triage one tap away. User-selectable home view follows later under `HIS-06`. |
 | Should each finished phase include a handover prompt? | Always write a handover file in `docs/handovers/` and give a short pasteable prompt for the next phase after finishing and committing each phase. | Keeps each new session oriented cleanly without re-reading prior chats. |
 
+## 2026-12-30 · Website priorities and sharing
+
+| Question | Owner decision | Why |
+| --- | --- | --- |
+| What comes next? | W02 before W04. Start with sharing a single personal project, accepting, leaving and removing access. | Team features depend on access rules. |
+| How do invitations work? | Invite an existing account by email address in TodoWow. Accept manually in the app. Change access online. Add links later in W02. | Keep signup invite-only and the first step in the app. |
+| What can invitees do? | Choose Viewer or Editor for each invitation. Viewers can read tasks and download images. Only the owner manages access. | I want a read-only choice, beyond the proposed editor-only default. |
+| What about URLs in ordinary text? | Review the changes and move detected URLs into private links only after I confirm. Show the audience and warn about original image metadata. | I want to keep the links without sharing them or having to remove them manually. |
+| How should W04 count overdue work? | Show it separately until I reschedule it for today. | Today's hours should reflect today's plan. |
+
 ## 2026-12-30 · Screenshot attachments
 
 | Question | Decision | Why |
