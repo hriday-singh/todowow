@@ -1,6 +1,14 @@
-# Database and sync proposal
+# Database and sync architecture
 
-29 December 2026 · D02 · Approved on 29 December 2026. No schema, migration, service or UI has been implemented. The [decisions](DECISIONS.md) and [release checks](RELEASE.md) define behavior. The owner approved these record boundaries, policies and planned tests.
+29 December 2026 · D02 · Approved on 29 December 2026. W01a implements the private Inbox storage path described below. The wider design remains planned. The [decisions](DECISIONS.md) and [release checks](RELEASE.md) define behavior. The owner approved these record boundaries, policies and planned tests.
+
+## W01a implementation boundary
+
+The [first migration](../apps/web/migrations/001-private-inbox.sql) creates a restore generation, private tasks and receipts with an account-scoped change feed. Tests apply it to disposable databases only. The owner applies real migrations. Keep receipts private as they include task text. Define retention and deletion before enabling real accounts.
+
+The [client](../apps/web/src/lib/inbox.ts) commits a task and its operation together in IndexedDB. Sync sends operations in order, checks the acknowledgement and saves each page with its cursor. Retry uses the same operation ID. The [SQLite service](../apps/web/src/server/inbox.ts) requires a separately authenticated actor on every call. The [browser test](../apps/web/src/lib/inbox.browser.test.ts) supplies synthetic identities over Playwright. No HTTP endpoint or sign-in is connected yet.
+
+This covers private plain text creation and one-way completion only. The [contract](../packages/shared/src/inbox.ts) rejects blank input, invalid Unicode, embedded NUL and text above 65,536 UTF-16 code units. Treat this as a technical guard pending capture integration. Keep the input if validation fails. Do not use this path for shared tasks, private link extraction or Stash. Reopening completed tasks, editing text and recurrence need version checks first. A changed account or restore generation stops replay. Reconciliation, session expiry handling, automatic retries, device cleanup and project revocation remain open.
 
 ## One edit from capture to another device
 
@@ -66,4 +74,4 @@ Discard project-bound raw drafts on revocation. A separately saved personal refe
 
 Keep the original paste only on the originating device through the Undo window, including after saving a split. Keep unsent drafts durable until saved or explicitly discarded, subject to revocation. This limits retention of sensitive URLs. Cross-device Undo would require separate private history. For a completion racing a reschedule, keep both choices and pause disputed alerts until resolution. For time-zone transitions show a correction that preserves minutes across a skipped hour and choose the first occurrence of a repeated time with the offset visible. For recovery, use verified off-host snapshots every 30 minutes and monitor actual restore age. The destination remains open before installation.
 
-The owner approved the model and all four defaults. Design direction is next. The [SQLite plan](research/10-server-storage.md) covers host checks and the [sync comparison](research/05-sync-review.md) explains the failure cases behind the protocol.
+The owner approved the model and all four defaults. D05 is approved. Follow the [website tracker](TRACKER.md). The [SQLite plan](research/10-server-storage.md) covers host checks and the [sync comparison](research/05-sync-review.md) explains the failure cases behind the protocol.
