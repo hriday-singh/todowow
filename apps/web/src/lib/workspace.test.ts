@@ -8,6 +8,8 @@ import type {
   WorkspaceTask,
 } from "@todowow/shared";
 import {
+  buildConflictResolutionOp,
+  mergeConflictDraft,
   openWorkspace,
   sortWorkspaceProjects,
   visibleWorkspaceTasks,
@@ -240,6 +242,19 @@ function makeTask(overrides: Partial<WorkspaceTask> = {}): WorkspaceTask {
     completed: false,
     completedVersion: 1,
     completedAt: null,
+    dueDate: null,
+    dueTime: null,
+    dueTz: null,
+    durationMinutes: null,
+    deadlineDate: null,
+    recurrence: null,
+    occurrenceId: null,
+    scheduleVersion: 1,
+    durationVersion: 1,
+    deadlineVersion: 1,
+    reminders: [],
+    reminderVersion: 1,
+    remindersPaused: false,
     deleted: false,
     labelIds: [],
     ...overrides,
@@ -664,5 +679,659 @@ describe("openWorkspace sync", () => {
     expect(receivedIds).toEqual(["fixed-op-id-123", "fixed-op-id-123"]);
 
     store.close();
+  });
+
+  it("validates 006 scheduling fields on snapshots and retains them", async () => {
+    const grant = makeGrant({ projectId: "p-1", grantId: "g-1", name: "Schedule" });
+    const scheduledTask = makeTask({
+      id: "t-sched",
+      projectId: "p-1",
+      dueDate: "2026-01-31",
+      dueTime: "09:30",
+      dueTz: "Asia/Kolkata",
+      durationMinutes: 45,
+      deadlineDate: "2026-02-10",
+      recurrence: { frequency: "monthly", mode: "schedule", interval: 1, anchorDay: 31 },
+      occurrenceId: "occ-1",
+      scheduleVersion: 2,
+      durationVersion: 3,
+      deadlineVersion: 4,
+      reminders: [
+        { id: "rem-1", kind: "relative", offsetMinutes: 15 },
+        { id: "rem-2", kind: "fixed", date: "2026-01-31", time: "08:00", timeZone: "Asia/Kolkata" },
+      ],
+      reminderVersion: 5,
+      remindersPaused: true,
+    });
+
+    let currentTask: Record<string, unknown> = scheduledTask as unknown as Record<string, unknown>;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const resource = String(input).replace("/api/workspace/", "");
+        if (resource === "grants") return jsonResponse({ projects: [grant], more: false });
+        if (resource === "labels") return jsonResponse({ labels: [] });
+        if (resource === "snapshot") {
+          return jsonResponse({ tasks: [currentTask], sections: [], labels: [], more: false });
+        }
+        throw new Error(`Unexpected resource: ${resource}`);
+      }),
+    );
+
+    const store = await openWorkspace(scope);
+    await store.sync({ kind: "project", grantId: "g-1" }, () => {}, () => true);
+
+    const { projects } = await store.getState();
+    expect(projects[0].tasks[0]).toEqual(scheduledTask);
+
+    const invalidCases: Array<[string, Record<string, unknown>]> = [
+      ["bad dueDate", { dueDate: "2026-02-30" }],
+      ["bad dueTime", { dueTime: "24:00" }],
+      ["bad dueTz", { dueTz: "Not/A_Zone" }],
+      ["bad durationMinutes", { durationMinutes: 1441 }],
+      ["bad deadlineDate", { deadlineDate: "invalid" }],
+      ["bad recurrence", { recurrence: { frequency: "hourly", mode: "schedule", interval: 1 } }],
+      ["bad occurrenceId", { occurrenceId: "" }],
+      ["bad scheduleVersion", { scheduleVersion: 0 }],
+      ["bad durationVersion", { durationVersion: 0 }],
+      ["bad deadlineVersion", { deadlineVersion: 0 }],
+      ["bad reminders", { reminders: [{ id: "bad", kind: "relative", offsetMinutes: -5 }] }],
+      ["bad reminderVersion", { reminderVersion: 0 }],
+      ["bad remindersPaused", { remindersPaused: "yes" }],
+    ];
+
+    for (const [label, patch] of invalidCases) {
+      currentTask = { ...scheduledTask, ...patch };
+      await expect(
+        store.sync({ kind: "project", grantId: "g-1" }, () => {}, () => true),
+        label,
+      ).rejects.toMatchObject({ name: "WorkspaceSyncError", message: "blocked" });
+    }
+
+    store.close();
+  });
+
+  it("refreshes all non-archived projects for today and upcoming views and handles mid-pagination revoke", async () => {
+    const inboxGrant = makeGrant({
+      projectId: "p-inbox",
+      grantId: "g-inbox",
+      name: "Inbox",
+      kind: "inbox",
+      sortOrder: 0,
+    });
+    const activeGrant = makeGrant({
+      projectId: "p-active",
+      grantId: "g-active",
+      name: "Active",
+      sortOrder: 1,
+    });
+    const revokedMidGrant = makeGrant({
+      projectId: "p-revoked",
+      grantId: "g-revoked",
+      name: "Revoked",
+      sortOrder: 2,
+    });
+    const archivedGrant = makeGrant({
+      projectId: "p-archived",
+      grantId: "g-archived",
+      name: "Archived",
+      archived: true,
+      sortOrder: 3,
+    });
+
+    const refreshed: string[] = [];
+    let midRevoke = false;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const resource = String(input).replace("/api/workspace/", "");
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        if (resource === "grants") {
+          return jsonResponse({
+            projects: [activeGrant, archivedGrant, inboxGrant, revokedMidGrant],
+            more: false,
+          });
+        }
+        if (resource === "labels") return jsonResponse({ labels: [] });
+        if (resource === "snapshot") {
+          const target = body.scope as { grantId: string; projectId: string };
+          const after = body.after as string | null;
+          refreshed.push(`${target.grantId}:${after ?? "start"}`);
+          if (midRevoke && target.grantId === "g-revoked") {
+            if (after === null) {
+              return jsonResponse({
+                tasks: [makeTask({ id: "t-page-1", projectId: target.projectId })],
+                sections: [],
+                labels: [],
+                more: true,
+              });
+            }
+            return jsonResponse({ error: "revoked" }, 403);
+          }
+          return jsonResponse({ tasks: [], sections: [], labels: [], more: false });
+        }
+        throw new Error(`Unexpected resource: ${resource}`);
+      }),
+    );
+
+    const store = await openWorkspace(scope);
+    await store.sync({ kind: "today" }, () => {}, () => true);
+    expect(refreshed).toEqual(["g-inbox:start", "g-active:start", "g-revoked:start"]);
+
+    refreshed.length = 0;
+    await store.sync({ kind: "upcoming" }, () => {}, () => true);
+    expect(refreshed).toEqual(["g-inbox:start", "g-active:start", "g-revoked:start"]);
+
+    refreshed.length = 0;
+    midRevoke = true;
+    await store.sync({ kind: "today" }, () => {}, () => true);
+    expect(refreshed).toEqual([
+      "g-inbox:start",
+      "g-active:start",
+      "g-revoked:start",
+      "g-revoked:t-page-1",
+    ]);
+
+    const remaining = (await store.getState()).projects.map(project => project.grantId).sort();
+    expect(remaining).toEqual(["g-active", "g-archived", "g-inbox"]);
+
+    store.close();
+  });
+
+  it("captures inbox tasks with optional scheduling fields", async () => {
+    const inboxGrant = makeGrant({
+      projectId: "p-inbox",
+      grantId: "g-inbox",
+      name: "Inbox",
+      kind: "inbox",
+      sortOrder: 0,
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const resource = String(input).replace("/api/workspace/", "");
+        if (resource === "grants") return jsonResponse({ projects: [inboxGrant], more: false });
+        if (resource === "labels") return jsonResponse({ labels: [] });
+        if (resource === "snapshot") {
+          return jsonResponse({ tasks: [], sections: [], labels: [], more: false });
+        }
+        throw new Error(`Unexpected resource: ${resource}`);
+      }),
+    );
+
+    const store = await openWorkspace(scope);
+    await store.sync({ kind: "inbox" }, () => {}, () => true);
+
+    const { project, taskIds } = await store.captureInbox(
+      "g-inbox",
+      ["Pay rent"],
+      [],
+      {
+        dueDate: "2026-01-31",
+        dueTime: "10:00",
+        dueTz: "UTC",
+        durationMinutes: 30,
+        deadlineDate: "2026-02-05",
+        recurrence: { frequency: "monthly", mode: "schedule", interval: 1, anchorDay: 31 },
+        reminders: [{ id: "r-1", kind: "relative", offsetMinutes: 10 }],
+      },
+    );
+
+    expect(taskIds).toHaveLength(1);
+    const projected = visibleWorkspaceTasks(project).find(task => task.id === taskIds[0])!;
+    expect(projected).toMatchObject({
+      dueDate: "2026-01-31",
+      dueTime: "10:00",
+      dueTz: "UTC",
+      durationMinutes: 30,
+      deadlineDate: "2026-02-05",
+      occurrenceId: `local-${taskIds[0]}`,
+      scheduleVersion: 1,
+      durationVersion: 1,
+      deadlineVersion: 1,
+      reminders: [{ id: "r-1", kind: "relative", offsetMinutes: 10 }],
+      reminderVersion: 1,
+      remindersPaused: false,
+    });
+
+    store.close();
+  });
+
+  it("retains completed-vs-reschedule and schedule conflicts from sync receipts", async () => {
+    const projectGrant = makeGrant({ projectId: "p-1", grantId: "g-1", name: "Team" });
+    const serverTask = makeTask({
+      id: "t-c34",
+      projectId: "p-1",
+      title: "Recurring report",
+      dueDate: "2026-05-01",
+      scheduleVersion: 2,
+      completedVersion: 2,
+      remindersPaused: true,
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const resource = String(input).replace("/api/workspace/", "");
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        if (resource === "grants") return jsonResponse({ projects: [projectGrant], more: false });
+        if (resource === "labels") return jsonResponse({ labels: [] });
+        if (resource === "operations") {
+          const op = body.operation as WorkspaceOperation;
+          return jsonResponse({
+            receipt: op.id,
+            outcome: "conflict",
+            conflicts: ["completed-vs-reschedule", "schedule"],
+          });
+        }
+        if (resource === "snapshot") {
+          return jsonResponse({ tasks: [serverTask], sections: [], labels: [], more: false });
+        }
+        throw new Error(`Unexpected resource: ${resource}`);
+      }),
+    );
+
+    const store = await openWorkspace(scope);
+    await store.sync({ kind: "project", grantId: "g-1" }, () => {}, () => true);
+
+    await store.enqueueProjectOp("g-1", {
+      id: "op-c34",
+      kind: "task.completeOccurrence",
+      taskId: "t-c34",
+      projectId: "p-1",
+      occurrenceId: "occ-1",
+      completedOnDate: "2026-05-01",
+      expectedScheduleVersion: 1,
+    });
+
+    await store.sync({ kind: "project", grantId: "g-1" }, () => {}, () => true);
+
+    const { projects } = await store.getState();
+    const conflict = projects[0].conflicts["t-c34"];
+    expect(conflict).toMatchObject({
+      fields: ["completed-vs-reschedule", "schedule"],
+      deleted: false,
+      completedVsReschedule: true,
+      localCompleted: true,
+      scheduleBaseVersion: 1,
+    });
+
+    store.close();
+  });
+});
+
+describe("scheduling optimistic projections", () => {
+  it("projects 006 fields for task.create and clears due fields while keeping deadlineDate on C04", () => {
+    const project = makeProject({
+      projectId: "proj-a",
+      grantId: "grant-a",
+      tasks: [
+        makeTask({
+          id: "t-c04",
+          projectId: "proj-a",
+          dueDate: "2026-05-10",
+          dueTime: "14:00",
+          dueTz: "UTC",
+          recurrence: { frequency: "weekly", mode: "schedule", interval: 1 },
+          occurrenceId: "occ-10",
+          deadlineDate: "2026-05-20",
+          durationMinutes: 60,
+          remindersPaused: true,
+        }),
+      ],
+      pending: [
+        {
+          id: "op-create-unscheduled",
+          kind: "task.create",
+          taskId: "t-unsched",
+          projectId: "proj-a",
+          title: "Unscheduled",
+        },
+        {
+          id: "op-create-scheduled",
+          kind: "task.create",
+          taskId: "t-sched",
+          projectId: "proj-a",
+          title: "Scheduled",
+          dueDate: "2026-05-01",
+          dueTime: "09:00",
+          dueTz: "UTC",
+          durationMinutes: 30,
+          deadlineDate: "2026-05-15",
+          recurrence: { frequency: "daily", mode: "schedule", interval: 1 },
+          reminders: [{ id: "rem-a", kind: "relative", offsetMinutes: 5 }],
+        },
+        {
+          id: "op-c04",
+          kind: "task.update",
+          taskId: "t-c04",
+          projectId: "proj-a",
+          schedule: {
+            value: { dueDate: null, dueTime: null, dueTz: null, recurrence: null },
+            baseVersion: 1,
+          },
+          durationMinutes: { value: 90, baseVersion: 1 },
+          reminders: { value: [{ id: "rem-b", kind: "fixed", date: "2026-05-19", time: "09:00" }], baseVersion: 1 },
+          clearRemindersPaused: true,
+        },
+      ],
+    });
+
+    const tasks = visibleWorkspaceTasks(project);
+    expect(tasks.find(t => t.id === "t-unsched")).toMatchObject({
+      dueDate: null,
+      dueTime: null,
+      dueTz: null,
+      durationMinutes: null,
+      deadlineDate: null,
+      recurrence: null,
+      occurrenceId: null,
+      scheduleVersion: 1,
+      durationVersion: 1,
+      deadlineVersion: 1,
+      reminders: [],
+      reminderVersion: 1,
+      remindersPaused: false,
+    });
+    expect(tasks.find(t => t.id === "t-sched")).toMatchObject({
+      dueDate: "2026-05-01",
+      dueTime: "09:00",
+      dueTz: "UTC",
+      durationMinutes: 30,
+      deadlineDate: "2026-05-15",
+      occurrenceId: "local-t-sched",
+      reminders: [{ id: "rem-a", kind: "relative", offsetMinutes: 5 }],
+      remindersPaused: false,
+    });
+    expect(tasks.find(t => t.id === "t-c04")).toMatchObject({
+      dueDate: null,
+      dueTime: null,
+      dueTz: null,
+      recurrence: null,
+      occurrenceId: null,
+      deadlineDate: "2026-05-20",
+      durationMinutes: 90,
+      reminders: [{ id: "rem-b", kind: "fixed", date: "2026-05-19", time: "09:00" }],
+      remindersPaused: false,
+    });
+  });
+
+  it("advances monthly anchor across Jan 31 -> Feb 28 -> Mar 31 (C27), preserves deadlineDate (C03), and completes forever", () => {
+    const baseTask = makeTask({
+      id: "t-c27",
+      projectId: "proj-a",
+      dueDate: "2026-01-31",
+      deadlineDate: "2026-04-15",
+      recurrence: { frequency: "monthly", mode: "schedule", interval: 1, anchorDay: 31 },
+      occurrenceId: "occ-jan",
+    });
+
+    const step1 = makeProject({
+      projectId: "proj-a",
+      grantId: "grant-a",
+      tasks: [baseTask],
+      pending: [
+        {
+          id: "op-1",
+          kind: "task.completeOccurrence",
+          taskId: "t-c27",
+          projectId: "proj-a",
+          occurrenceId: "occ-jan",
+          completedOnDate: "2026-01-31",
+        },
+      ],
+    });
+    const afterJan = visibleWorkspaceTasks(step1)[0];
+    expect(afterJan.dueDate).toBe("2026-02-28");
+    expect(afterJan.completed).toBe(false);
+    expect(afterJan.deadlineDate).toBe("2026-04-15");
+    expect(afterJan.recurrence?.anchorDay).toBe(31);
+
+    const step2 = makeProject({
+      projectId: "proj-a",
+      grantId: "grant-a",
+      tasks: [baseTask],
+      pending: [
+        {
+          id: "op-1",
+          kind: "task.completeOccurrence",
+          taskId: "t-c27",
+          projectId: "proj-a",
+          occurrenceId: "occ-jan",
+          completedOnDate: "2026-01-31",
+        },
+        {
+          id: "op-2",
+          kind: "task.completeOccurrence",
+          taskId: "t-c27",
+          projectId: "proj-a",
+          occurrenceId: "local-t-c27-2026-02-28",
+          completedOnDate: "2026-02-28",
+        },
+      ],
+    });
+    const afterFeb = visibleWorkspaceTasks(step2)[0];
+    expect(afterFeb.dueDate).toBe("2026-03-31");
+    expect(afterFeb.completed).toBe(false);
+    expect(afterFeb.deadlineDate).toBe("2026-04-15");
+
+    const foreverProject = makeProject({
+      projectId: "proj-a",
+      grantId: "grant-a",
+      tasks: [baseTask],
+      pending: [
+        {
+          id: "op-forever",
+          kind: "task.completeOccurrence",
+          taskId: "t-c27",
+          projectId: "proj-a",
+          occurrenceId: "occ-jan",
+          completedOnDate: "2026-01-31",
+          forever: true,
+        },
+      ],
+    });
+    expect(visibleWorkspaceTasks(foreverProject)).toEqual([]);
+    const completed = visibleWorkspaceTasks(foreverProject, true)[0];
+    expect(completed.completed).toBe(true);
+    expect(completed.deadlineDate).toBe("2026-04-15");
+  });
+});
+
+describe("mergeConflictDraft and buildConflictResolutionOp", () => {
+  it("preserves schedule, duration, deadline, reminders, and sticky completedVsReschedule (C34)", () => {
+    const first = mergeConflictDraft(
+      undefined,
+      {
+        id: "op-1",
+        kind: "task.update",
+        taskId: "t-1",
+        projectId: "proj-1",
+        schedule: {
+          value: {
+            dueDate: "2026-06-10",
+            dueTime: "11:00",
+            dueTz: "UTC",
+            recurrence: { frequency: "weekly", mode: "schedule", interval: 1 },
+          },
+          baseVersion: 2,
+        },
+        durationMinutes: { value: 45, baseVersion: 3 },
+        deadlineDate: { value: "2026-06-20", baseVersion: 4 },
+        reminders: {
+          value: [{ id: "r-1", kind: "relative", offsetMinutes: 15 }],
+          baseVersion: 5,
+        },
+        completed: { value: true, baseVersion: 6 },
+      },
+      ["completed-vs-reschedule", "durationMinutes", "deadlineDate", "reminders"],
+    );
+
+    expect(first).toMatchObject({
+      fields: ["completed-vs-reschedule", "durationMinutes", "deadlineDate", "reminders"],
+      deleted: false,
+      completedVsReschedule: true,
+      localCompleted: true,
+      completedBaseVersion: 6,
+      localDueDate: "2026-06-10",
+      localDueTime: "11:00",
+      localDueTz: "UTC",
+      localRecurrence: { frequency: "weekly", mode: "schedule", interval: 1 },
+      scheduleBaseVersion: 2,
+      localDurationMinutes: 45,
+      durationBaseVersion: 3,
+      localDeadlineDate: "2026-06-20",
+      deadlineBaseVersion: 4,
+      localReminders: [{ id: "r-1", kind: "relative", offsetMinutes: 15 }],
+      reminderBaseVersion: 5,
+    });
+
+    const second = mergeConflictDraft(
+      first,
+      {
+        id: "op-2",
+        kind: "task.update",
+        taskId: "t-1",
+        projectId: "proj-1",
+        title: { value: "Renamed locally", baseVersion: 1 },
+      },
+      ["title"],
+    );
+
+    expect(second?.completedVsReschedule).toBe(true);
+    expect(second?.localTitle).toBe("Renamed locally");
+    expect(second?.localDueDate).toBe("2026-06-10");
+  });
+
+  it("sets clearRemindersPaused on keep-server and use-local resolution when paused or completed-vs-reschedule", () => {
+    const project = makeProject({ projectId: "proj-1", kind: "team" });
+    const pausedTask = makeTask({
+      id: "t-1",
+      projectId: "proj-1",
+      titleVersion: 3,
+      scheduleVersion: 4,
+      completedVersion: 5,
+      remindersPaused: true,
+      dueDate: "2026-06-01",
+      dueTime: "09:00",
+      dueTz: "UTC",
+    });
+
+    const keepPaused = buildConflictResolutionOp(
+      project,
+      "t-1",
+      "keep-server",
+      undefined,
+      pausedTask,
+    );
+    expect(keepPaused).toMatchObject({
+      kind: "task.update",
+      taskId: "t-1",
+      projectId: "proj-1",
+      clearRemindersPaused: true,
+    });
+
+    const keepC34 = buildConflictResolutionOp(
+      project,
+      "t-1",
+      "keep-server",
+      { fields: ["completed-vs-reschedule"], deleted: false, completedVsReschedule: true },
+      { ...pausedTask, remindersPaused: false },
+    );
+    expect(keepC34).toMatchObject({
+      kind: "task.update",
+      taskId: "t-1",
+      projectId: "proj-1",
+      clearRemindersPaused: true,
+    });
+
+    const keepNormal = buildConflictResolutionOp(
+      project,
+      "t-1",
+      "keep-server",
+      { fields: ["title"], deleted: false, localTitle: "Mine" },
+      { ...pausedTask, remindersPaused: false },
+    );
+    expect(keepNormal).toBeUndefined();
+
+    const useLocal = buildConflictResolutionOp(
+      project,
+      "t-1",
+      "use-local",
+      {
+        fields: ["completed-vs-reschedule", "title"],
+        deleted: false,
+        completedVsReschedule: true,
+        localTitle: "Local title",
+        localCompleted: true,
+        localDueDate: "2026-06-15",
+      },
+      pausedTask,
+    );
+    expect(useLocal).toMatchObject({
+      kind: "task.update",
+      taskId: "t-1",
+      projectId: "proj-1",
+      title: { value: "Local title", baseVersion: 3 },
+      completed: { value: true, baseVersion: 5 },
+      schedule: {
+        value: {
+          dueDate: "2026-06-15",
+          dueTime: "09:00",
+          dueTz: "UTC",
+          recurrence: null,
+        },
+        baseVersion: 4,
+      },
+      clearRemindersPaused: true,
+    });
+
+    const useLocalClearDue = buildConflictResolutionOp(
+      project,
+      "t-1",
+      "use-local",
+      {
+        fields: ["schedule"],
+        deleted: false,
+        localDueDate: null,
+      },
+      pausedTask,
+    );
+    expect(useLocalClearDue).toMatchObject({
+      kind: "task.update",
+      schedule: {
+        value: { dueDate: null, dueTime: null, dueTz: null, recurrence: null },
+        baseVersion: 4,
+      },
+      clearRemindersPaused: true,
+    });
+
+    const saveAsNew = buildConflictResolutionOp(
+      project,
+      "t-1",
+      "save-as-new",
+      {
+        fields: ["deleted"],
+        deleted: true,
+        localTitle: "Saved copy",
+        localDueDate: "2026-07-01",
+        localDurationMinutes: 25,
+        localDeadlineDate: "2026-07-10",
+        localReminders: [{ id: "r-new", kind: "relative", offsetMinutes: 30 }],
+      },
+      undefined,
+    );
+    expect(saveAsNew).toMatchObject({
+      kind: "task.create",
+      projectId: "proj-1",
+      title: "Saved copy",
+      dueDate: "2026-07-01",
+      durationMinutes: 25,
+      deadlineDate: "2026-07-10",
+      reminders: [{ id: "r-new", kind: "relative", offsetMinutes: 30 }],
+    });
   });
 });

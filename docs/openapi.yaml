@@ -328,6 +328,7 @@ paths:
                         - label.update
                         - task.create
                         - task.update
+                        - task.completeOccurrence
                         - task.setLabels
                         - task.move
                         - task.delete
@@ -419,9 +420,43 @@ components:
         color: { enum: [vermilion, amber, cobalt, emerald, violet, slate] }
         projectId: { type: [string, 'null'], format: uuid }
         archived: { type: boolean }
+    RecurrenceSpec:
+      type: object
+      additionalProperties: false
+      required: [frequency, mode, interval]
+      properties:
+        frequency: { enum: [daily, weekdays, weekly, monthly, yearly] }
+        mode: { enum: [schedule, after-completion] }
+        interval: { type: integer, minimum: 1, maximum: 365 }
+        daysOfWeek:
+          type: array
+          minItems: 1
+          maxItems: 7
+          items: { type: integer, minimum: 0, maximum: 6 }
+        anchorDay: { type: integer, minimum: 1, maximum: 31 }
+        anchorDate: { type: string, format: date }
+        untilDate: { type: [string, 'null'], format: date }
+    TaskReminder:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [id, kind, offsetMinutes]
+          properties:
+            id: { type: string, minLength: 1, maxLength: 80 }
+            kind: { const: relative }
+            offsetMinutes: { type: integer, minimum: 0, maximum: 10080 }
+        - type: object
+          additionalProperties: false
+          required: [id, kind, date, time]
+          properties:
+            id: { type: string, minLength: 1, maxLength: 80 }
+            kind: { const: fixed }
+            date: { type: string, format: date }
+            time: { type: string, pattern: '^\d{2}:\d{2}$' }
+            timeZone: { type: [string, 'null'], maxLength: 64 }
     WorkspaceTask:
       type: object
-      required: [id, projectId, sectionId, parentId, sortOrder, title, titleVersion, description, descriptionVersion, priority, priorityVersion, sectionVersion, completed, completedVersion, completedAt, deleted, labelIds]
+      required: [id, projectId, sectionId, parentId, sortOrder, title, titleVersion, description, descriptionVersion, priority, priorityVersion, sectionVersion, completed, completedVersion, completedAt, dueDate, dueTime, dueTz, durationMinutes, deadlineDate, recurrence, occurrenceId, scheduleVersion, durationVersion, deadlineVersion, reminders, reminderVersion, remindersPaused, deleted, labelIds]
       properties:
         id: { type: string, format: uuid }
         projectId: { type: string, format: uuid }
@@ -438,6 +473,25 @@ components:
         completed: { type: boolean }
         completedVersion: { type: integer, minimum: 1 }
         completedAt: { type: [string, 'null'] }
+        dueDate: { type: [string, 'null'], format: date }
+        dueTime: { type: [string, 'null'], pattern: '^\d{2}:\d{2}$' }
+        dueTz: { type: [string, 'null'], maxLength: 64 }
+        durationMinutes: { type: [integer, 'null'], minimum: 1, maximum: 1440 }
+        deadlineDate: { type: [string, 'null'], format: date }
+        recurrence:
+          oneOf:
+            - { $ref: '#/components/schemas/RecurrenceSpec' }
+            - { type: 'null' }
+        occurrenceId: { type: [string, 'null'] }
+        scheduleVersion: { type: integer, minimum: 1 }
+        durationVersion: { type: integer, minimum: 1 }
+        deadlineVersion: { type: integer, minimum: 1 }
+        reminders:
+          type: array
+          maxItems: 20
+          items: { $ref: '#/components/schemas/TaskReminder' }
+        reminderVersion: { type: integer, minimum: 1 }
+        remindersPaused: { type: boolean }
         deleted: { type: boolean }
         labelIds: { type: array, items: { type: string, format: uuid } }
         privateUrls: { $ref: '#/components/schemas/PrivateLinks' }
@@ -457,7 +511,7 @@ components:
         outcome: { enum: [applied, conflict] }
         conflicts:
           type: array
-          items: { enum: [title, description, priority, sectionId, completed, deleted] }
+          items: { enum: [title, description, priority, sectionId, completed, schedule, durationMinutes, deadlineDate, reminders, completed-vs-reschedule, deleted] }
     PrivateLinks:
       type: array
       description: Author-private HTTP(S) links. Text and links together may use 65,536 UTF-16 code units.

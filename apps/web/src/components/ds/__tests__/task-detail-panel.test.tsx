@@ -107,6 +107,19 @@ function makeTask(overrides: Partial<WorkspaceTask> = {}): WorkspaceTask {
     completed: false,
     completedVersion: 1,
     completedAt: null,
+    dueDate: null,
+    dueTime: null,
+    dueTz: null,
+    durationMinutes: null,
+    deadlineDate: null,
+    recurrence: null,
+    occurrenceId: null,
+    scheduleVersion: 1,
+    durationVersion: 1,
+    deadlineVersion: 1,
+    reminders: [],
+    reminderVersion: 1,
+    remindersPaused: false,
     deleted: false,
     labelIds: ["lbl-p1"],
     ...overrides,
@@ -118,6 +131,7 @@ function makeHandlers() {
     onOpenChange: vi.fn(),
     onSaveDetails: vi.fn(),
     onToggleComplete: vi.fn(),
+    onCompleteOccurrence: vi.fn(),
     onSetLabels: vi.fn(),
     onMoveProject: vi.fn(),
     onDelete: vi.fn(),
@@ -482,5 +496,351 @@ describe("TaskDetailPanel", () => {
 
     await user.click(screen.getByRole("button", { name: "Discard draft" }));
     expect(handlers.onResolveConflict).toHaveBeenCalledWith("discard");
+  });
+
+  it("saves schedule, deadline, duration, and reminder patches and keeps deadline when clearing due date", async () => {
+    const user = userEvent.setup();
+    const handlers = makeHandlers();
+
+    const { rerender } = render(
+      <TaskDetailPanel
+        open
+        task={makeTask({
+          dueDate: "2026-06-10",
+          dueTime: "09:00",
+          dueTz: "UTC",
+          durationMinutes: 30,
+          deadlineDate: "2026-06-20",
+          reminders: [{ id: "rem-1", kind: "relative", offsetMinutes: 10 }],
+        })}
+        project={INBOX_PROJECT}
+        projects={ALL_PROJECTS}
+        sections={INBOX_SECTIONS}
+        personalLabels={PERSONAL_LABELS}
+        sharedLabels={SHARED_LABELS}
+        {...handlers}
+      />,
+    );
+
+    const saveButton = await screen.findByRole("button", { name: "Save changes" });
+    expect(saveButton).toBeDisabled();
+
+    // Update time zone
+    await user.click(screen.getByLabelText("Time zone"));
+    await user.click(await screen.findByRole("radio", { name: "Asia/Kolkata" }));
+
+    // Update duration to 60m
+    await user.click(screen.getByLabelText("Duration"));
+    await user.click(await screen.findByRole("button", { name: "1h" }));
+    await user.click(screen.getByRole("button", { name: "Done" }));
+
+    // Update reminder to 30m before
+    await user.click(screen.getByLabelText("Reminder"));
+    await user.click(await screen.findByRole("radio", { name: /30 min before/i }));
+    await user.click(screen.getByRole("button", { name: "Done" }));
+
+    // Update schedule time to 14:00
+    await user.click(screen.getByLabelText("Date, time and repeat"));
+    await user.click(await screen.findByRole("button", { name: "14:00" }));
+    await user.click(screen.getByRole("button", { name: "Done" }));
+
+    expect(saveButton).toBeEnabled();
+    await user.click(saveButton);
+
+    await waitFor(() => {
+      expect(handlers.onSaveDetails).toHaveBeenCalledWith({
+        schedule: {
+          dueDate: "2026-06-10",
+          dueTime: "14:00",
+          dueTz: "Asia/Kolkata",
+          recurrence: null,
+        },
+        durationMinutes: 60,
+        reminders: [{ id: "rem-1", kind: "relative", offsetMinutes: 30 }],
+      });
+    });
+
+    // Clear deadline and save
+    handlers.onSaveDetails.mockClear();
+    await user.click(screen.getByRole("button", { name: "Clear deadline" }));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() => {
+      expect(handlers.onSaveDetails).toHaveBeenCalledWith(
+        expect.objectContaining({
+          deadlineDate: null,
+        }),
+      );
+    });
+
+    // C04: Clearing dueDate sets schedule nulls without emitting deadlineDate change
+    handlers.onSaveDetails.mockClear();
+    rerender(
+      <TaskDetailPanel
+        open
+        task={makeTask({
+          dueDate: "2026-06-10",
+          dueTime: "09:00",
+          dueTz: "UTC",
+          scheduleVersion: 2,
+          deadlineDate: "2026-06-20",
+          deadlineVersion: 2,
+          durationMinutes: 30,
+          reminders: [],
+        })}
+        project={INBOX_PROJECT}
+        projects={ALL_PROJECTS}
+        sections={INBOX_SECTIONS}
+        personalLabels={PERSONAL_LABELS}
+        sharedLabels={SHARED_LABELS}
+        {...handlers}
+      />,
+    );
+
+    await user.click(await screen.findByRole("button", { name: "Clear schedule date" }));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() => {
+      expect(handlers.onSaveDetails).toHaveBeenCalledWith({
+        schedule: {
+          dueDate: null,
+          dueTime: null,
+          dueTz: null,
+          recurrence: null,
+        },
+      });
+    });
+  });
+
+  it("shows C31 DST gap warning in America/New_York and lets the user apply the adjusted time", async () => {
+    const user = userEvent.setup();
+    const handlers = makeHandlers();
+
+    render(
+      <TaskDetailPanel
+        open
+        task={makeTask({
+          dueDate: "2026-03-08",
+          dueTime: "02:30",
+          dueTz: "America/New_York",
+        })}
+        project={INBOX_PROJECT}
+        projects={ALL_PROJECTS}
+        sections={INBOX_SECTIONS}
+        personalLabels={PERSONAL_LABELS}
+        sharedLabels={SHARED_LABELS}
+        {...handlers}
+      />,
+    );
+
+    expect(
+      await screen.findByText(/clock time 02:30 is skipped in America\/New_York/i),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Use 03:30 (UTC-04:00)" }));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() => {
+      expect(handlers.onSaveDetails).toHaveBeenCalledWith({
+        schedule: {
+          dueDate: "2026-03-08",
+          dueTime: "03:30",
+          dueTz: "America/New_York",
+          recurrence: null,
+        },
+      });
+    });
+  });
+
+  it("shows C32 DST fold notice in America/New_York with both offsets", async () => {
+    const handlers = makeHandlers();
+
+    render(
+      <TaskDetailPanel
+        open
+        task={makeTask({
+          dueDate: "2026-11-01",
+          dueTime: "01:30",
+          dueTz: "America/New_York",
+        })}
+        project={INBOX_PROJECT}
+        projects={ALL_PROJECTS}
+        sections={INBOX_SECTIONS}
+        personalLabels={PERSONAL_LABELS}
+        sharedLabels={SHARED_LABELS}
+        {...handlers}
+      />,
+    );
+
+    const notice = await screen.findByRole("status");
+    expect(notice).toHaveTextContent("UTC-04:00");
+    expect(notice).toHaveTextContent("UTC-05:00");
+    expect(notice).toHaveTextContent("01:30");
+  });
+
+  it("keeps fixed reminders intact when updating task time or primary relative reminder (C26)", async () => {
+    const user = userEvent.setup();
+    const handlers = makeHandlers();
+
+    render(
+      <TaskDetailPanel
+        open
+        task={makeTask({
+          dueDate: "2026-06-15",
+          dueTime: "09:00",
+          dueTz: "UTC",
+          reminders: [
+            { id: "rem-rel", kind: "relative", offsetMinutes: 30 },
+            { id: "rem-fix", kind: "fixed", date: "2026-06-15", time: "12:00", timeZone: "UTC" },
+          ],
+        })}
+        project={INBOX_PROJECT}
+        projects={ALL_PROJECTS}
+        sections={INBOX_SECTIONS}
+        personalLabels={PERSONAL_LABELS}
+        sharedLabels={SHARED_LABELS}
+        {...handlers}
+      />,
+    );
+
+    expect(await screen.findByText(/Fixed alert: 2026-06-15 12:00/)).toBeInTheDocument();
+
+    // Change task time to 14:00
+    await user.click(screen.getByLabelText("Date, time and repeat"));
+    await user.click(await screen.findByRole("button", { name: "14:00" }));
+    await user.click(screen.getByRole("button", { name: "Done" }));
+
+    // Fixed alert stays visible
+    expect(screen.getByText(/Fixed alert: 2026-06-15 12:00/)).toBeInTheDocument();
+
+    // Also adjust primary relative reminder
+    await user.click(screen.getByLabelText("Reminder"));
+    await user.click(await screen.findByRole("radio", { name: /10 min before/i }));
+    await user.click(screen.getByRole("button", { name: "Done" }));
+
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() => {
+      expect(handlers.onSaveDetails).toHaveBeenCalledWith({
+        schedule: {
+          dueDate: "2026-06-15",
+          dueTime: "14:00",
+          dueTz: "UTC",
+          recurrence: null,
+        },
+        reminders: [
+          { id: "rem-rel", kind: "relative", offsetMinutes: 10 },
+          { id: "rem-fix", kind: "fixed", date: "2026-06-15", time: "12:00", timeZone: "UTC" },
+        ],
+      });
+    });
+  });
+
+  it("supports recurring moveMode selection and Complete forever button", async () => {
+    const user = userEvent.setup();
+    const handlers = makeHandlers();
+
+    const recurrence = {
+      frequency: "weekly" as const,
+      mode: "schedule" as const,
+      interval: 1,
+      anchorDate: "2026-06-10",
+    };
+
+    render(
+      <TaskDetailPanel
+        open
+        task={makeTask({
+          dueDate: "2026-06-10",
+          dueTime: "09:00",
+          dueTz: "UTC",
+          recurrence,
+          occurrenceId: "occ-1",
+        })}
+        project={INBOX_PROJECT}
+        projects={ALL_PROJECTS}
+        sections={INBOX_SECTIONS}
+        personalLabels={PERSONAL_LABELS}
+        sharedLabels={SHARED_LABELS}
+        {...handlers}
+      />,
+    );
+
+    const completeForeverButton = await screen.findByRole("button", { name: "Complete forever" });
+    await user.click(completeForeverButton);
+    expect(handlers.onCompleteOccurrence).toHaveBeenCalledWith({ forever: true });
+
+    // Edit schedule time to reveal moveMode selector
+    await user.click(screen.getByLabelText("Date, time and repeat"));
+    await user.click(await screen.findByRole("button", { name: "11:30" }));
+    await user.click(screen.getByRole("button", { name: "Done" }));
+
+    const occurrenceBtn = await screen.findByRole("button", { name: "Move this occurrence only" });
+    const ruleBtn = screen.getByRole("button", { name: "Change entire repeat rule" });
+    expect(occurrenceBtn).toHaveAttribute("aria-pressed", "true");
+    expect(ruleBtn).toHaveAttribute("aria-pressed", "false");
+
+    await user.click(ruleBtn);
+    expect(ruleBtn).toHaveAttribute("aria-pressed", "true");
+
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() => {
+      expect(handlers.onSaveDetails).toHaveBeenCalledWith({
+        schedule: {
+          dueDate: "2026-06-10",
+          dueTime: "11:30",
+          dueTz: "UTC",
+          recurrence,
+          occurrenceId: "occ-1",
+          moveMode: "rule",
+        },
+      });
+    });
+  });
+
+  it("renders C34 schedule conflict banner with paused reminders and resolution buttons", async () => {
+    const user = userEvent.setup();
+    const handlers = makeHandlers();
+
+    const scheduleConflict: WorkspaceConflictDraft = {
+      fields: ["completed-vs-reschedule"],
+      deleted: false,
+      completedVsReschedule: true,
+      localDueDate: "2026-06-12",
+      localDueTime: "10:00",
+      localDueTz: "UTC",
+    };
+
+    render(
+      <TaskDetailPanel
+        open
+        task={makeTask({
+          dueDate: "2026-06-10",
+          dueTime: "09:00",
+          dueTz: "UTC",
+          remindersPaused: true,
+        })}
+        project={INBOX_PROJECT}
+        projects={ALL_PROJECTS}
+        sections={INBOX_SECTIONS}
+        personalLabels={PERSONAL_LABELS}
+        sharedLabels={SHARED_LABELS}
+        conflict={scheduleConflict}
+        {...handlers}
+      />,
+    );
+
+    expect(await screen.findByText("Schedule conflict")).toBeInTheDocument();
+    expect(screen.getByText(/Reminders are paused until you resolve this conflict/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Keep server schedule" }));
+    expect(handlers.onResolveConflict).toHaveBeenCalledWith("keep-server");
+
+    await user.click(screen.getByRole("button", { name: "Use my version" }));
+    expect(handlers.onResolveConflict).toHaveBeenCalledWith("use-local", {
+      title: "Draft synthetic quarterly note",
+      description: "Review checklist items",
+    });
   });
 });

@@ -19,6 +19,7 @@ const migrations = [
   "003-private-links",
   "004-projects",
   "005-workspace",
+  "006-scheduling",
 ];
 
 function createWorkspaceDb() {
@@ -899,6 +900,665 @@ it("paginates snapshots at 50 tasks and returns sections and labels only on the 
     expect(page2.more).toBe(false);
     expect(page2.sections).toEqual([]);
     expect(page2.labels).toEqual([]);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+it("handles C03, C04, and C05 scheduling fields, independent versions, and clearing dueDate", () => {
+  const ctx = createWorkspaceDb();
+  try {
+    const owner = ctx.addUser("owner-1", "owner@example.test");
+    const shared = ctx.addSharedProject(owner.ownerId, "Schedule Lab");
+    const scope = { ...owner, ...shared };
+
+    // C05: durationMinutes alone without a dueDate.
+    const estimateOnlyId = randomUUID();
+    applyWorkspaceOperation(ctx.db, owner.ownerId, scope, {
+      id: randomUUID(),
+      kind: "task.create",
+      taskId: estimateOnlyId,
+      projectId: shared.projectId,
+      title: "Draft outline",
+      durationMinutes: 45,
+    });
+    let snap = listProjectSnapshot(ctx.db, owner.ownerId, scope, null);
+    const estimateTask = snap.tasks.find(t => t.id === estimateOnlyId)!;
+    expect(estimateTask).toMatchObject({
+      dueDate: null,
+      dueTime: null,
+      dueTz: null,
+      durationMinutes: 45,
+      deadlineDate: null,
+      recurrence: null,
+      occurrenceId: null,
+      scheduleVersion: 1,
+      durationVersion: 1,
+      deadlineVersion: 1,
+      reminders: [],
+      reminderVersion: 1,
+      remindersPaused: false,
+    });
+
+    // C03: plan 2026-12-30 with deadline 2027-01-01, then move work date to 2026-12-31.
+    const plannedId = randomUUID();
+    applyWorkspaceOperation(ctx.db, owner.ownerId, scope, {
+      id: randomUUID(),
+      kind: "task.create",
+      taskId: plannedId,
+      projectId: shared.projectId,
+      title: "Submit report",
+      dueDate: "2026-12-30",
+      dueTime: "10:00",
+      dueTz: "UTC",
+      deadlineDate: "2027-01-01",
+      recurrence: { frequency: "weekly", mode: "schedule", interval: 1 },
+    });
+    snap = listProjectSnapshot(ctx.db, owner.ownerId, scope, null);
+    let planned = snap.tasks.find(t => t.id === plannedId)!;
+    const firstOccId = planned.occurrenceId;
+    expect(firstOccId).toBeTruthy();
+    expect(planned.recurrence).toMatchObject({
+      frequency: "weekly",
+      mode: "schedule",
+      interval: 1,
+      anchorDate: "2026-12-30",
+    });
+
+    // Concurrent duration and schedule edits on baseVersion 1 both succeed independently.
+    expect(applyWorkspaceOperation(ctx.db, owner.ownerId, scope, {
+      id: randomUUID(),
+      kind: "task.update",
+      taskId: plannedId,
+      projectId: shared.projectId,
+      durationMinutes: { value: 60, baseVersion: 1 },
+    })).toMatchObject({ outcome: "applied" });
+    expect(applyWorkspaceOperation(ctx.db, owner.ownerId, scope, {
+      id: randomUUID(),
+      kind: "task.update",
+      taskId: plannedId,
+      projectId: shared.projectId,
+      schedule: {
+        value: {
+          dueDate: "2026-12-31",
+          dueTime: "11:00",
+          dueTz: "UTC",
+          recurrence: { frequency: "weekly", mode: "schedule", interval: 1 },
+        },
+        baseVersion: 1,
+      },
+    })).toMatchObject({ outcome: "applied" });
+
+    snap = listProjectSnapshot(ctx.db, owner.ownerId, scope, null);
+    planned = snap.tasks.find(t => t.id === plannedId)!;
+    expect(planned.dueDate).toBe("2026-12-31");
+    expect(planned.dueTime).toBe("11:00");
+    expect(planned.occurrenceId).not.toBe(firstOccId);
+    expect(planned.durationMinutes).toBe(60);
+    expect(planned.deadlineDate).toBe("2027-01-01");
+    expect(planned.scheduleVersion).toBe(2);
+    expect(planned.durationVersion).toBe(2);
+    expect(planned.deadlineVersion).toBe(1);
+
+    // C04: clear dueDate -> clears dueTime, dueTz, recurrence, occurrenceId while preserving deadlineDate.
+    applyWorkspaceOperation(ctx.db, owner.ownerId, scope, {
+      id: randomUUID(),
+      kind: "task.update",
+      taskId: plannedId,
+      projectId: shared.projectId,
+      schedule: {
+        value: {
+          dueDate: null,
+          dueTime: null,
+          dueTz: null,
+          recurrence: null,
+        },
+        baseVersion: 2,
+      },
+    });
+    snap = listProjectSnapshot(ctx.db, owner.ownerId, scope, null);
+    planned = snap.tasks.find(t => t.id === plannedId)!;
+    expect(planned).toMatchObject({
+      dueDate: null,
+      dueTime: null,
+      dueTz: null,
+      recurrence: null,
+      occurrenceId: null,
+      deadlineDate: "2027-01-01",
+      scheduleVersion: 3,
+      deadlineVersion: 1,
+    });
+
+    // Validation rejections.
+    for (const bad of [
+      {
+        id: randomUUID(),
+        kind: "task.create",
+        taskId: randomUUID(),
+        projectId: shared.projectId,
+        title: "Time without date",
+        dueTime: "09:00",
+      },
+      {
+        id: randomUUID(),
+        kind: "task.create",
+        taskId: randomUUID(),
+        projectId: shared.projectId,
+        title: "Repeat without date",
+        recurrence: { frequency: "daily", mode: "schedule", interval: 1 },
+      },
+      {
+        id: randomUUID(),
+        kind: "task.create",
+        taskId: randomUUID(),
+        projectId: shared.projectId,
+        title: "Bad zone",
+        dueDate: "2026-12-30",
+        dueTz: "Mars/Olympus",
+      },
+      {
+        id: randomUUID(),
+        kind: "task.create",
+        taskId: randomUUID(),
+        projectId: shared.projectId,
+        title: "Bad duration",
+        durationMinutes: 1441,
+      },
+      {
+        id: randomUUID(),
+        kind: "task.update",
+        taskId: plannedId,
+        projectId: shared.projectId,
+        clearRemindersPaused: false,
+      },
+      {
+        id: randomUUID(),
+        kind: "task.update",
+        taskId: plannedId,
+        projectId: shared.projectId,
+        schedule: {
+          value: {
+            dueDate: null,
+            dueTime: "10:00",
+            dueTz: null,
+            recurrence: null,
+          },
+          baseVersion: 3,
+        },
+      },
+      {
+        id: randomUUID(),
+        kind: "task.completeOccurrence",
+        taskId: plannedId,
+        projectId: shared.projectId,
+        occurrenceId: "   ",
+        completedOnDate: "2026-12-30",
+      },
+    ]) {
+      expect(() => applyWorkspaceOperation(ctx.db, owner.ownerId, scope, bad)).toThrow("Invalid");
+    }
+
+    // Converging stale schedule update does not conflict.
+    expect(applyWorkspaceOperation(ctx.db, owner.ownerId, scope, {
+      id: randomUUID(),
+      kind: "task.update",
+      taskId: plannedId,
+      projectId: shared.projectId,
+      schedule: {
+        value: { dueDate: null, dueTime: null, dueTz: null, recurrence: null },
+        baseVersion: 1,
+      },
+    })).toMatchObject({ outcome: "applied" });
+    // Diverging stale schedule update conflicts.
+    expect(applyWorkspaceOperation(ctx.db, owner.ownerId, scope, {
+      id: randomUUID(),
+      kind: "task.update",
+      taskId: plannedId,
+      projectId: shared.projectId,
+      schedule: {
+        value: { dueDate: "2027-01-05", dueTime: null, dueTz: null, recurrence: null },
+        baseVersion: 1,
+      },
+    })).toMatchObject({ outcome: "conflict", conflicts: ["schedule"] });
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+it("advances recurring tasks for C14, C17, C19, C24, C27, C28, and forever completion", () => {
+  const ctx = createWorkspaceDb();
+  try {
+    const owner = ctx.addUser("owner-1", "owner@example.test");
+    const shared = ctx.addSharedProject(owner.ownerId, "Recurrence Lab");
+    const scope = { ...owner, ...shared };
+
+    const getTask = (taskId: string) =>
+      listProjectSnapshot(ctx.db, owner.ownerId, scope, null).tasks.find(t => t.id === taskId)!;
+
+    // C17: Mon 2026-12-28 weekly moved once to Tue 2026-12-29 keeps anchorDate and advances to Mon 2027-01-04.
+    const c17Id = randomUUID();
+    applyWorkspaceOperation(ctx.db, owner.ownerId, scope, {
+      id: randomUUID(),
+      kind: "task.create",
+      taskId: c17Id,
+      projectId: shared.projectId,
+      title: "Weekly standup",
+      dueDate: "2026-12-28",
+      recurrence: { frequency: "weekly", mode: "schedule", interval: 1 },
+    });
+    applyWorkspaceOperation(ctx.db, owner.ownerId, scope, {
+      id: randomUUID(),
+      kind: "task.update",
+      taskId: c17Id,
+      projectId: shared.projectId,
+      schedule: {
+        value: {
+          dueDate: "2026-12-29",
+          dueTime: null,
+          dueTz: null,
+          recurrence: { frequency: "weekly", mode: "schedule", interval: 1 },
+          moveMode: "occurrence",
+        },
+        baseVersion: 1,
+      },
+    });
+    let c17 = getTask(c17Id);
+    expect(c17.recurrence?.anchorDate).toBe("2026-12-28");
+    const c17Occ = c17.occurrenceId!;
+    applyWorkspaceOperation(ctx.db, owner.ownerId, scope, {
+      id: randomUUID(),
+      kind: "task.completeOccurrence",
+      taskId: c17Id,
+      projectId: shared.projectId,
+      occurrenceId: c17Occ,
+      completedOnDate: "2026-12-29",
+      expectedScheduleVersion: 2,
+    });
+    c17 = getTask(c17Id);
+    expect(c17.dueDate).toBe("2027-01-04");
+    expect(c17.completed).toBe(false);
+    expect(c17.scheduleVersion).toBe(3);
+
+    // C24: second offline completion of the same occurrenceId is idempotent and does not advance again.
+    expect(applyWorkspaceOperation(ctx.db, owner.ownerId, scope, {
+      id: randomUUID(),
+      kind: "task.completeOccurrence",
+      taskId: c17Id,
+      projectId: shared.projectId,
+      occurrenceId: c17Occ,
+      completedOnDate: "2026-12-29",
+      expectedScheduleVersion: 2,
+    })).toMatchObject({ outcome: "applied" });
+    c17 = getTask(c17Id);
+    expect(c17.dueDate).toBe("2027-01-04");
+    expect(c17.scheduleVersion).toBe(3);
+    const c17Rows = ctx.db.prepare(
+      "SELECT COUNT(*) AS count FROM task_occurrence_completions WHERE task_id = ?",
+    ).get(c17Id);
+    expect(Number(c17Rows?.count)).toBe(1);
+
+    // moveMode "rule" resets anchorDate to new dueDate.
+    applyWorkspaceOperation(ctx.db, owner.ownerId, scope, {
+      id: randomUUID(),
+      kind: "task.update",
+      taskId: c17Id,
+      projectId: shared.projectId,
+      schedule: {
+        value: {
+          dueDate: "2026-12-31",
+          dueTime: null,
+          dueTz: null,
+          recurrence: { frequency: "weekly", mode: "schedule", interval: 1 },
+          moveMode: "rule",
+        },
+        baseVersion: 3,
+      },
+    });
+    c17 = getTask(c17Id);
+    expect(c17.recurrence?.anchorDate).toBe("2026-12-31");
+
+    // C19: Annual 10 Dec 2026 moved once to 15 Jan 2027 advances to 10 Dec 2027.
+    const c19Id = randomUUID();
+    applyWorkspaceOperation(ctx.db, owner.ownerId, scope, {
+      id: randomUUID(),
+      kind: "task.create",
+      taskId: c19Id,
+      projectId: shared.projectId,
+      title: "Annual review",
+      dueDate: "2026-12-10",
+      recurrence: { frequency: "yearly", mode: "schedule", interval: 1 },
+    });
+    applyWorkspaceOperation(ctx.db, owner.ownerId, scope, {
+      id: randomUUID(),
+      kind: "task.update",
+      taskId: c19Id,
+      projectId: shared.projectId,
+      schedule: {
+        value: {
+          dueDate: "2027-01-15",
+          dueTime: null,
+          dueTz: null,
+          recurrence: { frequency: "yearly", mode: "schedule", interval: 1 },
+          moveMode: "occurrence",
+        },
+        baseVersion: 1,
+      },
+    });
+    const c19 = getTask(c19Id);
+    expect(c19.recurrence?.anchorDate).toBe("2026-12-10");
+    expect(c19.recurrence?.anchorDay).toBe(10);
+    applyWorkspaceOperation(ctx.db, owner.ownerId, scope, {
+      id: randomUUID(),
+      kind: "task.completeOccurrence",
+      taskId: c19Id,
+      projectId: shared.projectId,
+      occurrenceId: c19.occurrenceId!,
+      completedOnDate: "2027-01-15",
+    });
+    expect(getTask(c19Id).dueDate).toBe("2027-12-10");
+
+    // C14: daily until 2026-12-31 finishes series when completed on 2026-12-31.
+    const c14Id = randomUUID();
+    applyWorkspaceOperation(ctx.db, owner.ownerId, scope, {
+      id: randomUUID(),
+      kind: "task.create",
+      taskId: c14Id,
+      projectId: shared.projectId,
+      title: "Year-end check",
+      dueDate: "2026-12-31",
+      recurrence: { frequency: "daily", mode: "schedule", interval: 1, untilDate: "2026-12-31" },
+      reminders: [{ id: "r1", kind: "relative", offsetMinutes: 30 }],
+    });
+    let c14 = getTask(c14Id);
+    applyWorkspaceOperation(ctx.db, owner.ownerId, scope, {
+      id: randomUUID(),
+      kind: "task.completeOccurrence",
+      taskId: c14Id,
+      projectId: shared.projectId,
+      occurrenceId: c14.occurrenceId!,
+      completedOnDate: "2026-12-31",
+    });
+    c14 = getTask(c14Id);
+    expect(c14).toMatchObject({
+      completed: true,
+      completedVersion: 2,
+      recurrence: null,
+      occurrenceId: null,
+      remindersPaused: false,
+    });
+    const c14Reminders = ctx.db.prepare(
+      "SELECT status FROM task_reminder_instances WHERE task_id = ?",
+    ).all(c14Id);
+    expect(c14Reminders.every(r => r.status === "cancelled")).toBe(true);
+
+    // C27: monthly 2027-01-31 -> 2027-02-28 -> 2027-03-31 preserving anchorDay 31.
+    const c27Id = randomUUID();
+    applyWorkspaceOperation(ctx.db, owner.ownerId, scope, {
+      id: randomUUID(),
+      kind: "task.create",
+      taskId: c27Id,
+      projectId: shared.projectId,
+      title: "Month-end close",
+      dueDate: "2027-01-31",
+      recurrence: { frequency: "monthly", mode: "schedule", interval: 1 },
+    });
+    let c27 = getTask(c27Id);
+    expect(c27.recurrence?.anchorDay).toBe(31);
+    applyWorkspaceOperation(ctx.db, owner.ownerId, scope, {
+      id: randomUUID(),
+      kind: "task.completeOccurrence",
+      taskId: c27Id,
+      projectId: shared.projectId,
+      occurrenceId: c27.occurrenceId!,
+      completedOnDate: "2027-01-31",
+    });
+    c27 = getTask(c27Id);
+    expect(c27.dueDate).toBe("2027-02-28");
+    expect(c27.recurrence?.anchorDay).toBe(31);
+    applyWorkspaceOperation(ctx.db, owner.ownerId, scope, {
+      id: randomUUID(),
+      kind: "task.completeOccurrence",
+      taskId: c27Id,
+      projectId: shared.projectId,
+      occurrenceId: c27.occurrenceId!,
+      completedOnDate: "2027-02-28",
+    });
+    expect(getTask(c27Id).dueDate).toBe("2027-03-31");
+
+    // C28: annual 2028-02-29 -> 2029-02-28 -> ... -> 2032-02-29 preserving anchorDay 29.
+    const c28Id = randomUUID();
+    applyWorkspaceOperation(ctx.db, owner.ownerId, scope, {
+      id: randomUUID(),
+      kind: "task.create",
+      taskId: c28Id,
+      projectId: shared.projectId,
+      title: "Leap day audit",
+      dueDate: "2028-02-29",
+      recurrence: { frequency: "yearly", mode: "schedule", interval: 1 },
+    });
+    let c28 = getTask(c28Id);
+    expect(c28.recurrence?.anchorDay).toBe(29);
+    for (const [completedDate, expectedNext] of [
+      ["2028-02-29", "2029-02-28"],
+      ["2029-02-28", "2030-02-28"],
+      ["2030-02-28", "2031-02-28"],
+      ["2031-02-28", "2032-02-29"],
+    ] as const) {
+      applyWorkspaceOperation(ctx.db, owner.ownerId, scope, {
+        id: randomUUID(),
+        kind: "task.completeOccurrence",
+        taskId: c28Id,
+        projectId: shared.projectId,
+        occurrenceId: c28.occurrenceId!,
+        completedOnDate: completedDate,
+      });
+      c28 = getTask(c28Id);
+      expect(c28.dueDate).toBe(expectedNext);
+      expect(c28.recurrence?.anchorDay).toBe(29);
+    }
+
+    // forever: true completes the series permanently and cancels reminders.
+    const foreverId = randomUUID();
+    applyWorkspaceOperation(ctx.db, owner.ownerId, scope, {
+      id: randomUUID(),
+      kind: "task.create",
+      taskId: foreverId,
+      projectId: shared.projectId,
+      title: "Stop repeating",
+      dueDate: "2026-12-30",
+      recurrence: { frequency: "weekly", mode: "schedule", interval: 1 },
+      reminders: [{ id: "r-forever", kind: "relative", offsetMinutes: 15 }],
+    });
+    let foreverTask = getTask(foreverId);
+    applyWorkspaceOperation(ctx.db, owner.ownerId, scope, {
+      id: randomUUID(),
+      kind: "task.completeOccurrence",
+      taskId: foreverId,
+      projectId: shared.projectId,
+      occurrenceId: foreverTask.occurrenceId!,
+      completedOnDate: "2026-12-30",
+      forever: true,
+    });
+    foreverTask = getTask(foreverId);
+    expect(foreverTask.completed).toBe(true);
+    expect(foreverTask.remindersPaused).toBe(false);
+    const completionRow = ctx.db.prepare(
+      "SELECT next_due_date FROM task_occurrence_completions WHERE task_id = ?",
+    ).get(foreverId);
+    expect(completionRow?.next_due_date).toBeNull();
+    const foreverReminders = ctx.db.prepare(
+      "SELECT status FROM task_reminder_instances WHERE task_id = ?",
+    ).all(foreverId);
+    expect(foreverReminders.every(r => r.status === "cancelled")).toBe(true);
+
+    // Deleting a task causes subsequent task.completeOccurrence to return conflict ["deleted"].
+    const delOp = { id: randomUUID(), kind: "task.delete" as const, taskId: c27Id, projectId: shared.projectId };
+    applyWorkspaceOperation(ctx.db, owner.ownerId, scope, delOp);
+    expect(applyWorkspaceOperation(ctx.db, owner.ownerId, scope, {
+      id: randomUUID(),
+      kind: "task.completeOccurrence",
+      taskId: c27Id,
+      projectId: shared.projectId,
+      occurrenceId: getTask(c27Id).occurrenceId!,
+      completedOnDate: "2027-03-31",
+    })).toMatchObject({ outcome: "conflict", conflicts: ["deleted"] });
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+it("maintains reminder instances for C26, C34 conflicts, clearRemindersPaused, and delete cancellation", () => {
+  const ctx = createWorkspaceDb();
+  try {
+    const owner = ctx.addUser("owner-1", "owner@example.test");
+    const shared = ctx.addSharedProject(owner.ownerId, "Reminder Lab");
+    const scope = { ...owner, ...shared };
+
+    const getTask = (taskId: string) =>
+      listProjectSnapshot(ctx.db, owner.ownerId, scope, null).tasks.find(t => t.id === taskId)!;
+    const getInstances = (taskId: string) =>
+      ctx.db.prepare(
+        "SELECT reminder_id, fire_at_iso, status, schedule_version FROM task_reminder_instances WHERE task_id = ? ORDER BY status, reminder_id, fire_at_iso",
+      ).all(taskId) as Array<{ reminder_id: string; fire_at_iso: string; status: string; schedule_version: number }>;
+
+    // C26: fixed 12:00 reminder stays at 12:00 while relative 30m reminder moves from 15:30 to 16:30.
+    const c26Id = randomUUID();
+    applyWorkspaceOperation(ctx.db, owner.ownerId, scope, {
+      id: randomUUID(),
+      kind: "task.create",
+      taskId: c26Id,
+      projectId: shared.projectId,
+      title: "Client call",
+      dueDate: "2026-12-30",
+      dueTime: "16:00",
+      dueTz: "UTC",
+      reminders: [
+        { id: "fixed-noon", kind: "fixed", date: "2026-12-30", time: "12:00", timeZone: "UTC" },
+        { id: "rel-30m", kind: "relative", offsetMinutes: 30 },
+      ],
+    });
+    const active = getInstances(c26Id).filter(r => r.status === "scheduled");
+    expect(active).toEqual([
+      { reminder_id: "fixed-noon", fire_at_iso: "2026-12-30T12:00:00.000Z", status: "scheduled", schedule_version: 1 },
+      { reminder_id: "rel-30m", fire_at_iso: "2026-12-30T15:30:00.000Z", status: "scheduled", schedule_version: 1 },
+    ]);
+
+    applyWorkspaceOperation(ctx.db, owner.ownerId, scope, {
+      id: randomUUID(),
+      kind: "task.update",
+      taskId: c26Id,
+      projectId: shared.projectId,
+      schedule: {
+        value: { dueDate: "2026-12-30", dueTime: "17:00", dueTz: "UTC", recurrence: null },
+        baseVersion: 1,
+      },
+    });
+    const allC26 = getInstances(c26Id);
+    expect(allC26.filter(r => r.status === "cancelled")).toHaveLength(2);
+    expect(allC26.filter(r => r.status === "scheduled")).toEqual([
+      { reminder_id: "fixed-noon", fire_at_iso: "2026-12-30T12:00:00.000Z", status: "scheduled", schedule_version: 2 },
+      { reminder_id: "rel-30m", fire_at_iso: "2026-12-30T16:30:00.000Z", status: "scheduled", schedule_version: 2 },
+    ]);
+
+    // C34 branch 1: completing via task.update with stale expectedScheduleVersion pauses reminders.
+    const c34aRes = applyWorkspaceOperation(ctx.db, owner.ownerId, scope, {
+      id: randomUUID(),
+      kind: "task.update",
+      taskId: c26Id,
+      projectId: shared.projectId,
+      completed: { value: true, baseVersion: 1 },
+      expectedScheduleVersion: 1,
+    });
+    expect(c34aRes).toMatchObject({ outcome: "conflict", conflicts: ["completed-vs-reschedule"] });
+    expect(getTask(c26Id).completed).toBe(false);
+    expect(getTask(c26Id).remindersPaused).toBe(true);
+    expect(getInstances(c26Id).filter(r => r.status === "paused")).toHaveLength(2);
+    expect(getInstances(c26Id).filter(r => r.status === "scheduled")).toHaveLength(0);
+
+    // clearRemindersPaused resets remindersPaused and rebuilds scheduled instances.
+    applyWorkspaceOperation(ctx.db, owner.ownerId, scope, {
+      id: randomUUID(),
+      kind: "task.update",
+      taskId: c26Id,
+      projectId: shared.projectId,
+      clearRemindersPaused: true,
+    });
+    expect(getTask(c26Id).remindersPaused).toBe(false);
+    expect(getInstances(c26Id).filter(r => r.status === "scheduled")).toHaveLength(2);
+
+    // C34 via task.completeOccurrence with stale expectedScheduleVersion pauses reminders.
+    const c34OccRes = applyWorkspaceOperation(ctx.db, owner.ownerId, scope, {
+      id: randomUUID(),
+      kind: "task.completeOccurrence",
+      taskId: c26Id,
+      projectId: shared.projectId,
+      occurrenceId: getTask(c26Id).occurrenceId!,
+      completedOnDate: "2026-12-30",
+      expectedScheduleVersion: 1,
+    });
+    expect(c34OccRes).toMatchObject({ outcome: "conflict", conflicts: ["completed-vs-reschedule"] });
+    expect(getTask(c26Id).completed).toBe(false);
+    expect(getTask(c26Id).remindersPaused).toBe(true);
+    expect(getInstances(c26Id).filter(r => r.status === "paused")).toHaveLength(2);
+
+    // C34 branch 2: rescheduling an already-completed task with stale expectedCompletedVersion.
+    const c34bId = randomUUID();
+    applyWorkspaceOperation(ctx.db, owner.ownerId, scope, {
+      id: randomUUID(),
+      kind: "task.create",
+      taskId: c34bId,
+      projectId: shared.projectId,
+      title: "Already finished",
+      dueDate: "2026-12-30",
+      dueTime: "10:00",
+      dueTz: "UTC",
+      reminders: [{ id: "rel-10m", kind: "relative", offsetMinutes: 10 }],
+    });
+    applyWorkspaceOperation(ctx.db, owner.ownerId, scope, {
+      id: randomUUID(),
+      kind: "task.update",
+      taskId: c34bId,
+      projectId: shared.projectId,
+      completed: { value: true, baseVersion: 1 },
+    });
+    expect(getInstances(c34bId).every(r => r.status === "cancelled")).toBe(true);
+    const c34bRes = applyWorkspaceOperation(ctx.db, owner.ownerId, scope, {
+      id: randomUUID(),
+      kind: "task.update",
+      taskId: c34bId,
+      projectId: shared.projectId,
+      schedule: {
+        value: { dueDate: "2026-12-31", dueTime: "10:00", dueTz: "UTC", recurrence: null },
+        baseVersion: 1,
+      },
+      expectedCompletedVersion: 1,
+    });
+    expect(c34bRes).toMatchObject({ outcome: "conflict", conflicts: ["completed-vs-reschedule"] });
+    expect(getTask(c34bId).completed).toBe(true);
+    expect(getTask(c34bId).remindersPaused).toBe(true);
+    expect(getTask(c34bId).dueDate).toBe("2026-12-30");
+
+    // Reopening a completed task rebuilds reminder instances.
+    applyWorkspaceOperation(ctx.db, owner.ownerId, scope, {
+      id: randomUUID(),
+      kind: "task.update",
+      taskId: c34bId,
+      projectId: shared.projectId,
+      completed: { value: false, baseVersion: 2 },
+      clearRemindersPaused: true,
+    });
+    expect(getTask(c34bId).completed).toBe(false);
+    expect(getTask(c34bId).remindersPaused).toBe(false);
+    expect(getInstances(c34bId).filter(r => r.status === "scheduled")).toHaveLength(1);
+
+    // Deleting a task cancels active reminder instances.
+    applyWorkspaceOperation(ctx.db, owner.ownerId, scope, {
+      id: randomUUID(),
+      kind: "task.delete",
+      taskId: c34bId,
+      projectId: shared.projectId,
+    });
+    expect(getInstances(c34bId).every(r => r.status === "cancelled")).toBe(true);
   } finally {
     ctx.cleanup();
   }

@@ -37,6 +37,16 @@ const empty = page => page.getByText("All clear for today").waitFor();
 const focus = page => page.evaluate(() => window.dispatchEvent(new Event("focus")));
 const escapeRe = value => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+function localIsoDate(deltaDays = 0) {
+  const now = new Date();
+  now.setHours(12, 0, 0, 0);
+  now.setDate(now.getDate() + deltaDays);
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
 async function noVisibleAlerts(page) {
   const texts = (await page.getByRole("alert").allTextContents()).filter(text => text.trim().length > 0);
   assert.deepEqual(texts, []);
@@ -87,6 +97,13 @@ async function selectProject(page, name, expandParent) {
     const expand = root.getByRole("button", { name: "Expand " + expandParent, exact: true });
     if (await expand.isVisible()) await expand.click();
   }
+  await root.getByRole("button", { name: new RegExp("^" + escapeRe(name) + "(\\s|\\d|$)") }).click();
+  await page.getByRole("heading", { name, exact: true }).waitFor();
+  await synced(page);
+}
+
+async function selectView(page, name) {
+  const root = await navRoot(page);
   await root.getByRole("button", { name: new RegExp("^" + escapeRe(name) + "(\\s|\\d|$)") }).click();
   await page.getByRole("heading", { name, exact: true }).waitFor();
   await synced(page);
@@ -278,9 +295,11 @@ async function checkProjects(owner, member) {
   await synced(owner);
   await noVisibleAlerts(owner);
 
-  // Member signs in, leaves drafts in Inbox and Planning, then inspects Studio.
+  // Member signs in (lands on Today), leaves drafts in Inbox and Planning, then inspects Studio.
   await member.reload();
   await submit(member, other, "Sign in");
+  await member.getByRole("heading", { name: "Today", exact: true }).waitFor();
+  await selectProject(member, "Inbox");
   await member.getByLabel("Task capture").fill("Personal notes");
   await selectProject(member, "Planning");
   await newTask(member).fill("Unrelated draft");
@@ -453,8 +472,219 @@ async function checkProjects(owner, member) {
   console.log("PASS revocation, fresh grant, stale receipt denial, project purge, unrelated data and completion");
 }
 
+async function checkScheduling(owner, member) {
+  const other = "other@example.test";
+  const cli = (...args) => execFileSync(process.execPath, ["scripts/project.mjs", ...args], { env, encoding: "utf8" }).trim();
+  const call = (page, resource, data) => page.evaluate(async ({ resource, data }) => {
+    const response = await fetch("/api/workspace/" + resource, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(data),
+    });
+    return { status: response.status, body: await response.json() };
+  }, { resource, data });
+  const account = page => page.evaluate(async () => (await fetch("/api/inbox/scope")).json());
+
+  const ownerId = db.prepare('SELECT id FROM "user" WHERE email = ?').get(email).id;
+  const ownerInboxId = db.prepare("SELECT id FROM projects WHERE owner_id = ? AND kind = 'inbox'").get(ownerId).id;
+  const ownerInboxGrantId = db.prepare("SELECT grant_id FROM project_grants WHERE project_id = ? AND user_id = ?").get(ownerInboxId, ownerId).grant_id;
+  const today = localIsoDate(0);
+  const yesterday = localIsoDate(-1);
+  const fixedDeadline = localIsoDate(5);
+
+  // 1. Overdue task with 45m duration and fixed deadline + Today composer + daily capacity + C03 bulk reschedule.
+  const overdueTaskId = crypto.randomUUID();
+  db.prepare(
+    "INSERT INTO tasks (id, project_id, created_by, title, due_date, deadline_date, duration_minutes, occurrence_id) VALUES (?,?,?,?,?,?,?,?)",
+  ).run(overdueTaskId, ownerInboxId, ownerId, "Overdue report", yesterday, fixedDeadline, 45, crypto.randomUUID());
+
+  await owner.reload();
+  await owner.getByRole("heading", { name: "Today", exact: true }).waitFor();
+  await synced(owner);
+  await button(owner, "Edit Overdue report").waitFor();
+
+  await owner.getByLabel("Task capture").fill("Quick unestimated check");
+  await button(owner, "Add task").click();
+  await button(owner, "Edit Quick unestimated check").waitFor();
+  await synced(owner);
+
+  const capacityText = await owner.getByLabel("Daily capacity").innerText();
+  assert.match(capacityText, /45m/);
+  assert.match(capacityText, /Unestimated: 1 task\b/);
+
+  await button(owner, "Reschedule to today").click();
+  await button(owner, "Reschedule to today").waitFor({ state: "detached" });
+  await synced(owner);
+  const movedOverdue = db.prepare("SELECT due_date, deadline_date FROM tasks WHERE id = ?").get(overdueTaskId);
+  assert.equal(movedOverdue.due_date, today);
+  assert.equal(movedOverdue.deadline_date, fixedDeadline);
+  await fits(owner);
+  console.log("PASS Today default, daily capacity, overdue reschedule and C03 fixed deadline");
+
+  // 2. C05 duration-only unscheduled task shows under Unscheduled estimates in Upcoming at 1440 and 390 px.
+  await selectProject(owner, "Inbox");
+  await owner.getByLabel("Task capture").fill("Estimate-only task");
+  await button(owner, "Add task").click();
+  await button(owner, "Edit Estimate-only task").waitFor();
+  await synced(owner);
+
+  await button(owner, "Edit Estimate-only task").click();
+  let dialog = owner.getByRole("dialog", { name: "Task details" });
+  await dialog.getByLabel("Duration").click();
+  await owner.getByRole("button", { name: "45m", exact: true }).click();
+  await owner.getByRole("button", { name: "Done", exact: true }).click();
+  await dialog.getByRole("button", { name: "Save changes", exact: true }).click();
+  await dialog.waitFor({ state: "detached" });
+  await synced(owner);
+
+  await selectView(owner, "Upcoming");
+  await owner.getByRole("button", { name: /Unscheduled estimates/ }).waitFor();
+  await button(owner, "Edit Estimate-only task").waitFor();
+  await fits(owner);
+  await owner.setViewportSize({ width: 390, height: 844 });
+  await fits(owner);
+  await owner.setViewportSize({ width: 1440, height: 844 });
+  console.log("PASS C05 duration-only task in Upcoming at 1440 and 390 px");
+
+  // 3. C27 monthly anchor preservation: 2027-01-31 -> 2027-02-28 -> 2027-03-31.
+  const c27Id = crypto.randomUUID();
+  db.prepare(
+    "INSERT INTO tasks (id, project_id, created_by, title, due_date, recurrence_json, occurrence_id) VALUES (?,?,?,?,?,?,?)",
+  ).run(
+    c27Id,
+    ownerInboxId,
+    ownerId,
+    "Monthly close",
+    "2027-01-31",
+    JSON.stringify({ frequency: "monthly", mode: "schedule", interval: 1, anchorDay: 31, anchorDate: "2027-01-31" }),
+    "occ-jan31",
+  );
+  const ownerScope = { ...(await account(owner)), projectId: ownerInboxId, grantId: ownerInboxGrantId };
+  const c27Step1 = await call(owner, "operations", {
+    scope: ownerScope,
+    operation: {
+      id: crypto.randomUUID(),
+      kind: "task.completeOccurrence",
+      taskId: c27Id,
+      projectId: ownerInboxId,
+      occurrenceId: "occ-jan31",
+      completedOnDate: "2027-01-31",
+      expectedScheduleVersion: 1,
+    },
+  });
+  assert.equal(c27Step1.status, 200);
+  const febRow = db.prepare("SELECT due_date, occurrence_id, schedule_version FROM tasks WHERE id = ?").get(c27Id);
+  assert.equal(febRow.due_date, "2027-02-28");
+  const c27Step2 = await call(owner, "operations", {
+    scope: ownerScope,
+    operation: {
+      id: crypto.randomUUID(),
+      kind: "task.completeOccurrence",
+      taskId: c27Id,
+      projectId: ownerInboxId,
+      occurrenceId: febRow.occurrence_id,
+      completedOnDate: "2027-02-28",
+      expectedScheduleVersion: febRow.schedule_version,
+    },
+  });
+  assert.equal(c27Step2.status, 200);
+  assert.equal(db.prepare("SELECT due_date FROM tasks WHERE id = ?").get(c27Id).due_date, "2027-03-31");
+  console.log("PASS C27 monthly anchor preservation 2027-01-31 -> 2027-02-28 -> 2027-03-31");
+
+  // 4. C24 two offline clients complete the same occurrence -> advances once.
+  const labProjectId = cli("create", "Schedule Lab", email);
+  cli("grant", labProjectId, other);
+  const c24Id = crypto.randomUUID();
+  db.prepare(
+    "INSERT INTO tasks (id, project_id, created_by, title, due_date, recurrence_json, occurrence_id) VALUES (?,?,?,?,?,?,?)",
+  ).run(
+    c24Id,
+    labProjectId,
+    ownerId,
+    "Weekly standup",
+    "2026-12-29",
+    JSON.stringify({ frequency: "weekly", mode: "schedule", interval: 1, anchorDate: "2026-12-29" }),
+    "occ-c24",
+  );
+  // Seed C34 task before syncing both clients into Schedule Lab.
+  const c34Id = crypto.randomUUID();
+  const c34OccId = crypto.randomUUID();
+  db.prepare(
+    "INSERT INTO tasks (id, project_id, created_by, title, due_date, due_time, due_tz, reminders_json, occurrence_id) VALUES (?,?,?,?,?,?,?,?,?)",
+  ).run(
+    c34Id,
+    labProjectId,
+    ownerId,
+    "Client call",
+    today,
+    "16:00",
+    "UTC",
+    JSON.stringify([{ id: "r-c34", kind: "relative", offsetMinutes: 30 }]),
+    c34OccId,
+  );
+  db.prepare(
+    "INSERT INTO task_reminder_instances (id, task_id, reminder_id, occurrence_id, schedule_version, fire_at_iso, status) VALUES (?,?,?,?,?,?,?)",
+  ).run(crypto.randomUUID(), c34Id, "r-c34", c34OccId, 1, today + "T15:30:00.000Z", "scheduled");
+
+  await owner.reload();
+  await selectProject(owner, "Schedule Lab");
+  await button(owner, "Edit Weekly standup").waitFor();
+  await button(owner, "Edit Client call").waitFor();
+
+  await member.reload();
+  await selectProject(member, "Schedule Lab");
+  await button(member, "Edit Weekly standup").waitFor();
+  await button(member, "Edit Client call").waitFor();
+
+  await owner.context().setOffline(true);
+  await member.context().setOffline(true);
+  await owner.getByRole("checkbox", { name: /Mark Weekly standup/ }).click();
+  await member.getByRole("checkbox", { name: /Mark Weekly standup/ }).click();
+  await owner.getByText(/Jan 5, 2027/).waitFor();
+  await member.getByText(/Jan 5, 2027/).waitFor();
+  await owner.context().setOffline(false);
+  await member.context().setOffline(false);
+  await focus(owner);
+  await focus(member);
+  await synced(owner);
+  await synced(member);
+  assert.equal(db.prepare("SELECT due_date FROM tasks WHERE id = ?").get(c24Id).due_date, "2027-01-05");
+  assert.equal(db.prepare("SELECT count(*) AS n FROM task_occurrence_completions WHERE task_id = ?").get(c24Id).n, 1);
+  console.log("PASS C24 two offline completions advance weekly occurrence once");
+
+  // 5. C34 offline completion vs reschedule pauses reminders until explicitly resolved.
+  await member.context().setOffline(true);
+  await member.getByRole("checkbox", { name: /Mark Client call/ }).click();
+  await button(member, "Edit Client call").waitFor({ state: "detached" });
+
+  await button(owner, "Edit Client call").click();
+  dialog = owner.getByRole("dialog", { name: "Task details" });
+  await dialog.getByLabel("Date, time and repeat").click();
+  await owner.getByRole("button", { name: /^Tomorrow/ }).click();
+  await owner.getByRole("button", { name: "Done", exact: true }).click();
+  await dialog.getByRole("button", { name: "Save changes", exact: true }).click();
+  await dialog.waitFor({ state: "detached" });
+  await synced(owner);
+
+  await member.context().setOffline(false);
+  await focus(member);
+  await member.getByText("Schedule conflict", { exact: true }).waitFor();
+  assert.equal(db.prepare("SELECT reminders_paused, completed FROM tasks WHERE id = ?").get(c34Id).reminders_paused, 1);
+  assert.equal(db.prepare("SELECT reminders_paused, completed FROM tasks WHERE id = ?").get(c34Id).completed, 0);
+  const pausedStatuses = db.prepare("SELECT status FROM task_reminder_instances WHERE task_id = ? AND status = 'paused'").all(c34Id);
+  assert(pausedStatuses.length >= 1);
+
+  await button(member, "Keep server schedule").click();
+  await member.getByText("Schedule conflict", { exact: true }).waitFor({ state: "detached" });
+  await synced(member);
+  assert.equal(db.prepare("SELECT reminders_paused FROM tasks WHERE id = ?").get(c34Id).reminders_paused, 0);
+  const scheduledStatuses = db.prepare("SELECT status FROM task_reminder_instances WHERE task_id = ? AND status = 'scheduled'").all(c34Id);
+  assert(scheduledStatuses.length >= 1);
+  console.log("PASS C34 completion vs reschedule pauses reminders and restores on resolve");
+}
+
 try {
-  for (const migration of ["001-private-inbox", "002-auth", "003-private-links", "004-projects", "005-workspace"]) {
+  for (const migration of ["001-private-inbox", "002-auth", "003-private-links", "004-projects", "005-workspace", "006-scheduling"]) {
     db.exec(readFileSync("migrations/" + migration + ".sql", "utf8"));
   }
   server = spawn(
@@ -483,13 +713,16 @@ try {
   await enroll(desktop, email);
   await submit(phone, email, "Sign in");
   for (const page of [desktop, phone]) {
+    await page.getByRole("heading", { name: "Today", exact: true }).waitFor();
     await empty(page);
     await button(page, "Add task").click();
     await page.getByText("Enter a task title before saving.").waitFor();
     await fits(page);
   }
-  console.log("PASS invitation, sign-in, empty and invalid states at 390 and 1440 px");
+  console.log("PASS invitation, sign-in, empty Today landing and invalid states at 390 and 1440 px");
 
+  await selectProject(desktop, "Inbox");
+  await selectProject(phone, "Inbox");
   const editor = desktop.getByLabel("Task capture");
   const raw = "Outline\nReview notes";
   await editor.fill(raw);
@@ -500,6 +733,7 @@ try {
   await editor.waitFor();
   assert.equal(await editor.inputValue(), raw);
   await desktop.reload();
+  await selectProject(desktop, "Inbox");
   assert.equal(await editor.inputValue(), raw);
   await desktop.context().setOffline(true);
   await desktop.getByText(/Offline/).waitFor();
@@ -518,6 +752,7 @@ try {
   assert.equal(db.prepare("SELECT title FROM tasks").get().title, raw);
 
   await phone.reload();
+  await selectProject(phone, "Inbox");
   const row = phone.getByRole("checkbox", { name: /Mark Outline/ });
   await row.waitFor();
   assert.equal(
@@ -539,6 +774,7 @@ try {
   const tab = await desktop.context().newPage();
   await tab.goto(origin);
   await synced(tab);
+  await selectProject(desktop, "Inbox");
   await editor.fill("Original owner draft");
   await button(desktop, "Sign out").click();
   await button(desktop, "Sign in").waitFor();
@@ -546,17 +782,20 @@ try {
   await tab.close();
 
   await enroll(desktop, "other@example.test");
+  await selectProject(desktop, "Inbox");
   assert.equal(await editor.inputValue(), "");
   db.exec("UPDATE session SET expiresAt = '2000-01-01T00:00:00.000Z'");
   await desktop.evaluate(() => window.dispatchEvent(new Event("focus")));
   await button(desktop, "Sign in").waitFor();
   await submit(desktop, email, "Sign in");
+  await selectProject(desktop, "Inbox");
   assert.equal(await editor.inputValue(), "Original owner draft");
   await editor.fill("");
   console.log("PASS phone completion, desktop sync, sign-out, expiry and draft isolation");
 
   await checkPersonalWorkspace(desktop);
   await checkProjects(desktop, phone);
+  await checkScheduling(desktop, phone);
   assert.deepEqual(errors, []);
 } finally {
   await browser?.close();

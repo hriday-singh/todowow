@@ -1,6 +1,6 @@
 # Local website setup
 
-Use Node 24 and pnpm. Work from apps/web. No migration runs on startup. The owner applies [001](../apps/web/migrations/001-private-inbox.sql), [002](../apps/web/migrations/002-auth.sql), [003](../apps/web/migrations/003-private-links.sql), [004](../apps/web/migrations/004-projects.sql), and [005](../apps/web/migrations/005-workspace.sql) in order to a local SQLite file outside the checkout. Use a fresh disposable database for development. Never put an account database in a public directory.
+Use Node 24 and pnpm. Work from apps/web. No migration runs on startup. The owner applies [001](../apps/web/migrations/001-private-inbox.sql), [002](../apps/web/migrations/002-auth.sql), [003](../apps/web/migrations/003-private-links.sql), [004](../apps/web/migrations/004-projects.sql), [005](../apps/web/migrations/005-workspace.sql), and [006](../apps/web/migrations/006-scheduling.sql) in order to a local SQLite file outside the checkout. Use a fresh disposable database for development. Never put an account database in a public directory.
 
 Copy [.env.example](../apps/web/.env.example) to .env.local. Set the absolute database path, the exact site origin without a trailing slash and a unique random secret. Use HTTPS outside loopback. Run `pnpm dev` locally. The showcase remains at /design-system.
 
@@ -30,5 +30,13 @@ To remove that member run `node --env-file=.env.local scripts/project.mjs revoke
 Migration 005 adds unified `tasks`, `project_sections`, `labels`, `task_labels`, `task_private_links`, and `workspace_receipts` tables alongside columns for nested personal projects. Each account receives a non-shareable Inbox project automatically on first workspace load. Use the sidebar (or navigation bottom sheet on phones) to add nested personal projects up to four levels deep, add sections inside projects, and filter tasks across accessible projects by label without moving them.
 
 Labels stay personal by default. On restricted shared projects, mark a label as shared only when project members should see it. Moving a task from Inbox or a personal project to a shared project requires removing link text from the title and description first; author-private links captured in Inbox remain owner-only. Task details support editing title, description, priority (`P1` to `P4`), section, labels, completion and reopening, and inline delete confirmation.
+
+## Scheduling, Today and Upcoming
+
+Migration 006 adds planned dates, optional wall times, floating or fixed IANA time zones, duration estimates, independent hard deadlines, recurring schedules, occurrence deduplication, and durable reminder instances. **Today** is the default landing view once signed in, with **Upcoming** and **Inbox** pinned in the sidebar and phone navigation sheet.
+
+Today shows a daily capacity summary built only from currently visible open tasks, listing total estimated duration separately from the count of unestimated tasks. Overdue items appear in a collapsible section with a bulk reschedule button that moves planned dates to today without changing any deadline. Capturing a task from Today saves it to your Inbox scheduled for today. Upcoming groups tasks across overdue, today, tomorrow, the next 14 days, later dates, and a collapsible section for tasks that have a duration estimate without a planned date.
+
+Task details provide non-native pickers for planned date, time, repeat rule, hard deadline, duration estimate, and relative or fixed reminders, plus a time zone policy selector. Selecting a skipped spring DST time shows a confirmation action preserving the minutes after the shift; a repeated fall DST time displays both offsets and uses the first occurrence once. Recurring tasks offer moving one occurrence without changing the repeat anchor or editing the full rule, and completing a series forever.
 
 See the [REST contract](openapi.yaml). The service uses database-backed per-minute limits shared across this small installation. It does not trust client forwarding headers. Before real users, test limits behind the home proxy and settle account recovery, retention, export, device cleanup, backups and restore reconciliation. Do not enable live use yet.

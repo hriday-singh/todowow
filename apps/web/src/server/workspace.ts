@@ -5,17 +5,28 @@ import {
   MAX_PROJECT_DEPTH,
   MAX_PROJECT_NAME_LENGTH,
   MAX_SECTION_NAME_LENGTH,
+  advanceOccurrence,
+  computeReminderFireTimes,
+  validCivilDate,
   validDescription,
+  validDurationMinutes,
   validInboxText,
   validLabelColor,
   validPlainName,
   validPriority,
   validPrivateUrls,
+  validRecurrenceSpec,
   validSharedTitle,
+  validTaskReminders,
+  validTimeZone,
+  validWallTime,
   type InboxScope,
   type LabelColor,
   type Priority,
   type ProjectScope,
+  type RecurrenceSpec,
+  type TaskReminder,
+  type TaskScheduleInput,
   type VersionedField,
   type WorkspaceConflictField,
   type WorkspaceLabel,
@@ -84,6 +95,163 @@ function parseVersionedField<T>(
     throw new Error("Invalid");
   }
   return { value: raw.value, baseVersion: raw.baseVersion };
+}
+
+function isOccurrenceId(value: unknown): value is string {
+  return typeof value === "string" && value.length >= 1 && value.length <= 120 && value.trim().length > 0;
+}
+
+function isMoveMode(value: unknown): value is "occurrence" | "rule" {
+  return value === "occurrence" || value === "rule";
+}
+
+function validTaskScheduleInput(value: unknown): value is TaskScheduleInput {
+  if (!isRecord(value)) return false;
+  if (!hasOnlyKeys(value, ["dueDate", "dueTime", "dueTz", "recurrence", "occurrenceId", "moveMode"])) {
+    return false;
+  }
+  if (
+    !Object.hasOwn(value, "dueDate") ||
+    !Object.hasOwn(value, "dueTime") ||
+    !Object.hasOwn(value, "dueTz") ||
+    !Object.hasOwn(value, "recurrence")
+  ) {
+    return false;
+  }
+  if (value.dueDate !== null && !validCivilDate(value.dueDate)) return false;
+  if (value.dueTime !== null && !validWallTime(value.dueTime)) return false;
+  if (value.dueTz !== null && !validTimeZone(value.dueTz)) return false;
+  if (value.recurrence !== null && !validRecurrenceSpec(value.recurrence)) return false;
+  if (Object.hasOwn(value, "occurrenceId") && value.occurrenceId !== null && !isOccurrenceId(value.occurrenceId)) {
+    return false;
+  }
+  if (Object.hasOwn(value, "moveMode") && !isMoveMode(value.moveMode)) return false;
+  if (value.dueDate === null && (value.dueTime !== null || value.recurrence !== null)) return false;
+  return true;
+}
+
+function extractDayOfMonth(date: string): number {
+  return Number(date.slice(8, 10));
+}
+
+function parseStoredRecurrence(raw: unknown): RecurrenceSpec | null {
+  if (raw === null || raw === undefined) return null;
+  return JSON.parse(String(raw)) as RecurrenceSpec;
+}
+
+function parseStoredReminders(raw: unknown): TaskReminder[] {
+  if (raw === null || raw === undefined) return [];
+  return JSON.parse(String(raw)) as TaskReminder[];
+}
+
+function normalizeCreateRecurrence(spec: RecurrenceSpec, dueDate: string): RecurrenceSpec {
+  const next: RecurrenceSpec = { ...spec };
+  if (next.anchorDate === undefined) {
+    next.anchorDate = dueDate;
+    if ((next.frequency === "monthly" || next.frequency === "yearly") && next.anchorDay === undefined) {
+      next.anchorDay = extractDayOfMonth(dueDate);
+    }
+  }
+  return next;
+}
+
+function normalizeUpdateRecurrence(
+  spec: RecurrenceSpec,
+  dueDate: string,
+  existingRecurrence: RecurrenceSpec | null,
+  moveMode: "occurrence" | "rule" | undefined,
+): RecurrenceSpec {
+  const next: RecurrenceSpec = { ...spec };
+  if (moveMode === "occurrence" && existingRecurrence && existingRecurrence.anchorDate !== undefined) {
+    next.anchorDate = existingRecurrence.anchorDate;
+    if (existingRecurrence.anchorDay !== undefined) {
+      next.anchorDay = existingRecurrence.anchorDay;
+    } else if (next.frequency === "monthly" || next.frequency === "yearly") {
+      next.anchorDay = extractDayOfMonth(existingRecurrence.anchorDate);
+    }
+    return next;
+  }
+  next.anchorDate = dueDate;
+  if (next.frequency === "monthly" || next.frequency === "yearly") {
+    next.anchorDay = extractDayOfMonth(dueDate);
+  }
+  return next;
+}
+
+function canonicalRecurrenceKey(spec: RecurrenceSpec | null): string | null {
+  if (!spec) return null;
+  return JSON.stringify({
+    frequency: spec.frequency,
+    mode: spec.mode,
+    interval: spec.interval,
+    daysOfWeek: spec.daysOfWeek ? [...spec.daysOfWeek].sort((a, b) => a - b) : null,
+    anchorDay: spec.anchorDay ?? null,
+    anchorDate: spec.anchorDate ?? null,
+    untilDate: spec.untilDate ?? null,
+  });
+}
+
+function canonicalRemindersKey(reminders: TaskReminder[]): string {
+  return JSON.stringify(
+    reminders.map(rem =>
+      rem.kind === "relative"
+        ? { id: rem.id, kind: rem.kind, offsetMinutes: rem.offsetMinutes }
+        : { id: rem.id, kind: rem.kind, date: rem.date, time: rem.time, timeZone: rem.timeZone ?? null },
+    ),
+  );
+}
+
+function cancelActiveReminderInstances(db: DatabaseSync, taskId: string, now: string) {
+  db.prepare(`
+    UPDATE task_reminder_instances
+    SET status = 'cancelled', updated_at = ?
+    WHERE task_id = ? AND status IN ('scheduled', 'paused')
+  `).run(now, taskId);
+}
+
+function pauseScheduledReminderInstances(db: DatabaseSync, taskId: string, now: string) {
+  db.prepare(`
+    UPDATE task_reminder_instances
+    SET status = 'paused', updated_at = ?
+    WHERE task_id = ? AND status = 'scheduled'
+  `).run(now, taskId);
+}
+
+function rebuildReminderInstances(
+  db: DatabaseSync,
+  taskId: string,
+  occurrenceId: string | null,
+  scheduleVersion: number,
+  dueDate: string | null,
+  dueTime: string | null,
+  dueTz: string | null,
+  reminders: TaskReminder[],
+  paused: boolean,
+  now: string,
+) {
+  cancelActiveReminderInstances(db, taskId, now);
+  if (reminders.length === 0) return;
+  const instances = computeReminderFireTimes(dueDate, dueTime, dueTz, reminders, "UTC");
+  if (instances.length === 0) return;
+  const status = paused ? "paused" : "scheduled";
+  const insert = db.prepare(`
+    INSERT INTO task_reminder_instances (
+      id, task_id, reminder_id, occurrence_id, schedule_version, fire_at_iso, status, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  for (const inst of instances) {
+    insert.run(
+      randomUUID(),
+      taskId,
+      inst.reminderId,
+      occurrenceId,
+      scheduleVersion,
+      inst.fireAtIso,
+      status,
+      now,
+      now,
+    );
+  }
 }
 
 function parseOperation(input: unknown): WorkspaceOperation {
@@ -297,6 +465,8 @@ function parseOperation(input: unknown): WorkspaceOperation {
       if (!hasOnlyKeys(input, [
         "id", "kind", "taskId", "projectId", "sectionId",
         "title", "description", "priority", "labelIds", "privateUrls",
+        "dueDate", "dueTime", "dueTz", "durationMinutes", "deadlineDate",
+        "recurrence", "reminders",
       ])) {
         throw new Error("Invalid");
       }
@@ -334,11 +504,51 @@ function parseOperation(input: unknown): WorkspaceOperation {
         if (!validPrivateUrls(input.privateUrls, title)) throw new Error("Invalid");
         op.privateUrls = input.privateUrls;
       }
+      if (Object.hasOwn(input, "dueDate")) {
+        if (input.dueDate !== null && !validCivilDate(input.dueDate)) throw new Error("Invalid");
+        op.dueDate = input.dueDate;
+      }
+      if (Object.hasOwn(input, "dueTime")) {
+        if (input.dueTime !== null && !validWallTime(input.dueTime)) throw new Error("Invalid");
+        op.dueTime = input.dueTime;
+      }
+      if (Object.hasOwn(input, "dueTz")) {
+        if (input.dueTz !== null && !validTimeZone(input.dueTz)) throw new Error("Invalid");
+        op.dueTz = input.dueTz;
+      }
+      if (Object.hasOwn(input, "durationMinutes")) {
+        if (input.durationMinutes !== null && !validDurationMinutes(input.durationMinutes)) {
+          throw new Error("Invalid");
+        }
+        op.durationMinutes = input.durationMinutes;
+      }
+      if (Object.hasOwn(input, "deadlineDate")) {
+        if (input.deadlineDate !== null && !validCivilDate(input.deadlineDate)) throw new Error("Invalid");
+        op.deadlineDate = input.deadlineDate;
+      }
+      if (Object.hasOwn(input, "recurrence")) {
+        if (input.recurrence !== null && !validRecurrenceSpec(input.recurrence)) throw new Error("Invalid");
+        op.recurrence = input.recurrence;
+      }
+      if (Object.hasOwn(input, "reminders")) {
+        if (!validTaskReminders(input.reminders)) throw new Error("Invalid");
+        op.reminders = input.reminders;
+      }
+      const effectiveDueDate = op.dueDate ?? null;
+      if (effectiveDueDate === null) {
+        if (op.dueTime !== undefined && op.dueTime !== null) throw new Error("Invalid");
+        if (op.recurrence !== undefined && op.recurrence !== null) throw new Error("Invalid");
+      }
       return op;
     }
 
     case "task.update": {
-      if (!hasOnlyKeys(input, ["id", "kind", "taskId", "projectId", "title", "description", "priority", "sectionId", "completed"])) {
+      if (!hasOnlyKeys(input, [
+        "id", "kind", "taskId", "projectId",
+        "title", "description", "priority", "sectionId", "completed",
+        "schedule", "durationMinutes", "deadlineDate", "reminders",
+        "expectedScheduleVersion", "expectedCompletedVersion", "clearRemindersPaused",
+      ])) {
         throw new Error("Invalid");
       }
       if (!Object.hasOwn(input, "taskId") || !Object.hasOwn(input, "projectId")) {
@@ -382,7 +592,80 @@ function parseOperation(input: unknown): WorkspaceOperation {
         );
         changed = true;
       }
+      if (Object.hasOwn(input, "schedule")) {
+        op.schedule = parseVersionedField(input.schedule, validTaskScheduleInput);
+        changed = true;
+      }
+      if (Object.hasOwn(input, "durationMinutes")) {
+        op.durationMinutes = parseVersionedField(
+          input.durationMinutes,
+          (value): value is number | null => value === null || validDurationMinutes(value),
+        );
+        changed = true;
+      }
+      if (Object.hasOwn(input, "deadlineDate")) {
+        op.deadlineDate = parseVersionedField(
+          input.deadlineDate,
+          (value): value is string | null => value === null || validCivilDate(value),
+        );
+        changed = true;
+      }
+      if (Object.hasOwn(input, "reminders")) {
+        op.reminders = parseVersionedField(input.reminders, validTaskReminders);
+        changed = true;
+      }
+      if (Object.hasOwn(input, "expectedScheduleVersion")) {
+        if (!isPositiveSafeInt(input.expectedScheduleVersion)) throw new Error("Invalid");
+        op.expectedScheduleVersion = input.expectedScheduleVersion;
+      }
+      if (Object.hasOwn(input, "expectedCompletedVersion")) {
+        if (!isPositiveSafeInt(input.expectedCompletedVersion)) throw new Error("Invalid");
+        op.expectedCompletedVersion = input.expectedCompletedVersion;
+      }
+      if (Object.hasOwn(input, "clearRemindersPaused")) {
+        if (typeof input.clearRemindersPaused !== "boolean") throw new Error("Invalid");
+        op.clearRemindersPaused = input.clearRemindersPaused;
+        if (input.clearRemindersPaused) changed = true;
+      }
       if (!changed) throw new Error("Invalid");
+      return op;
+    }
+
+    case "task.completeOccurrence": {
+      if (!hasOnlyKeys(input, [
+        "id", "kind", "taskId", "projectId", "occurrenceId",
+        "completedOnDate", "forever", "expectedScheduleVersion",
+      ])) {
+        throw new Error("Invalid");
+      }
+      if (
+        !Object.hasOwn(input, "taskId") ||
+        !Object.hasOwn(input, "projectId") ||
+        !Object.hasOwn(input, "occurrenceId") ||
+        !Object.hasOwn(input, "completedOnDate")
+      ) {
+        throw new Error("Invalid");
+      }
+      const { taskId, projectId, occurrenceId, completedOnDate } = input;
+      if (!isUuid(taskId) || !isUuid(projectId) || !isOccurrenceId(occurrenceId) || !validCivilDate(completedOnDate)) {
+        throw new Error("Invalid");
+      }
+      const op: Extract<WorkspaceOperation, { kind: "task.completeOccurrence" }> = {
+        id,
+        kind,
+        taskId,
+        projectId,
+        occurrenceId,
+        completedOnDate,
+      };
+      if (Object.hasOwn(input, "forever")) {
+        if (typeof input.forever !== "boolean") throw new Error("Invalid");
+        op.forever = input.forever;
+      }
+      if (Object.hasOwn(input, "expectedScheduleVersion")) {
+        if (!isPositiveSafeInt(input.expectedScheduleVersion)) throw new Error("Invalid");
+        op.expectedScheduleVersion = input.expectedScheduleVersion;
+      }
       return op;
     }
 
@@ -652,7 +935,12 @@ export function listProjectSnapshot(
         id, project_id, section_id, parent_id, sort_order,
         title, title_version, description, description_version,
         priority, priority_version, section_version,
-        completed, completed_version, completed_at, deleted
+        completed, completed_version, completed_at,
+        due_date, due_time, due_tz, duration_minutes, deadline_date,
+        recurrence_json, occurrence_id,
+        schedule_version, duration_version, deadline_version,
+        reminders_json, reminder_version, reminders_paused,
+        deleted
       FROM tasks
       WHERE project_id = ? AND id > ?
       ORDER BY id ASC
@@ -711,6 +999,19 @@ export function listProjectSnapshot(
         completed: row.completed === 1,
         completedVersion: Number(row.completed_version),
         completedAt: row.completed_at === null ? null : String(row.completed_at),
+        dueDate: row.due_date === null ? null : String(row.due_date),
+        dueTime: row.due_time === null ? null : String(row.due_time),
+        dueTz: row.due_tz === null ? null : String(row.due_tz),
+        durationMinutes: row.duration_minutes === null ? null : Number(row.duration_minutes),
+        deadlineDate: row.deadline_date === null ? null : String(row.deadline_date),
+        recurrence: parseStoredRecurrence(row.recurrence_json),
+        occurrenceId: row.occurrence_id === null ? null : String(row.occurrence_id),
+        scheduleVersion: Number(row.schedule_version),
+        durationVersion: Number(row.duration_version),
+        deadlineVersion: Number(row.deadline_version),
+        reminders: parseStoredReminders(row.reminders_json),
+        reminderVersion: Number(row.reminder_version),
+        remindersPaused: row.reminders_paused === 1,
         deleted: row.deleted === 1,
         labelIds: labelsByTask.get(id) ?? [],
       };
@@ -1107,10 +1408,24 @@ export function applyWorkspaceOperation(
         const labelIds = op.labelIds ? dedupe(op.labelIds) : [];
         if (labelIds.length > 0) checkVisibleLabels(db, actor, op.projectId, labelIds);
 
+        const dueDate = op.dueDate ?? null;
+        const dueTime = dueDate !== null ? (op.dueTime ?? null) : null;
+        const dueTz = dueDate !== null ? (op.dueTz ?? null) : null;
+        const durationMinutes = op.durationMinutes ?? null;
+        const deadlineDate = op.deadlineDate ?? null;
+        const recurrence = dueDate !== null && op.recurrence
+          ? normalizeCreateRecurrence(op.recurrence, dueDate)
+          : null;
+        const occurrenceId = dueDate !== null ? randomUUID() : null;
+        const reminders = op.reminders ?? [];
+
         db.prepare(`
           INSERT INTO tasks (
-            id, project_id, section_id, created_by, title, description, priority, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            id, project_id, section_id, created_by, title, description, priority,
+            due_date, due_time, due_tz, duration_minutes, deadline_date,
+            recurrence_json, occurrence_id, reminders_json,
+            created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `).run(
           op.taskId,
           op.projectId,
@@ -1119,7 +1434,28 @@ export function applyWorkspaceOperation(
           op.title,
           op.description ?? "",
           op.priority ?? 4,
+          dueDate,
+          dueTime,
+          dueTz,
+          durationMinutes,
+          deadlineDate,
+          recurrence ? JSON.stringify(recurrence) : null,
+          occurrenceId,
+          JSON.stringify(reminders),
           now,
+          now,
+        );
+
+        rebuildReminderInstances(
+          db,
+          op.taskId,
+          occurrenceId,
+          1,
+          dueDate,
+          dueTime,
+          dueTz,
+          reminders,
+          false,
           now,
         );
 
@@ -1148,7 +1484,12 @@ export function applyWorkspaceOperation(
           SELECT
             title, title_version, description, description_version,
             priority, priority_version, section_id, section_version,
-            completed, completed_version, completed_at, deleted
+            completed, completed_version, completed_at,
+            due_date, due_time, due_tz, duration_minutes, deadline_date,
+            recurrence_json, occurrence_id,
+            schedule_version, duration_version, deadline_version,
+            reminders_json, reminder_version, reminders_paused,
+            deleted
           FROM tasks
           WHERE id = ? AND project_id = ?
         `).get(op.taskId, op.projectId);
@@ -1211,13 +1552,186 @@ export function applyWorkspaceOperation(
           }
         }
 
+        const currentCompleted = task.completed === 1;
+        const currentCompletedVersion = Number(task.completed_version);
+        const currentDueDate = task.due_date === null ? null : String(task.due_date);
+        const currentDueTime = task.due_time === null ? null : String(task.due_time);
+        const currentDueTz = task.due_tz === null ? null : String(task.due_tz);
+        const currentDuration = task.duration_minutes === null ? null : Number(task.duration_minutes);
+        const currentDeadline = task.deadline_date === null ? null : String(task.deadline_date);
+        const currentRecurrence = parseStoredRecurrence(task.recurrence_json);
+        const currentOccurrenceId = task.occurrence_id === null ? null : String(task.occurrence_id);
+        const currentScheduleVersion = Number(task.schedule_version);
+        const currentDurationVersion = Number(task.duration_version);
+        const currentDeadlineVersion = Number(task.deadline_version);
+        const currentReminders = parseStoredReminders(task.reminders_json);
+        const currentReminderVersion = Number(task.reminder_version);
+        const currentRemindersPaused = task.reminders_paused === 1;
+
+        let nextCompleted = currentCompleted;
+        let completedChanged = false;
+        let pauseForC34 = false;
+
         if (op.completed !== undefined) {
-          const currentCompleted = task.completed === 1;
-          if (Number(task.completed_version) === op.completed.baseVersion) {
+          if (
+            op.completed.value === true &&
+            op.expectedScheduleVersion !== undefined &&
+            op.expectedScheduleVersion !== currentScheduleVersion
+          ) {
+            pauseForC34 = true;
+            fieldConflicts.push("completed-vs-reschedule");
+          } else if (currentCompletedVersion === op.completed.baseVersion) {
             updates.push("completed = ?", "completed_version = completed_version + 1", "completed_at = ?");
             params.push(op.completed.value ? 1 : 0, op.completed.value ? now : null);
+            nextCompleted = op.completed.value;
+            completedChanged = currentCompleted !== nextCompleted;
           } else if (currentCompleted !== op.completed.value) {
             fieldConflicts.push("completed");
+          }
+        }
+
+        let nextDueDate = currentDueDate;
+        let nextDueTime = currentDueTime;
+        let nextDueTz = currentDueTz;
+        let nextRecurrence = currentRecurrence;
+        let nextOccurrenceId = currentOccurrenceId;
+        let nextScheduleVersion = currentScheduleVersion;
+        let scheduleChanged = false;
+
+        if (op.schedule !== undefined) {
+          const req = op.schedule.value;
+          const candidateDueDate = req.dueDate;
+          const candidateDueTime = candidateDueDate !== null ? req.dueTime : null;
+          const candidateDueTz = candidateDueDate !== null ? req.dueTz : null;
+          const candidateRecurrence = candidateDueDate !== null && req.recurrence
+            ? normalizeUpdateRecurrence(req.recurrence, candidateDueDate, currentRecurrence, req.moveMode)
+            : null;
+          const scheduleMatches =
+            currentDueDate === candidateDueDate &&
+            currentDueTime === candidateDueTime &&
+            currentDueTz === candidateDueTz &&
+            canonicalRecurrenceKey(currentRecurrence) === canonicalRecurrenceKey(candidateRecurrence);
+
+          if (currentScheduleVersion === op.schedule.baseVersion) {
+            if (
+              op.expectedCompletedVersion !== undefined &&
+              op.expectedCompletedVersion !== currentCompletedVersion &&
+              currentCompleted
+            ) {
+              pauseForC34 = true;
+              if (!fieldConflicts.includes("completed-vs-reschedule")) {
+                fieldConflicts.push("completed-vs-reschedule");
+              }
+            } else {
+              nextDueDate = candidateDueDate;
+              nextDueTime = candidateDueTime;
+              nextDueTz = candidateDueTz;
+              nextRecurrence = candidateRecurrence;
+              nextOccurrenceId = nextDueDate !== null ? randomUUID() : null;
+              nextScheduleVersion = currentScheduleVersion + 1;
+              scheduleChanged = true;
+              updates.push(
+                "due_date = ?",
+                "due_time = ?",
+                "due_tz = ?",
+                "recurrence_json = ?",
+                "occurrence_id = ?",
+                "schedule_version = schedule_version + 1",
+              );
+              params.push(
+                nextDueDate,
+                nextDueTime,
+                nextDueTz,
+                nextRecurrence ? JSON.stringify(nextRecurrence) : null,
+                nextOccurrenceId,
+              );
+            }
+          } else if (!scheduleMatches) {
+            fieldConflicts.push("schedule");
+          }
+        }
+
+        if (op.durationMinutes !== undefined) {
+          if (currentDurationVersion === op.durationMinutes.baseVersion) {
+            updates.push("duration_minutes = ?", "duration_version = duration_version + 1");
+            params.push(op.durationMinutes.value);
+          } else if (currentDuration !== op.durationMinutes.value) {
+            fieldConflicts.push("durationMinutes");
+          }
+        }
+
+        if (op.deadlineDate !== undefined) {
+          if (currentDeadlineVersion === op.deadlineDate.baseVersion) {
+            updates.push("deadline_date = ?", "deadline_version = deadline_version + 1");
+            params.push(op.deadlineDate.value);
+          } else if (currentDeadline !== op.deadlineDate.value) {
+            fieldConflicts.push("deadlineDate");
+          }
+        }
+
+        let nextReminders = currentReminders;
+        let remindersChanged = false;
+
+        if (op.reminders !== undefined) {
+          if (currentReminderVersion === op.reminders.baseVersion) {
+            nextReminders = op.reminders.value;
+            remindersChanged = true;
+            updates.push("reminders_json = ?", "reminder_version = reminder_version + 1");
+            params.push(JSON.stringify(nextReminders));
+          } else if (canonicalRemindersKey(currentReminders) !== canonicalRemindersKey(op.reminders.value)) {
+            fieldConflicts.push("reminders");
+          }
+        }
+
+        let nextRemindersPaused = currentRemindersPaused;
+        if (pauseForC34) {
+          nextRemindersPaused = true;
+          updates.push("reminders_paused = 1");
+          if (scheduleChanged && !nextCompleted) {
+            rebuildReminderInstances(
+              db,
+              op.taskId,
+              nextOccurrenceId,
+              nextScheduleVersion,
+              nextDueDate,
+              nextDueTime,
+              nextDueTz,
+              nextReminders,
+              true,
+              now,
+            );
+          } else {
+            pauseScheduledReminderInstances(db, op.taskId, now);
+          }
+        } else if (completedChanged && nextCompleted) {
+          if (op.clearRemindersPaused === true) {
+            nextRemindersPaused = false;
+            updates.push("reminders_paused = 0");
+          }
+          cancelActiveReminderInstances(db, op.taskId, now);
+        } else {
+          if (op.clearRemindersPaused === true) {
+            nextRemindersPaused = false;
+            updates.push("reminders_paused = 0");
+          }
+          const needsRebuild =
+            scheduleChanged ||
+            remindersChanged ||
+            (completedChanged && !nextCompleted) ||
+            op.clearRemindersPaused === true;
+          if (needsRebuild && !nextCompleted) {
+            rebuildReminderInstances(
+              db,
+              op.taskId,
+              nextOccurrenceId,
+              nextScheduleVersion,
+              nextDueDate,
+              nextDueTime,
+              nextDueTz,
+              nextReminders,
+              nextRemindersPaused,
+              now,
+            );
           }
         }
 
@@ -1230,6 +1744,116 @@ export function applyWorkspaceOperation(
         if (fieldConflicts.length > 0) {
           outcome = "conflict";
           conflicts = fieldConflicts;
+        }
+        break;
+      }
+
+      case "task.completeOccurrence": {
+        const task = db.prepare(`
+          SELECT
+            due_date, due_time, due_tz, recurrence_json, occurrence_id,
+            schedule_version, completed, completed_version, reminders_json,
+            reminders_paused, deleted
+          FROM tasks
+          WHERE id = ? AND project_id = ?
+        `).get(op.taskId, op.projectId);
+        if (!task) throw new Error("Conflict");
+
+        if (Number(task.deleted) === 1) {
+          outcome = "conflict";
+          conflicts = ["deleted"];
+          break;
+        }
+
+        // C24 idempotency: completing the same occurrence twice advances only once.
+        const existingCompletion = db.prepare(
+          "SELECT 1 FROM task_occurrence_completions WHERE task_id = ? AND occurrence_id = ?"
+        ).get(op.taskId, op.occurrenceId);
+        if (existingCompletion) {
+          outcome = "applied";
+          break;
+        }
+
+        // C34 completion-vs-reschedule guard.
+        if (
+          op.expectedScheduleVersion !== undefined &&
+          op.expectedScheduleVersion !== Number(task.schedule_version)
+        ) {
+          db.prepare(
+            "UPDATE tasks SET reminders_paused = 1, updated_at = ? WHERE id = ? AND project_id = ?"
+          ).run(now, op.taskId, op.projectId);
+          pauseScheduledReminderInstances(db, op.taskId, now);
+          outcome = "conflict";
+          conflicts = ["completed-vs-reschedule"];
+          break;
+        }
+
+        const dueDate = task.due_date === null ? null : String(task.due_date);
+        const dueTime = task.due_time === null ? null : String(task.due_time);
+        const dueTz = task.due_tz === null ? null : String(task.due_tz);
+        const recurrence = parseStoredRecurrence(task.recurrence_json);
+        const reminders = parseStoredReminders(task.reminders_json);
+
+        if (op.forever === true || !recurrence || !dueDate) {
+          db.prepare(`
+            INSERT INTO task_occurrence_completions (task_id, occurrence_id, completed_by, completed_at, next_due_date)
+            VALUES (?, ?, ?, ?, NULL)
+          `).run(op.taskId, op.occurrenceId, actor, now);
+          db.prepare(`
+            UPDATE tasks
+            SET completed = 1, completed_version = completed_version + 1, completed_at = ?,
+                reminders_paused = 0, updated_at = ?
+            WHERE id = ? AND project_id = ?
+          `).run(now, now, op.taskId, op.projectId);
+          cancelActiveReminderInstances(db, op.taskId, now);
+          break;
+        }
+
+        const { nextDueDate, nextRecurrence } = advanceOccurrence(dueDate, recurrence, op.completedOnDate);
+
+        db.prepare(`
+          INSERT INTO task_occurrence_completions (task_id, occurrence_id, completed_by, completed_at, next_due_date)
+          VALUES (?, ?, ?, ?, ?)
+        `).run(op.taskId, op.occurrenceId, actor, now, nextDueDate);
+
+        if (nextDueDate === null || !nextRecurrence) {
+          // C14 untilDate reached: mark complete and cancel active reminders.
+          db.prepare(`
+            UPDATE tasks
+            SET completed = 1, completed_version = completed_version + 1, completed_at = ?,
+                recurrence_json = NULL, occurrence_id = NULL, reminders_paused = 0, updated_at = ?
+            WHERE id = ? AND project_id = ?
+          `).run(now, now, op.taskId, op.projectId);
+          cancelActiveReminderInstances(db, op.taskId, now);
+        } else {
+          const nextOccurrenceId = randomUUID();
+          const nextScheduleVersion = Number(task.schedule_version) + 1;
+          db.prepare(`
+            UPDATE tasks
+            SET due_date = ?, recurrence_json = ?, occurrence_id = ?,
+                schedule_version = ?, reminders_paused = 0, updated_at = ?
+            WHERE id = ? AND project_id = ?
+          `).run(
+            nextDueDate,
+            JSON.stringify(nextRecurrence),
+            nextOccurrenceId,
+            nextScheduleVersion,
+            now,
+            op.taskId,
+            op.projectId,
+          );
+          rebuildReminderInstances(
+            db,
+            op.taskId,
+            nextOccurrenceId,
+            nextScheduleVersion,
+            nextDueDate,
+            dueTime,
+            dueTz,
+            reminders,
+            false,
+            now,
+          );
         }
         break;
       }
@@ -1316,6 +1940,7 @@ export function applyWorkspaceOperation(
           db.prepare(
             "UPDATE tasks SET deleted = 1, deleted_at = ?, updated_at = ? WHERE id = ? AND project_id = ?"
           ).run(now, now, op.taskId, op.projectId);
+          cancelActiveReminderInstances(db, op.taskId, now);
         }
         break;
       }

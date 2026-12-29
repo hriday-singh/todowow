@@ -3,8 +3,11 @@
 import { useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  CalendarCheck,
+  CalendarDays,
   ChevronDown,
   ChevronRight,
+  Clock,
   FolderPlus,
   Menu,
   Pencil,
@@ -13,6 +16,11 @@ import {
   Tag,
 } from "lucide-react";
 import {
+  addCivilDays,
+  formatDurationMinutes,
+  formatRecurrenceSummary,
+  formatTimeInViewerZone,
+  localTodayDate,
   MAX_PROJECT_DEPTH,
   type InboxScope,
   type LabelColor,
@@ -155,12 +163,66 @@ function getDescendantIds(
   return excluded;
 }
 
+function civilDateToLocalNoon(dateStr: string): Date {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  return new Date(y, m - 1, d, 12, 0, 0);
+}
+
+function formatCivilDateLabel(dateStr: string, todayStr: string, tomorrowStr: string): string {
+  if (dateStr === todayStr) return "Today";
+  if (dateStr === tomorrowStr) return "Tomorrow";
+  const date = civilDateToLocalNoon(dateStr);
+  const sameYear = dateStr.slice(0, 4) === todayStr.slice(0, 4);
+  return new Intl.DateTimeFormat("en-US", {
+    day: "numeric",
+    month: "short",
+    ...(sameYear ? {} : { year: "numeric" }),
+  }).format(date);
+}
+
+function formatUpcomingDayHeading(dateStr: string, todayStr: string, tomorrowStr: string): string {
+  if (dateStr === todayStr) return "Today";
+  if (dateStr === tomorrowStr) return "Tomorrow";
+  const date = civilDateToLocalNoon(dateStr);
+  return new Intl.DateTimeFormat("en-US", {
+    weekday: "long",
+    day: "numeric",
+    month: "short",
+  }).format(date);
+}
+
+function getViewerTimeZone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  } catch {
+    return "UTC";
+  }
+}
+
 function toShowcaseTask(
   task: WorkspaceTask,
   project: LocalWorkspaceProject,
   labelNameById: Map<string, string>,
   sectionName: string,
+  todayStr: string,
+  tomorrowStr: string,
+  viewerTz: string,
 ): ShowcaseTask {
+  let dueLabel: string | undefined;
+  let dueTime: string | undefined;
+  if (task.dueDate) {
+    const baseLabel = formatCivilDateLabel(task.dueDate, todayStr, tomorrowStr);
+    const repeat = formatRecurrenceSummary(task.recurrence);
+    dueLabel = repeat ? `${baseLabel} · ${repeat}` : baseLabel;
+    if (task.dueTime) {
+      dueTime = task.dueTz
+        ? formatTimeInViewerZone(task.dueDate, task.dueTime, task.dueTz, viewerTz).time
+        : task.dueTime;
+    }
+  }
+  const showDeadline =
+    task.deadlineDate !== null &&
+    !(task.recurrence !== null && task.deadlineDate < todayStr);
   return {
     id: task.id,
     title: task.title,
@@ -169,6 +231,15 @@ function toShowcaseTask(
     section: sectionName,
     priority: task.priority,
     completed: task.completed,
+    ...(dueLabel ? { dueLabel } : {}),
+    ...(dueTime ? { dueTime } : {}),
+    overdue: Boolean(task.dueDate && task.dueDate < todayStr && !task.completed),
+    ...(showDeadline && task.deadlineDate
+      ? { deadlineLabel: formatCivilDateLabel(task.deadlineDate, todayStr, tomorrowStr) }
+      : {}),
+    ...(task.durationMinutes !== null && task.durationMinutes > 0
+      ? { durationMinutes: task.durationMinutes }
+      : {}),
     labels: task.labelIds
       .map(id => labelNameById.get(id))
       .filter((name): name is string => Boolean(name)),
@@ -332,6 +403,110 @@ function ConflictCard({
     );
   }
 
+  if (conflict.completedVsReschedule) {
+    return (
+      <div
+        role="alert"
+        data-conflict-task-id={taskId}
+        className="space-y-3 rounded-xl border border-warning/40 bg-warning/10 p-4"
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <ReactiveIcon
+            icon={AlertTriangle}
+            iconName="AlertTriangle"
+            serious
+            static
+            className="size-4 text-warning"
+          />
+          <Badge variant="warning-light" radius="full">
+            Schedule conflict
+          </Badge>
+          <span className="text-xs text-foreground">
+            This task was both completed and rescheduled while offline. Reminders are paused until you choose which version to keep.
+          </span>
+        </div>
+        {serverTask && (
+          <div className="space-y-1 rounded-lg border border-border bg-background p-3 text-sm">
+            <p className="font-medium text-foreground [overflow-wrap:anywhere]">
+              {serverTask.title}
+            </p>
+            <p className="text-xs text-muted-foreground tabular-nums">
+              Server state: {serverTask.completed ? "Completed" : "Open"}
+              {serverTask.dueDate ? ` · Due ${serverTask.dueDate}` : " · No due date"}
+              {serverTask.dueTime ? ` ${serverTask.dueTime}` : ""}
+            </p>
+          </div>
+        )}
+        {error && <p className="text-sm text-destructive">{error}</p>}
+        <div className="flex flex-col gap-2 sm:flex-row-reverse sm:justify-start">
+          <Button
+            type="button"
+            disabled={busy}
+            onClick={() => void resolve("use-local")}
+            className="min-h-11 w-full sm:w-auto sm:min-h-9"
+          >
+            Use my version
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={busy}
+            onClick={() => void resolve("keep-server")}
+            className="min-h-11 w-full sm:w-auto sm:min-h-9"
+          >
+            Keep server schedule
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!conflict.fields.includes("title")) {
+    return (
+      <div
+        role="alert"
+        data-conflict-task-id={taskId}
+        className="space-y-3 rounded-xl border border-warning/40 bg-warning/10 p-4"
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <ReactiveIcon
+            icon={AlertTriangle}
+            iconName="AlertTriangle"
+            serious
+            static
+            className="size-4 text-warning"
+          />
+          <Badge variant="warning-light" radius="full">
+            Version conflict
+          </Badge>
+          <span className="text-xs text-foreground">
+            {serverTask?.title ?? "This task"} changed on another device ({conflict.fields.join(", ")}).
+          </span>
+        </div>
+        {error && <p className="text-sm text-destructive">{error}</p>}
+        <div className="flex flex-col gap-2 sm:flex-row-reverse sm:justify-start">
+          <Button
+            type="button"
+            disabled={busy}
+            onClick={() => void resolve("use-local")}
+            className="min-h-11 w-full sm:w-auto sm:min-h-9"
+          >
+            Use my version
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={busy}
+            onClick={() => void resolve("keep-server")}
+            className="min-h-11 w-full sm:w-auto sm:min-h-9"
+          >
+            Keep server version
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div data-conflict-task-id={taskId}>
       <SharedTaskEditor
@@ -367,6 +542,7 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
     createLabel,
     createTask,
     updateTask,
+    completeOccurrence,
     setTaskLabels,
     moveTask,
     deleteTask,
@@ -377,10 +553,16 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
 
   const [navOpen, setNavOpen] = useState(false);
   const [showCompleted, setShowCompleted] = useState(false);
+  const [overdueCollapsed, setOverdueCollapsed] = useState(false);
+  const [unscheduledCollapsed, setUnscheduledCollapsed] = useState(false);
   const [leaving, setLeaving] = useState(false);
   const [actionError, setActionError] = useState("");
   const [detailTarget, setDetailTarget] = useState<{ grantId: string; taskId: string } | null>(null);
   const [dialogMode, setDialogMode] = useState<ProjectDialogProps["mode"] | null>(null);
+
+  const todayStr = localTodayDate();
+  const tomorrowStr = addCivilDays(todayStr, 1);
+  const viewerTz = useMemo(() => getViewerTimeZone(), []);
 
   const activeProjects = useMemo(
     () => projects.filter(project => !project.archived),
@@ -425,11 +607,15 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
     selectedView.kind === "label" ? allLabelMap.get(selectedView.labelId) : undefined;
 
   const currentHeading =
-    selectedView.kind === "inbox"
-      ? "Inbox"
-      : selectedView.kind === "label"
-        ? (selectedLabel?.name ?? "Label")
-        : (selectedProject?.name ?? "Project");
+    selectedView.kind === "today"
+      ? "Today"
+      : selectedView.kind === "upcoming"
+        ? "Upcoming"
+        : selectedView.kind === "inbox"
+          ? "Inbox"
+          : selectedView.kind === "label"
+            ? (selectedLabel?.name ?? "Label")
+            : (selectedProject?.name ?? "Project");
 
   const selectedTreeId =
     selectedView.kind === "inbox"
@@ -438,14 +624,38 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
         ? selectedView.grantId
         : "";
 
+  const isGlobalView =
+    selectedView.kind === "today" ||
+    selectedView.kind === "upcoming" ||
+    selectedView.kind === "label";
+
   const hasPending =
     (selectedProject?.pending.length ?? 0) > 0 ||
-    (selectedView.kind === "label" && projects.some(project => project.pending.length > 0));
-  const conflictEntries = useMemo(() => {
+    (isGlobalView && projects.some(project => project.pending.length > 0));
+
+  const visibleConflicts = useMemo(() => {
+    if (isGlobalView) {
+      const list: Array<{
+        project: LocalWorkspaceProject;
+        taskId: string;
+        conflict: WorkspaceConflictDraft;
+      }> = [];
+      for (const project of activeProjects) {
+        for (const [taskId, conflict] of Object.entries(project.conflicts)) {
+          list.push({ project, taskId, conflict });
+        }
+      }
+      return list;
+    }
     if (!selectedProject) return [];
-    return Object.entries(selectedProject.conflicts);
-  }, [selectedProject]);
-  const hasConflicts = conflictEntries.length > 0;
+    return Object.entries(selectedProject.conflicts).map(([taskId, conflict]) => ({
+      project: selectedProject,
+      taskId,
+      conflict,
+    }));
+  }, [activeProjects, isGlobalView, selectedProject]);
+
+  const hasConflicts = visibleConflicts.length > 0;
   const failed = status === "offline" || status === "blocked" || status === "storage";
 
   const statusText =
@@ -460,6 +670,12 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
             : status === "synced" && !hasPending
               ? "Saved to server"
               : "Syncing…";
+
+  const handleSelectView = (view: { kind: "today" } | { kind: "upcoming" }) => {
+    selectView(view);
+    setNavOpen(false);
+    setActionError("");
+  };
 
   const handleSelectTree = (id: string) => {
     if (id === "inbox") selectView({ kind: "inbox" });
@@ -606,6 +822,137 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
     );
   }, [activeSections, projectVisibleTasks]);
 
+  const allActiveItems = useMemo(() => {
+    const items: Array<{ project: LocalWorkspaceProject; task: WorkspaceTask }> = [];
+    for (const project of activeProjects) {
+      for (const task of visibleWorkspaceTasks(project, showCompleted)) {
+        items.push({ project, task });
+      }
+    }
+    return items;
+  }, [activeProjects, showCompleted]);
+
+  const openOverdueItems = useMemo(() => {
+    const items: Array<{ project: LocalWorkspaceProject; task: WorkspaceTask }> = [];
+    for (const project of activeProjects) {
+      for (const task of visibleWorkspaceTasks(project, false)) {
+        if (task.dueDate !== null && task.dueDate < todayStr) {
+          items.push({ project, task });
+        }
+      }
+    }
+    return items.sort(
+      (a, b) =>
+        (a.task.dueDate ?? "").localeCompare(b.task.dueDate ?? "") ||
+        a.task.priority - b.task.priority,
+    );
+  }, [activeProjects, todayStr]);
+
+  const todayCount = useMemo(() => {
+    let count = 0;
+    for (const project of activeProjects) {
+      for (const task of visibleWorkspaceTasks(project, false)) {
+        if (task.dueDate !== null && task.dueDate <= todayStr) count += 1;
+      }
+    }
+    return count;
+  }, [activeProjects, todayStr]);
+
+  const upcomingCount = useMemo(() => {
+    let count = 0;
+    for (const project of activeProjects) {
+      for (const task of visibleWorkspaceTasks(project, false)) {
+        if (task.dueDate !== null || (task.durationMinutes ?? 0) > 0) count += 1;
+      }
+    }
+    return count;
+  }, [activeProjects]);
+
+  const todayItems = useMemo(() => {
+    return allActiveItems
+      .filter(({ task }) => task.dueDate === todayStr)
+      .sort(
+        (a, b) =>
+          (a.task.dueTime ?? "99:99").localeCompare(b.task.dueTime ?? "99:99") ||
+          a.task.priority - b.task.priority,
+      );
+  }, [allActiveItems, todayStr]);
+
+  const dailyCapacity = useMemo(() => {
+    let estimatedMinutes = 0;
+    let unestimatedCount = 0;
+    const seen = new Set<string>();
+    for (const { task } of [...openOverdueItems, ...todayItems]) {
+      if (task.completed || seen.has(task.id)) continue;
+      seen.add(task.id);
+      if (task.durationMinutes !== null && task.durationMinutes > 0) {
+        estimatedMinutes += task.durationMinutes;
+      } else {
+        unestimatedCount += 1;
+      }
+    }
+    return { estimatedMinutes, unestimatedCount };
+  }, [openOverdueItems, todayItems]);
+
+  const upcomingWindowEnd = addCivilDays(todayStr, 14);
+  const upcomingDayGroups = useMemo(() => {
+    const groups: Array<{
+      date: string;
+      heading: string;
+      offset: number;
+      items: Array<{ project: LocalWorkspaceProject; task: WorkspaceTask }>;
+    }> = [];
+    for (let offset = 0; offset <= 14; offset += 1) {
+      const date = addCivilDays(todayStr, offset);
+      const items = allActiveItems
+        .filter(({ task }) => task.dueDate === date)
+        .sort(
+          (a, b) =>
+            (a.task.dueTime ?? "99:99").localeCompare(b.task.dueTime ?? "99:99") ||
+            a.task.priority - b.task.priority,
+        );
+      groups.push({
+        date,
+        heading: formatUpcomingDayHeading(date, todayStr, tomorrowStr),
+        offset,
+        items,
+      });
+    }
+    return groups;
+  }, [allActiveItems, todayStr, tomorrowStr]);
+
+  const laterItems = useMemo(() => {
+    return allActiveItems
+      .filter(({ task }) => task.dueDate !== null && task.dueDate > upcomingWindowEnd)
+      .sort(
+        (a, b) =>
+          (a.task.dueDate ?? "").localeCompare(b.task.dueDate ?? "") ||
+          (a.task.dueTime ?? "99:99").localeCompare(b.task.dueTime ?? "99:99"),
+      );
+  }, [allActiveItems, upcomingWindowEnd]);
+
+  const unscheduledEstimateItems = useMemo(() => {
+    return allActiveItems
+      .filter(
+        ({ task }) =>
+          !task.completed && task.dueDate === null && (task.durationMinutes ?? 0) > 0,
+      )
+      .sort((a, b) => (b.task.durationMinutes ?? 0) - (a.task.durationMinutes ?? 0));
+  }, [allActiveItems]);
+
+  const unscheduledTotalMinutes = useMemo(
+    () =>
+      unscheduledEstimateItems.reduce(
+        (sum, item) => sum + (item.task.durationMinutes ?? 0),
+        0,
+      ),
+    [unscheduledEstimateItems],
+  );
+
+  const anyActiveLoaded = activeProjects.some(project => project.loaded);
+  const allActiveLoaded =
+    activeProjects.length > 0 && activeProjects.every(project => project.loaded);
+
   const labelViewItems = useMemo(() => {
     if (selectedView.kind !== "label") return [];
     const items: Array<{ project: LocalWorkspaceProject; task: WorkspaceTask }> = [];
@@ -619,13 +966,44 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
     return items;
   }, [activeProjects, selectedView, showCompleted]);
 
+  const rescheduleOverdue = async (
+    items: Array<{ project: LocalWorkspaceProject; task: WorkspaceTask }>,
+  ) => {
+    setActionError("");
+    try {
+      for (const { project, task } of items) {
+        await updateTask(project.grantId, {
+          taskId: task.id,
+          schedule: {
+            value: {
+              dueDate: todayStr,
+              dueTime: task.dueTime,
+              dueTz: task.dueTz,
+              recurrence: task.recurrence,
+              ...(task.recurrence ? { moveMode: "occurrence" as const } : {}),
+            },
+            baseVersion: task.scheduleVersion,
+          },
+          expectedCompletedVersion: task.completedVersion,
+        });
+      }
+    } catch {
+      setActionError("Could not reschedule all overdue tasks. Try again.");
+    }
+  };
+
   const toggleComplete = async (project: LocalWorkspaceProject, task: WorkspaceTask) => {
     setActionError("");
     try {
-      await updateTask(project.grantId, {
-        taskId: task.id,
-        completed: { value: !task.completed, baseVersion: task.completedVersion },
-      });
+      if (!task.completed && task.recurrence !== null && task.dueDate !== null) {
+        await completeOccurrence(task);
+      } else {
+        await updateTask(project.grantId, {
+          taskId: task.id,
+          completed: { value: !task.completed, baseVersion: task.completedVersion },
+          expectedScheduleVersion: task.scheduleVersion,
+        });
+      }
     } catch {
       setActionError("Could not update this task on your device. Try again.");
     }
@@ -638,9 +1016,130 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
         .map(task => [task.id, task.privateUrls!]),
     );
 
+  const renderItemList = (
+    items: Array<{ project: LocalWorkspaceProject; task: WorkspaceTask }>,
+    showProjectName = true,
+  ) => (
+    <TaskTree
+      tasks={items.map(({ project, task }) =>
+        toShowcaseTask(
+          task,
+          project,
+          labelNameById,
+          project.name,
+          todayStr,
+          tomorrowStr,
+          viewerTz,
+        ),
+      )}
+      privateLinks={renderPrivateLinks(items.map(item => item.task))}
+      dataState="loaded"
+      showProjectName={showProjectName}
+      onEdit={row => {
+        const hit = items.find(item => item.task.id === row.id);
+        if (hit) setDetailTarget({ grantId: hit.project.grantId, taskId: hit.task.id });
+      }}
+      onToggleComplete={id => {
+        const hit = items.find(item => item.task.id === id);
+        if (hit) void toggleComplete(hit.project, hit.task);
+      }}
+    />
+  );
+
+  const renderOverdueSection = () =>
+    openOverdueItems.length > 0 ? (
+      <section className="space-y-2" aria-label="Overdue tasks">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-1.5">
+          <button
+            type="button"
+            aria-expanded={!overdueCollapsed}
+            onClick={() => setOverdueCollapsed(value => !value)}
+            className="flex min-h-11 min-w-0 flex-1 items-center gap-1.5 rounded-md px-1 text-left text-sm font-semibold text-destructive focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring sm:min-h-9"
+          >
+            {overdueCollapsed ? (
+              <ChevronRight className="size-4 shrink-0" aria-hidden="true" />
+            ) : (
+              <ChevronDown className="size-4 shrink-0" aria-hidden="true" />
+            )}
+            <span>Overdue</span>
+            <span className="text-xs font-normal tabular-nums text-muted-foreground">
+              {openOverdueItems.length}
+            </span>
+          </button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => void rescheduleOverdue(openOverdueItems)}
+            className="min-h-11 px-3 text-xs sm:min-h-8"
+          >
+            Reschedule to today
+          </Button>
+        </div>
+        {!overdueCollapsed && renderItemList(openOverdueItems)}
+      </section>
+    ) : null;
+
   const renderNavContent = () => (
     <div className="flex min-h-0 flex-1 flex-col gap-4">
-      <div className="space-y-2">
+      <nav aria-label="Views" className="space-y-1">
+        <ul className="space-y-1">
+          <li>
+            <button
+              type="button"
+              aria-current={selectedView.kind === "today" ? "page" : undefined}
+              onClick={() => handleSelectView({ kind: "today" })}
+              className={cn(
+                "flex min-h-11 w-full items-center gap-2 rounded-lg px-2.5 text-left text-sm transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring sm:min-h-9",
+                selectedView.kind === "today"
+                  ? "bg-accent font-semibold text-accent-foreground"
+                  : "text-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted",
+              )}
+            >
+              <ReactiveIcon
+                icon={CalendarCheck}
+                static
+                className={cn(
+                  "size-4 shrink-0",
+                  selectedView.kind === "today" ? "text-brand-accent" : "text-muted-foreground",
+                )}
+              />
+              <span className="min-w-0 flex-1 truncate">Today</span>
+              <span className="text-xs font-normal tabular-nums text-muted-foreground">
+                {todayCount}
+              </span>
+            </button>
+          </li>
+          <li>
+            <button
+              type="button"
+              aria-current={selectedView.kind === "upcoming" ? "page" : undefined}
+              onClick={() => handleSelectView({ kind: "upcoming" })}
+              className={cn(
+                "flex min-h-11 w-full items-center gap-2 rounded-lg px-2.5 text-left text-sm transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring sm:min-h-9",
+                selectedView.kind === "upcoming"
+                  ? "bg-accent font-semibold text-accent-foreground"
+                  : "text-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted",
+              )}
+            >
+              <ReactiveIcon
+                icon={CalendarDays}
+                static
+                className={cn(
+                  "size-4 shrink-0",
+                  selectedView.kind === "upcoming" ? "text-brand-accent" : "text-muted-foreground",
+                )}
+              />
+              <span className="min-w-0 flex-1 truncate">Upcoming</span>
+              <span className="text-xs font-normal tabular-nums text-muted-foreground">
+                {upcomingCount}
+              </span>
+            </button>
+          </li>
+        </ul>
+      </nav>
+
+      <div className="space-y-2 border-t border-border pt-3">
         <ProjectTree
           nodes={treeNodes}
           selectedId={selectedTreeId}
@@ -862,6 +1361,169 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
             </p>
           )}
 
+          {visibleConflicts.map(({ project, taskId, conflict }) => (
+            <ConflictCard
+              key={`${project.grantId}:${taskId}:${conflict.fields.join(",")}`}
+              taskId={taskId}
+              conflict={conflict}
+              serverTask={project.tasks.find(task => task.id === taskId)}
+              onResolve={(resolution, overrides) =>
+                resolveConflict(project.grantId, taskId, resolution, overrides)
+              }
+            />
+          ))}
+
+          {/* Today view */}
+          {selectedView.kind === "today" && (
+            <>
+              <div
+                aria-label="Daily capacity"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-4 py-3 text-sm"
+              >
+                <span className="inline-flex items-center gap-2 font-medium text-foreground">
+                  <Clock className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  Daily capacity
+                </span>
+                <div className="flex flex-wrap items-center gap-3 text-xs tabular-nums text-muted-foreground">
+                  <span className="text-foreground">
+                    Estimated: {formatDurationMinutes(dailyCapacity.estimatedMinutes)}
+                  </span>
+                  <span>
+                    Unestimated: {dailyCapacity.unestimatedCount}{" "}
+                    {dailyCapacity.unestimatedCount === 1 ? "task" : "tasks"}
+                  </span>
+                </div>
+              </div>
+
+              {inboxProject && (
+                <QuickAddBar
+                  key="today-capture"
+                  inbox={{
+                    initialDraft: "",
+                    saveDraft: async () => {},
+                    audienceLabel: "Today in Inbox",
+                  }}
+                  onAdd={async ({ titles, privateUrls }) => {
+                    try {
+                      await captureInbox(titles, privateUrls, { dueDate: todayStr });
+                    } catch (error) {
+                      if (error instanceof Error && !(error instanceof DOMException)) throw error;
+                      throw new Error("Could not save on this device. Your draft is still here.");
+                    }
+                  }}
+                />
+              )}
+
+              {renderOverdueSection()}
+
+              {!anyActiveLoaded && failed && openOverdueItems.length === 0 && todayItems.length === 0 ? (
+                <EmptyState
+                  variant="sync-error"
+                  title="Tasks are unavailable"
+                  description="Reconnect to load your schedule. You can still add a task on this device."
+                />
+              ) : allActiveLoaded && openOverdueItems.length === 0 && todayItems.length === 0 ? (
+                <EmptyState
+                  variant="inbox-clear"
+                  title="All clear for today"
+                  description="Nothing scheduled for today. Add a task above or check Upcoming."
+                />
+              ) : todayItems.length > 0 ? (
+                renderItemList(todayItems)
+              ) : null}
+            </>
+          )}
+
+          {/* Upcoming view */}
+          {selectedView.kind === "upcoming" && (
+            <>
+              {renderOverdueSection()}
+
+              {!anyActiveLoaded &&
+              failed &&
+              openOverdueItems.length === 0 &&
+              upcomingDayGroups.every(g => g.items.length === 0) &&
+              laterItems.length === 0 &&
+              unscheduledEstimateItems.length === 0 ? (
+                <EmptyState
+                  variant="sync-error"
+                  title="Schedule unavailable"
+                  description="Reconnect to load your upcoming tasks."
+                />
+              ) : allActiveLoaded &&
+                openOverdueItems.length === 0 &&
+                upcomingDayGroups.every(g => g.items.length === 0) &&
+                laterItems.length === 0 &&
+                unscheduledEstimateItems.length === 0 ? (
+                <EmptyState
+                  variant="project-empty"
+                  title="Nothing scheduled yet"
+                  description="Schedule a task or add a duration estimate to plan upcoming work."
+                />
+              ) : (
+                <div className="space-y-6">
+                  {upcomingDayGroups.map(group => {
+                    if (group.offset > 1 && group.items.length === 0) return null;
+                    return (
+                      <section key={group.date} className="space-y-2">
+                        <div className="flex items-center justify-between gap-2 border-b border-border pb-1.5">
+                          <h2 className="text-sm font-semibold text-foreground">{group.heading}</h2>
+                          <span className="text-xs tabular-nums text-muted-foreground">
+                            {group.items.length}
+                          </span>
+                        </div>
+                        {group.items.length > 0 ? (
+                          renderItemList(group.items)
+                        ) : (
+                          <p className="px-1 text-xs text-muted-foreground">No tasks planned.</p>
+                        )}
+                      </section>
+                    );
+                  })}
+
+                  {laterItems.length > 0 && (
+                    <section className="space-y-2">
+                      <div className="flex items-center justify-between gap-2 border-b border-border pb-1.5">
+                        <h2 className="text-sm font-semibold text-foreground">Later</h2>
+                        <span className="text-xs tabular-nums text-muted-foreground">
+                          {laterItems.length}
+                        </span>
+                      </div>
+                      {renderItemList(laterItems)}
+                    </section>
+                  )}
+
+                  {unscheduledEstimateItems.length > 0 && (
+                    <section className="space-y-2" aria-label="Unscheduled estimates">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-1.5">
+                        <button
+                          type="button"
+                          aria-expanded={!unscheduledCollapsed}
+                          onClick={() => setUnscheduledCollapsed(value => !value)}
+                          className="flex min-h-11 min-w-0 flex-1 items-center gap-1.5 rounded-md px-1 text-left text-sm font-semibold text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring sm:min-h-9"
+                        >
+                          {unscheduledCollapsed ? (
+                            <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                          ) : (
+                            <ChevronDown className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                          )}
+                          <span>Unscheduled estimates</span>
+                          <span className="text-xs font-normal tabular-nums text-muted-foreground">
+                            {unscheduledEstimateItems.length}
+                          </span>
+                        </button>
+                        <Badge variant="outline" radius="full" className="tabular-nums">
+                          {formatDurationMinutes(unscheduledTotalMinutes)}
+                        </Badge>
+                      </div>
+                      {!unscheduledCollapsed && renderItemList(unscheduledEstimateItems)}
+                    </section>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+
           {/* Label filter view */}
           {selectedView.kind === "label" && (
             <>
@@ -872,41 +1534,14 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
                   description="No open tasks have this label yet."
                 />
               ) : (
-                <TaskTree
-                  tasks={labelViewItems.map(({ project, task }) =>
-                    toShowcaseTask(task, project, labelNameById, project.name),
-                  )}
-                  privateLinks={renderPrivateLinks(labelViewItems.map(item => item.task))}
-                  dataState="loaded"
-                  showProjectName
-                  onEdit={row => {
-                    const hit = labelViewItems.find(item => item.task.id === row.id);
-                    if (hit) setDetailTarget({ grantId: hit.project.grantId, taskId: hit.task.id });
-                  }}
-                  onToggleComplete={id => {
-                    const hit = labelViewItems.find(item => item.task.id === id);
-                    if (hit) void toggleComplete(hit.project, hit.task);
-                  }}
-                />
+                renderItemList(labelViewItems)
               )}
             </>
           )}
 
           {/* Inbox or Project view */}
-          {selectedView.kind !== "label" && selectedProject && (
+          {(selectedView.kind === "inbox" || selectedView.kind === "project") && selectedProject && (
             <>
-              {conflictEntries.map(([taskId, conflict]) => (
-                <ConflictCard
-                  key={`${selectedProject.grantId}:${taskId}:${conflict.fields.join(",")}`}
-                  taskId={taskId}
-                  conflict={conflict}
-                  serverTask={selectedProject.tasks.find(task => task.id === taskId)}
-                  onResolve={(resolution, overrides) =>
-                    resolveConflict(selectedProject.grantId, taskId, resolution, overrides)
-                  }
-                />
-              ))}
-
               {selectedProject.kind === "inbox" ? (
                 inboxDraftLoaded ? (
                   <QuickAddBar
@@ -981,7 +1616,15 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
                   {(unsectionedTasks.length > 0 || !selectedProject.loaded) && (
                     <TaskTree
                       tasks={unsectionedTasks.map(task =>
-                        toShowcaseTask(task, selectedProject, labelNameById, ""),
+                        toShowcaseTask(
+                          task,
+                          selectedProject,
+                          labelNameById,
+                          "",
+                          todayStr,
+                          tomorrowStr,
+                          viewerTz,
+                        ),
                       )}
                       privateLinks={renderPrivateLinks(unsectionedTasks)}
                       dataState={
@@ -1043,7 +1686,15 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
                         {!section.collapsed && sectionTasks.length > 0 && (
                           <TaskTree
                             tasks={sectionTasks.map(task =>
-                              toShowcaseTask(task, selectedProject, labelNameById, section.name),
+                              toShowcaseTask(
+                                task,
+                                selectedProject,
+                                labelNameById,
+                                section.name,
+                                todayStr,
+                                tomorrowStr,
+                                viewerTz,
+                              ),
                             )}
                             privateLinks={renderPrivateLinks(sectionTasks)}
                             dataState="loaded"
@@ -1064,7 +1715,7 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
             </>
           )}
 
-          {selectedView.kind !== "label" && !selectedProject && (
+          {(selectedView.kind === "inbox" || selectedView.kind === "project") && !selectedProject && (
             <EmptyState
               variant={failed ? "sync-error" : "inbox-clear"}
               title={failed ? "Workspace unavailable" : "Opening workspace"}
@@ -1128,16 +1779,54 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
               ...(patch.sectionId !== undefined
                 ? { sectionId: { value: patch.sectionId, baseVersion: detailTask.sectionVersion } }
                 : {}),
+              ...(patch.schedule !== undefined
+                ? {
+                    schedule: { value: patch.schedule, baseVersion: detailTask.scheduleVersion },
+                    expectedCompletedVersion: detailTask.completedVersion,
+                  }
+                : {}),
+              ...(patch.durationMinutes !== undefined
+                ? {
+                    durationMinutes: {
+                      value: patch.durationMinutes,
+                      baseVersion: detailTask.durationVersion,
+                    },
+                  }
+                : {}),
+              ...(patch.deadlineDate !== undefined
+                ? {
+                    deadlineDate: {
+                      value: patch.deadlineDate,
+                      baseVersion: detailTask.deadlineVersion,
+                    },
+                  }
+                : {}),
+              ...(patch.reminders !== undefined
+                ? {
+                    reminders: {
+                      value: patch.reminders,
+                      baseVersion: detailTask.reminderVersion,
+                    },
+                  }
+                : {}),
             };
             await updateTask(detailProject.grantId, payload);
             setDetailTarget(null);
           }}
-          onToggleComplete={completed =>
-            updateTask(detailProject.grantId, {
+          onToggleComplete={completed => {
+            if (completed && detailTask.recurrence !== null && detailTask.dueDate !== null) {
+              return completeOccurrence(detailTask);
+            }
+            return updateTask(detailProject.grantId, {
               taskId: detailTask.id,
               completed: { value: completed, baseVersion: detailTask.completedVersion },
-            })
-          }
+              expectedScheduleVersion: detailTask.scheduleVersion,
+            });
+          }}
+          onCompleteOccurrence={async opts => {
+            await completeOccurrence(detailTask, opts);
+            setDetailTarget(null);
+          }}
           onSetLabels={(addIds, removeIds) =>
             setTaskLabels(detailProject.grantId, detailTask.id, addIds, removeIds)
           }

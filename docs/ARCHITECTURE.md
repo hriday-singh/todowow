@@ -32,6 +32,16 @@ The [workspace service](../apps/web/src/server/workspace.ts) enforces session, r
 
 The [browser store](../apps/web/src/lib/workspace.ts) stores account-level pending operations (`project.create`, personal `label.create`, `label.update`) separately in `meta` and flushes them before project operations so offline-created projects and labels exist before child tasks. Grant reconciliation runs before replay and purges only revoked grants across tabs without touching unrelated projects or personal data.
 
+## W01f scheduling and views
+
+[Migration 006](../apps/web/migrations/006-scheduling.sql) adds separate columns on `tasks` for planned civil date (`due_date`), optional wall clock time (`due_time`), explicit floating or fixed IANA zone (`due_tz`), duration estimate (`duration_minutes`), independent hard deadline (`deadline_date`), repeat pattern (`recurrence_json`), current occurrence identity (`occurrence_id`), independent field versions (`schedule_version`, `duration_version`, `deadline_version`, `reminder_version`), reminder rules (`reminders_json`), and paused reminder state (`reminders_paused`). It also adds strict `task_occurrence_completions` and `task_reminder_instances` tables.
+
+The [schedule engine](../packages/shared/src/schedule.ts) uses standard `Intl.DateTimeFormat` lookups without external zone packages. It handles spring DST gaps by preserving minutes after the shift, chooses the first occurrence across a fall fold while surfacing both offsets, converts fixed-zone times into the viewer zone while leaving floating times on local wall time, and advances recurring tasks in schedule or after-completion mode while skipping missed backlogs and preserving month-end and leap-day anchors (`anchorDay`, `anchorDate`).
+
+Inside each SQLite write transaction, the [workspace service](../apps/web/src/server/workspace.ts) deduplicates `task.completeOccurrence` against `task_occurrence_completions` so two offline completions of the same occurrence advance a series only once, keeps fixed deadlines unchanged when work dates move or clear, and maintains `task_reminder_instances` atomically (recomputing relative offsets while leaving fixed reminders intact, and cancelling active rows on completion or deletion). When an offline completion races a reschedule on the same task, the server sets `reminders_paused = 1`, moves scheduled reminder instances to `paused`, and returns `conflicts: ["completed-vs-reschedule"]` until an authorized user resolves the choice.
+
+The default landing view is **Today**, with **Upcoming** and **Inbox** pinned in navigation. Today and Upcoming refresh snapshots across all accessible non-archived projects, compute daily capacity strictly from visible open tasks with estimated totals and unestimated counts separated, and keep unscheduled duration-only tasks visible in Upcoming.
+
 ## One edit from capture to another device
 
 The website writes to IndexedDB. The PWA later shares the same application rules. A Windows client can implement the same protocol over local storage. One Node service owns the persistent home SQLite database and attachment store. The website and local MCP launchers go through the same authenticated REST operations. Use invite-only email and password with Better Auth. Keep user state on disk.

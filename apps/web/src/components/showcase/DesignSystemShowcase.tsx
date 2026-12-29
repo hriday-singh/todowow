@@ -186,6 +186,33 @@ const SHOWCASE_NORMAL_TASK: WorkspaceTask = {
   completed: false,
   completedVersion: 1,
   completedAt: null,
+  dueDate: "2026-12-30",
+  dueTime: "14:00",
+  dueTz: "America/New_York",
+  durationMinutes: 45,
+  deadlineDate: "2027-01-05",
+  recurrence: {
+    frequency: "weekly",
+    mode: "schedule",
+    interval: 1,
+    anchorDate: "2026-12-30",
+  },
+  occurrenceId: "occ-2026-12-30",
+  scheduleVersion: 1,
+  durationVersion: 1,
+  deadlineVersion: 1,
+  reminders: [
+    { id: "rem-rel-1", kind: "relative", offsetMinutes: 30 },
+    {
+      id: "rem-fix-1",
+      kind: "fixed",
+      date: "2026-12-30",
+      time: "12:00",
+      timeZone: "America/New_York",
+    },
+  ],
+  reminderVersion: 1,
+  remindersPaused: false,
   deleted: false,
   labelIds: ["ws-lbl-1"],
   privateUrls: ["https://example.test/synthetic-brief"],
@@ -207,9 +234,31 @@ const SHOWCASE_LINK_MOVE_TASK: WorkspaceTask = {
   completed: false,
   completedVersion: 1,
   completedAt: null,
+  dueDate: null,
+  dueTime: null,
+  dueTz: null,
+  durationMinutes: null,
+  deadlineDate: null,
+  recurrence: null,
+  occurrenceId: null,
+  scheduleVersion: 1,
+  durationVersion: 1,
+  deadlineVersion: 1,
+  reminders: [],
+  reminderVersion: 1,
+  remindersPaused: false,
   deleted: false,
   labelIds: ["ws-lbl-2"],
   privateUrls: ["https://example.test/private-reference"],
+};
+
+const SHOWCASE_SCHEDULE_CONFLICT: WorkspaceConflictDraft = {
+  fields: ["completed-vs-reschedule"],
+  deleted: false,
+  completedVsReschedule: true,
+  localDueDate: "2026-12-31",
+  localDueTime: "10:00",
+  localDueTz: "America/New_York",
 };
 
 const SHOWCASE_DELETED_CONFLICT: WorkspaceConflictDraft = {
@@ -318,9 +367,9 @@ export function DesignSystemShowcase() {
   const [syncingDemo, setSyncingDemo] = useState(false);
 
   // Section 9: TaskDetailPanel and ProjectDialog preview state
-  const [detailPreview, setDetailPreview] = useState<"normal" | "move-warning" | "deleted" | null>(
-    null,
-  );
+  const [detailPreview, setDetailPreview] = useState<
+    "normal" | "move-warning" | "schedule-conflict" | "deleted" | null
+  >(null);
   const [detailTaskState, setDetailTaskState] = useState<WorkspaceTask>(SHOWCASE_NORMAL_TASK);
   const [detailLabels, setDetailLabels] = useState<WorkspaceLabel[]>(SHOWCASE_PERSONAL_LABELS);
   const [projectDialogPreview, setProjectDialogPreview] = useState<
@@ -1215,7 +1264,17 @@ export function DesignSystemShowcase() {
                     }}
                     className="inline-flex min-h-11 items-center justify-center rounded-lg border border-border bg-background px-3.5 text-sm font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                   >
-                    Open normal task
+                    Open scheduled task
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDetailTaskState({ ...SHOWCASE_NORMAL_TASK, remindersPaused: true });
+                      setDetailPreview("schedule-conflict");
+                    }}
+                    className="inline-flex min-h-11 items-center justify-center rounded-lg border border-border bg-background px-3.5 text-sm font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                  >
+                    Open schedule conflict
                   </button>
                   <button
                     type="button"
@@ -1293,20 +1352,55 @@ export function DesignSystemShowcase() {
               sections={SHOWCASE_WORKSPACE_SECTIONS}
               personalLabels={detailLabels}
               sharedLabels={SHOWCASE_SHARED_LABELS}
-              conflict={detailPreview === "deleted" ? SHOWCASE_DELETED_CONFLICT : undefined}
+              conflict={
+                detailPreview === "deleted"
+                  ? SHOWCASE_DELETED_CONFLICT
+                  : detailPreview === "schedule-conflict"
+                    ? SHOWCASE_SCHEDULE_CONFLICT
+                    : undefined
+              }
               onSaveDetails={(patch) => {
                 setDetailTaskState((prev) => ({
                   ...prev,
-                  ...patch,
-                  titleVersion: patch.title !== undefined ? prev.titleVersion + 1 : prev.titleVersion,
-                  descriptionVersion:
-                    patch.description !== undefined
-                      ? prev.descriptionVersion + 1
-                      : prev.descriptionVersion,
-                  priorityVersion:
-                    patch.priority !== undefined ? prev.priorityVersion + 1 : prev.priorityVersion,
-                  sectionVersion:
-                    patch.sectionId !== undefined ? prev.sectionVersion + 1 : prev.sectionVersion,
+                  ...(patch.title !== undefined
+                    ? { title: patch.title, titleVersion: prev.titleVersion + 1 }
+                    : {}),
+                  ...(patch.description !== undefined
+                    ? { description: patch.description, descriptionVersion: prev.descriptionVersion + 1 }
+                    : {}),
+                  ...(patch.priority !== undefined
+                    ? { priority: patch.priority, priorityVersion: prev.priorityVersion + 1 }
+                    : {}),
+                  ...(patch.sectionId !== undefined
+                    ? { sectionId: patch.sectionId, sectionVersion: prev.sectionVersion + 1 }
+                    : {}),
+                  ...(patch.schedule !== undefined
+                    ? {
+                        dueDate: patch.schedule.dueDate,
+                        dueTime: patch.schedule.dueTime,
+                        dueTz: patch.schedule.dueTz,
+                        recurrence: patch.schedule.recurrence,
+                        scheduleVersion: prev.scheduleVersion + 1,
+                      }
+                    : {}),
+                  ...(patch.durationMinutes !== undefined
+                    ? {
+                        durationMinutes: patch.durationMinutes,
+                        durationVersion: prev.durationVersion + 1,
+                      }
+                    : {}),
+                  ...(patch.deadlineDate !== undefined
+                    ? {
+                        deadlineDate: patch.deadlineDate,
+                        deadlineVersion: prev.deadlineVersion + 1,
+                      }
+                    : {}),
+                  ...(patch.reminders !== undefined
+                    ? {
+                        reminders: patch.reminders,
+                        reminderVersion: prev.reminderVersion + 1,
+                      }
+                    : {}),
                 }));
                 setSection9Status("Saved synthetic task details.");
               }}
@@ -1318,6 +1412,20 @@ export function DesignSystemShowcase() {
                 }));
                 setSection9Status(
                   completed ? "Marked synthetic task complete." : "Reopened synthetic task.",
+                );
+              }}
+              onCompleteOccurrence={({ forever }) => {
+                setDetailTaskState((prev) => ({
+                  ...prev,
+                  completed: Boolean(forever),
+                  completedVersion: prev.completedVersion + 1,
+                  recurrence: forever ? null : prev.recurrence,
+                  scheduleVersion: prev.scheduleVersion + 1,
+                }));
+                setSection9Status(
+                  forever
+                    ? "Completed synthetic recurring task forever."
+                    : "Completed synthetic occurrence.",
                 );
               }}
               onSetLabels={(addIds, removeIds) => {

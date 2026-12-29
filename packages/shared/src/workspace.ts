@@ -1,4 +1,5 @@
 import { SHARED_LINK_PATTERN } from "./projects";
+import type { RecurrenceSpec, TaskReminder, TaskScheduleInput } from "./schedule";
 import type { Priority } from "./types";
 
 export type WorkspaceProjectKind = "inbox" | "personal" | "restricted" | "team";
@@ -69,6 +70,19 @@ export interface WorkspaceTask {
   completed: boolean;
   completedVersion: number;
   completedAt: string | null;
+  dueDate: string | null;
+  dueTime: string | null;
+  dueTz: string | null;
+  durationMinutes: number | null;
+  deadlineDate: string | null;
+  recurrence: RecurrenceSpec | null;
+  occurrenceId: string | null;
+  scheduleVersion: number;
+  durationVersion: number;
+  deadlineVersion: number;
+  reminders: TaskReminder[];
+  reminderVersion: number;
+  remindersPaused: boolean;
   deleted: boolean;
   labelIds: string[];
   privateUrls?: string[];
@@ -80,6 +94,11 @@ export type WorkspaceConflictField =
   | "priority"
   | "sectionId"
   | "completed"
+  | "schedule"
+  | "durationMinutes"
+  | "deadlineDate"
+  | "reminders"
+  | "completed-vs-reschedule"
   | "deleted";
 
 export interface VersionedField<T> {
@@ -147,6 +166,13 @@ export type WorkspaceOperation = { id: string } & (
       priority?: Priority;
       labelIds?: string[];
       privateUrls?: string[];
+      dueDate?: string | null;
+      dueTime?: string | null;
+      dueTz?: string | null;
+      durationMinutes?: number | null;
+      deadlineDate?: string | null;
+      recurrence?: RecurrenceSpec | null;
+      reminders?: TaskReminder[];
     }
   | {
       kind: "task.update";
@@ -157,6 +183,22 @@ export type WorkspaceOperation = { id: string } & (
       priority?: VersionedField<Priority>;
       sectionId?: VersionedField<string | null>;
       completed?: VersionedField<boolean>;
+      schedule?: VersionedField<TaskScheduleInput>;
+      durationMinutes?: VersionedField<number | null>;
+      deadlineDate?: VersionedField<string | null>;
+      reminders?: VersionedField<TaskReminder[]>;
+      expectedScheduleVersion?: number;
+      expectedCompletedVersion?: number;
+      clearRemindersPaused?: boolean;
+    }
+  | {
+      kind: "task.completeOccurrence";
+      taskId: string;
+      projectId: string;
+      occurrenceId: string;
+      completedOnDate: string;
+      forever?: boolean;
+      expectedScheduleVersion?: number;
     }
   | {
       kind: "task.setLabels";
@@ -201,11 +243,23 @@ export interface WorkspaceConflictDraft {
   localPriority?: Priority;
   localSectionId?: string | null;
   localCompleted?: boolean;
+  localDueDate?: string | null;
+  localDueTime?: string | null;
+  localDueTz?: string | null;
+  localRecurrence?: RecurrenceSpec | null;
+  localDurationMinutes?: number | null;
+  localDeadlineDate?: string | null;
+  localReminders?: TaskReminder[];
   titleBaseVersion?: number;
   descriptionBaseVersion?: number;
   priorityBaseVersion?: number;
   sectionBaseVersion?: number;
   completedBaseVersion?: number;
+  scheduleBaseVersion?: number;
+  durationBaseVersion?: number;
+  deadlineBaseVersion?: number;
+  reminderBaseVersion?: number;
+  completedVsReschedule?: boolean;
 }
 
 const CONTROL_PATTERN = /[\p{Cc}\u2028\u2029]/u;

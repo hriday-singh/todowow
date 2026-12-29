@@ -56,6 +56,7 @@ it("enforces HTTP origin, session, shape, isolation, revocation, conflicts, and 
       "003-private-links",
       "004-projects",
       "005-workspace",
+      "006-scheduling",
     ]) {
       db.exec(readFileSync(`migrations/${migration}.sql`, "utf8"));
     }
@@ -198,6 +199,231 @@ it("enforces HTTP origin, session, shape, isolation, revocation, conflicts, and 
     // Exhausted workspace rate limit bucket returns 429.
     db.exec("UPDATE request_limits SET hits = 1200, minute = unixepoch() / 60 WHERE bucket = 'workspace'");
     expect((await call("grants", { scope: ownerInbox, after: null }, ownerCookie)).status).toBe(429);
+  } finally {
+    service.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30000);
+
+it("supports scheduling fields, task.completeOccurrence, validation, C24/C34, and revocation over HTTP", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tw-workspace-sched-http-"));
+  const file = join(dir, "test.sqlite");
+  const origin = "http://localhost:3000";
+  const password = randomBytes(20).toString("hex");
+  const env = { ...process.env, BETTER_AUTH_URL: origin, TODOWOW_DB: file };
+
+  const post = (path: string, body: unknown, cookie = "", source = origin) =>
+    new Request(origin + "/api/" + path, {
+      method: "POST",
+      body: JSON.stringify(body),
+      headers: { "content-type": "application/json", origin: source, cookie },
+    });
+
+  const inviteFor = (address: string) => {
+    const link = execFileSync(process.execPath, ["scripts/invite.mjs", address], { env, encoding: "utf8" });
+    return new URL(link.trim()).hash.slice("#invite=".length);
+  };
+
+  const projectCli = (...args: string[]) =>
+    execFileSync(process.execPath, ["scripts/project.mjs", ...args], { env, encoding: "utf8" }).trim();
+
+  writeFileSync(file, "");
+  const service = createService(file, origin, randomBytes(32).toString("hex"));
+  const { db } = service;
+
+  const enroll = async (email: string) => {
+    const res = await authenticate(service, post("auth/accept-invite", {
+      email,
+      password,
+      invite: inviteFor(email),
+    }));
+    expect(res.status).toBe(200);
+    return res.headers.getSetCookie()[0].split(";")[0];
+  };
+
+  const call = (resource: string, body: unknown, cookie = "", source = origin) =>
+    workspaceRequest(service, post("workspace/" + resource, body, cookie, source));
+
+  try {
+    for (const migration of [
+      "001-private-inbox",
+      "002-auth",
+      "003-private-links",
+      "004-projects",
+      "005-workspace",
+      "006-scheduling",
+    ]) {
+      db.exec(readFileSync(`migrations/${migration}.sql`, "utf8"));
+    }
+
+    const ownerEmail = "sched-owner@example.test";
+    const memberEmail = "sched-member@example.test";
+    const ownerCookie = await enroll(ownerEmail);
+    const memberCookie = await enroll(memberEmail);
+
+    const scopeFor = async (cookie: string) => {
+      const res = await inboxRequest(service, new Request(origin + "/api/inbox/scope", { headers: { cookie } }));
+      expect(res.status).toBe(200);
+      return await res.json() as { ownerId: string; generation: string };
+    };
+
+    const ownerInbox = await scopeFor(ownerCookie);
+    const memberInbox = await scopeFor(memberCookie);
+    const sharedProjectId = projectCli("create", "Calendar Team", ownerEmail);
+    const memberGrant = projectCli("grant", sharedProjectId, memberEmail);
+    const memberScope = { ...memberInbox, projectId: sharedProjectId, grantId: memberGrant };
+
+    const ownerGrants = await (await call("grants", { scope: ownerInbox, after: null }, ownerCookie)).json() as {
+      projects: Array<{ projectId: string; grantId: string }>;
+    };
+    const ownerSharedGrant = ownerGrants.projects.find(p => p.projectId === sharedProjectId)!;
+    const ownerScope = { ...ownerInbox, projectId: sharedProjectId, grantId: ownerSharedGrant.grantId };
+
+    // Invalid scheduling payloads return 400.
+    expect((await call("operations", {
+      scope: ownerScope,
+      operation: {
+        id: randomUUID(),
+        kind: "task.create",
+        taskId: randomUUID(),
+        projectId: sharedProjectId,
+        title: "Missing date",
+        dueTime: "09:00",
+      },
+    }, ownerCookie)).status).toBe(400);
+
+    expect((await call("operations", {
+      scope: ownerScope,
+      operation: {
+        id: randomUUID(),
+        kind: "task.create",
+        taskId: randomUUID(),
+        projectId: sharedProjectId,
+        title: "Bad tz",
+        dueDate: "2026-12-30",
+        dueTz: "Not/A_Zone",
+      },
+    }, ownerCookie)).status).toBe(400);
+
+    // Create scheduled recurring task with reminder.
+    const taskId = randomUUID();
+    const createRes = await call("operations", {
+      scope: ownerScope,
+      operation: {
+        id: randomUUID(),
+        kind: "task.create",
+        taskId,
+        projectId: sharedProjectId,
+        title: "Weekly sync",
+        dueDate: "2026-12-28",
+        dueTime: "10:00",
+        dueTz: "UTC",
+        durationMinutes: 30,
+        deadlineDate: "2027-01-10",
+        recurrence: { frequency: "weekly", mode: "schedule", interval: 1 },
+        reminders: [{ id: "r1", kind: "relative", offsetMinutes: 15 }],
+      },
+    }, ownerCookie);
+    expect(createRes.status).toBe(200);
+
+    const snap1 = await (await call("snapshot", { scope: ownerScope, after: null }, ownerCookie)).json() as {
+      tasks: Array<{
+        id: string;
+        dueDate: string | null;
+        dueTime: string | null;
+        dueTz: string | null;
+        durationMinutes: number | null;
+        deadlineDate: string | null;
+        occurrenceId: string | null;
+        scheduleVersion: number;
+        remindersPaused: boolean;
+      }>;
+    };
+    const task1 = snap1.tasks.find(t => t.id === taskId)!;
+    expect(task1).toMatchObject({
+      dueDate: "2026-12-28",
+      dueTime: "10:00",
+      dueTz: "UTC",
+      durationMinutes: 30,
+      deadlineDate: "2027-01-10",
+      scheduleVersion: 1,
+      remindersPaused: false,
+    });
+    expect(task1.occurrenceId).toBeTruthy();
+
+    // Complete occurrence once, then repeat with same occurrenceId (C24 idempotent).
+    const firstOcc = task1.occurrenceId!;
+    const complete1 = await call("operations", {
+      scope: ownerScope,
+      operation: {
+        id: randomUUID(),
+        kind: "task.completeOccurrence",
+        taskId,
+        projectId: sharedProjectId,
+        occurrenceId: firstOcc,
+        completedOnDate: "2026-12-29",
+        expectedScheduleVersion: 1,
+      },
+    }, ownerCookie);
+    expect(complete1.status).toBe(200);
+    expect(await complete1.json()).toMatchObject({ outcome: "applied" });
+
+    const completeDup = await call("operations", {
+      scope: memberScope,
+      operation: {
+        id: randomUUID(),
+        kind: "task.completeOccurrence",
+        taskId,
+        projectId: sharedProjectId,
+        occurrenceId: firstOcc,
+        completedOnDate: "2026-12-29",
+        expectedScheduleVersion: 1,
+      },
+    }, memberCookie);
+    expect(completeDup.status).toBe(200);
+    expect(await completeDup.json()).toMatchObject({ outcome: "applied" });
+
+    const snap2 = await (await call("snapshot", { scope: memberScope, after: null }, memberCookie)).json() as {
+      tasks: Array<{ id: string; dueDate: string | null; occurrenceId: string | null; scheduleVersion: number }>;
+    };
+    const task2 = snap2.tasks.find(t => t.id === taskId)!;
+    expect(task2.dueDate).toBe("2027-01-04");
+    expect(task2.scheduleVersion).toBe(2);
+
+    // Stale expectedScheduleVersion triggers C34 conflict and pauses reminders.
+    const conflictRes = await call("operations", {
+      scope: ownerScope,
+      operation: {
+        id: randomUUID(),
+        kind: "task.completeOccurrence",
+        taskId,
+        projectId: sharedProjectId,
+        occurrenceId: task2.occurrenceId!,
+        completedOnDate: "2027-01-04",
+        expectedScheduleVersion: 1,
+      },
+    }, ownerCookie);
+    expect(conflictRes.status).toBe(200);
+    expect(await conflictRes.json()).toMatchObject({
+      outcome: "conflict",
+      conflicts: ["completed-vs-reschedule"],
+    });
+
+    // Revoked member gets 403 { error: "revoked" } on task.completeOccurrence.
+    projectCli("revoke", sharedProjectId, memberEmail);
+    const revokedComplete = await call("operations", {
+      scope: memberScope,
+      operation: {
+        id: randomUUID(),
+        kind: "task.completeOccurrence",
+        taskId,
+        projectId: sharedProjectId,
+        occurrenceId: task2.occurrenceId!,
+        completedOnDate: "2027-01-04",
+      },
+    }, memberCookie);
+    expect(revokedComplete.status).toBe(403);
+    expect(await revokedComplete.json()).toEqual({ error: "revoked" });
   } finally {
     service.close();
     rmSync(dir, { recursive: true, force: true });

@@ -1,11 +1,21 @@
 import {
+  advanceOccurrence,
+  validCivilDate,
+  validDurationMinutes,
   validInboxText,
   validLabelColor,
   validPriority,
   validPrivateUrls,
+  validRecurrenceSpec,
   validSharedTitle,
+  validTaskReminders,
+  validTimeZone,
+  validWallTime,
   type InboxScope,
   type ProjectScope,
+  type RecurrenceSpec,
+  type TaskReminder,
+  type TaskScheduleInput,
   type WorkspaceConflictDraft,
   type WorkspaceConflictField,
   type WorkspaceLabel,
@@ -19,9 +29,21 @@ import {
 import { read } from "./inbox";
 
 export type WorkspaceView =
+  | { kind: "today" }
+  | { kind: "upcoming" }
   | { kind: "inbox" }
   | { kind: "project"; grantId: string }
   | { kind: "label"; labelId: string };
+
+export interface InboxCaptureScheduleOptions {
+  dueDate?: string | null;
+  dueTime?: string | null;
+  dueTz?: string | null;
+  durationMinutes?: number | null;
+  deadlineDate?: string | null;
+  recurrence?: RecurrenceSpec | null;
+  reminders?: TaskReminder[];
+}
 
 export interface LocalWorkspaceProject extends WorkspaceProjectGrant {
   tasks: WorkspaceTask[];
@@ -66,6 +88,11 @@ const CONFLICT_FIELDS = new Set<WorkspaceConflictField>([
   "priority",
   "sectionId",
   "completed",
+  "schedule",
+  "durationMinutes",
+  "deadlineDate",
+  "reminders",
+  "completed-vs-reschedule",
   "deleted",
 ]);
 const PAGE_LIMIT = 50;
@@ -130,6 +157,14 @@ function validVersion(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) > 0;
 }
 
+function cloneRecurrence(spec: RecurrenceSpec | null): RecurrenceSpec | null {
+  if (!spec) return null;
+  return {
+    ...spec,
+    ...(spec.daysOfWeek ? { daysOfWeek: [...spec.daysOfWeek] } : {}),
+  };
+}
+
 function validTask(row: unknown, kind: WorkspaceProjectKind): row is WorkspaceTask {
   if (!row || typeof row !== "object") return false;
   const task = row as Partial<WorkspaceTask>;
@@ -154,6 +189,20 @@ function validTask(row: unknown, kind: WorkspaceProjectKind): row is WorkspaceTa
     typeof task.completed === "boolean" &&
     validVersion(task.completedVersion) &&
     (task.completedAt === null || typeof task.completedAt === "string") &&
+    (task.dueDate === null || validCivilDate(task.dueDate)) &&
+    (task.dueTime === null || validWallTime(task.dueTime)) &&
+    (task.dueTz === null || validTimeZone(task.dueTz)) &&
+    (task.durationMinutes === null || validDurationMinutes(task.durationMinutes)) &&
+    (task.deadlineDate === null || validCivilDate(task.deadlineDate)) &&
+    (task.recurrence === null || validRecurrenceSpec(task.recurrence)) &&
+    (task.occurrenceId === null ||
+      (typeof task.occurrenceId === "string" && task.occurrenceId.length > 0)) &&
+    validVersion(task.scheduleVersion) &&
+    validVersion(task.durationVersion) &&
+    validVersion(task.deadlineVersion) &&
+    validTaskReminders(task.reminders) &&
+    validVersion(task.reminderVersion) &&
+    typeof task.remindersPaused === "boolean" &&
     typeof task.deleted === "boolean" &&
     Array.isArray(task.labelIds) &&
     task.labelIds.every(id => typeof id === "string") &&
@@ -320,21 +369,29 @@ function mergeGrantFields(
   };
 }
 
-function mergeConflictDraft(
+export function mergeConflictDraft(
   existing: WorkspaceConflictDraft | undefined,
   op: WorkspaceOperation,
   rawFields: WorkspaceConflictField[],
 ): WorkspaceConflictDraft | undefined {
-  if (op.kind !== "task.update" && op.kind !== "task.move" && op.kind !== "task.delete") {
+  if (
+    op.kind !== "task.update" &&
+    op.kind !== "task.completeOccurrence" &&
+    op.kind !== "task.move" &&
+    op.kind !== "task.delete"
+  ) {
     return existing;
   }
   const fields = new Set<WorkspaceConflictField>(existing?.fields ?? []);
   for (const field of rawFields) fields.add(field);
   const deleted = existing?.deleted === true || fields.has("deleted");
+  const completedVsReschedule =
+    existing?.completedVsReschedule === true || fields.has("completed-vs-reschedule");
   const draft: WorkspaceConflictDraft = {
     ...existing,
     fields: [...fields],
     deleted,
+    ...(completedVsReschedule ? { completedVsReschedule: true } : {}),
   };
   if (op.kind === "task.update") {
     const keepAll = rawFields.length === 0 || deleted;
@@ -358,22 +415,264 @@ function mergeConflictDraft(
       draft.sectionBaseVersion = op.sectionId.baseVersion;
       if (rawFields.length === 0) fields.add("sectionId");
     }
-    if (op.completed !== undefined && (keepAll || fields.has("completed"))) {
+    if (
+      op.completed !== undefined &&
+      (keepAll || fields.has("completed") || fields.has("completed-vs-reschedule"))
+    ) {
       draft.localCompleted = op.completed.value;
       draft.completedBaseVersion = op.completed.baseVersion;
       if (rawFields.length === 0) fields.add("completed");
+    }
+    if (
+      op.schedule !== undefined &&
+      (keepAll || fields.has("schedule") || fields.has("completed-vs-reschedule"))
+    ) {
+      draft.localDueDate = op.schedule.value.dueDate;
+      draft.localDueTime = op.schedule.value.dueTime;
+      draft.localDueTz = op.schedule.value.dueTz;
+      draft.localRecurrence = cloneRecurrence(op.schedule.value.recurrence);
+      draft.scheduleBaseVersion = op.schedule.baseVersion;
+      if (rawFields.length === 0) fields.add("schedule");
+    }
+    if (op.durationMinutes !== undefined && (keepAll || fields.has("durationMinutes"))) {
+      draft.localDurationMinutes = op.durationMinutes.value;
+      draft.durationBaseVersion = op.durationMinutes.baseVersion;
+      if (rawFields.length === 0) fields.add("durationMinutes");
+    }
+    if (op.deadlineDate !== undefined && (keepAll || fields.has("deadlineDate"))) {
+      draft.localDeadlineDate = op.deadlineDate.value;
+      draft.deadlineBaseVersion = op.deadlineDate.baseVersion;
+      if (rawFields.length === 0) fields.add("deadlineDate");
+    }
+    if (op.reminders !== undefined && (keepAll || fields.has("reminders"))) {
+      draft.localReminders = op.reminders.value.map(reminder => ({ ...reminder }));
+      draft.reminderBaseVersion = op.reminders.baseVersion;
+      if (rawFields.length === 0) fields.add("reminders");
+    }
+    draft.fields = [...fields];
+  } else if (op.kind === "task.completeOccurrence") {
+    if (op.expectedScheduleVersion !== undefined) {
+      draft.scheduleBaseVersion = op.expectedScheduleVersion;
+    }
+    if (completedVsReschedule || fields.has("completed")) {
+      draft.localCompleted = true;
     }
     draft.fields = [...fields];
   }
   return draft;
 }
 
+export function buildConflictResolutionOp(
+  project: Pick<LocalWorkspaceProject, "projectId" | "kind">,
+  taskId: string,
+  resolution: "keep-server" | "use-local" | "save-as-new" | "discard",
+  merged: WorkspaceConflictDraft | undefined,
+  serverTask: WorkspaceTask | undefined,
+): WorkspaceOperation | undefined {
+  const shouldClearPause =
+    merged?.completedVsReschedule === true || serverTask?.remindersPaused === true;
+
+  if (resolution === "keep-server") {
+    if (shouldClearPause && serverTask && !serverTask.deleted) {
+      return {
+        id: crypto.randomUUID(),
+        kind: "task.update",
+        taskId,
+        projectId: project.projectId,
+        clearRemindersPaused: true,
+      };
+    }
+    return undefined;
+  }
+
+  if (resolution === "use-local" && merged && !merged.deleted && serverTask) {
+    const hasLocalSchedule =
+      merged.localDueDate !== undefined ||
+      merged.localDueTime !== undefined ||
+      merged.localDueTz !== undefined ||
+      merged.localRecurrence !== undefined;
+    const scheduleDueDate =
+      merged.localDueDate !== undefined ? merged.localDueDate : serverTask.dueDate;
+    const scheduleValue: TaskScheduleInput =
+      scheduleDueDate === null
+        ? { dueDate: null, dueTime: null, dueTz: null, recurrence: null }
+        : {
+            dueDate: scheduleDueDate,
+            dueTime:
+              merged.localDueTime !== undefined ? merged.localDueTime : serverTask.dueTime,
+            dueTz: merged.localDueTz !== undefined ? merged.localDueTz : serverTask.dueTz,
+            recurrence:
+              merged.localRecurrence !== undefined
+                ? cloneRecurrence(merged.localRecurrence)
+                : cloneRecurrence(serverTask.recurrence),
+          };
+
+    return {
+      id: crypto.randomUUID(),
+      kind: "task.update",
+      taskId,
+      projectId: project.projectId,
+      ...(merged.localTitle !== undefined
+        ? { title: { value: merged.localTitle, baseVersion: serverTask.titleVersion } }
+        : {}),
+      ...(merged.localDescription !== undefined
+        ? {
+            description: {
+              value: merged.localDescription,
+              baseVersion: serverTask.descriptionVersion,
+            },
+          }
+        : {}),
+      ...(merged.localPriority !== undefined
+        ? {
+            priority: {
+              value: merged.localPriority,
+              baseVersion: serverTask.priorityVersion,
+            },
+          }
+        : {}),
+      ...(merged.localSectionId !== undefined
+        ? {
+            sectionId: {
+              value: merged.localSectionId,
+              baseVersion: serverTask.sectionVersion,
+            },
+          }
+        : {}),
+      ...(merged.localCompleted !== undefined
+        ? {
+            completed: {
+              value: merged.localCompleted,
+              baseVersion: serverTask.completedVersion,
+            },
+          }
+        : {}),
+      ...(hasLocalSchedule
+        ? {
+            schedule: {
+              value: scheduleValue,
+              baseVersion: serverTask.scheduleVersion,
+            },
+          }
+        : {}),
+      ...(merged.localDurationMinutes !== undefined
+        ? {
+            durationMinutes: {
+              value: merged.localDurationMinutes,
+              baseVersion: serverTask.durationVersion,
+            },
+          }
+        : {}),
+      ...(merged.localDeadlineDate !== undefined
+        ? {
+            deadlineDate: {
+              value: merged.localDeadlineDate,
+              baseVersion: serverTask.deadlineVersion,
+            },
+          }
+        : {}),
+      ...(merged.localReminders !== undefined
+        ? {
+            reminders: {
+              value: merged.localReminders.map(reminder => ({ ...reminder })),
+              baseVersion: serverTask.reminderVersion,
+            },
+          }
+        : {}),
+      ...(shouldClearPause ? { clearRemindersPaused: true } : {}),
+    };
+  }
+
+  if (
+    (resolution === "save-as-new" ||
+      (resolution === "use-local" && (!serverTask || merged?.deleted))) &&
+    merged
+  ) {
+    const allowPrivateUrls = project.kind === "inbox" || project.kind === "personal";
+    const dueDate =
+      merged.localDueDate !== undefined ? merged.localDueDate : (serverTask?.dueDate ?? null);
+    const dueTime =
+      dueDate === null
+        ? null
+        : merged.localDueTime !== undefined
+          ? merged.localDueTime
+          : (serverTask?.dueTime ?? null);
+    const dueTz =
+      dueDate === null
+        ? null
+        : merged.localDueTz !== undefined
+          ? merged.localDueTz
+          : (serverTask?.dueTz ?? null);
+    const recurrence =
+      dueDate === null
+        ? null
+        : merged.localRecurrence !== undefined
+          ? cloneRecurrence(merged.localRecurrence)
+          : cloneRecurrence(serverTask?.recurrence ?? null);
+    const durationMinutes =
+      merged.localDurationMinutes !== undefined
+        ? merged.localDurationMinutes
+        : (serverTask?.durationMinutes ?? null);
+    const deadlineDate =
+      merged.localDeadlineDate !== undefined
+        ? merged.localDeadlineDate
+        : (serverTask?.deadlineDate ?? null);
+    const reminders =
+      merged.localReminders !== undefined
+        ? merged.localReminders.map(reminder => ({ ...reminder }))
+        : serverTask?.reminders?.length
+          ? serverTask.reminders.map(reminder => ({ ...reminder }))
+          : undefined;
+    return {
+      id: crypto.randomUUID(),
+      kind: "task.create",
+      taskId: crypto.randomUUID(),
+      projectId: project.projectId,
+      title: merged.localTitle ?? serverTask?.title ?? "Untitled task",
+      ...(merged.localDescription !== undefined || serverTask?.description
+        ? { description: merged.localDescription ?? serverTask?.description ?? "" }
+        : {}),
+      ...(merged.localPriority !== undefined || serverTask?.priority !== undefined
+        ? { priority: merged.localPriority ?? serverTask?.priority ?? 4 }
+        : {}),
+      ...(merged.localSectionId !== undefined
+        ? { sectionId: merged.localSectionId }
+        : serverTask?.sectionId !== undefined
+          ? { sectionId: serverTask.sectionId }
+          : {}),
+      ...(serverTask?.labelIds.length ? { labelIds: [...serverTask.labelIds] } : {}),
+      ...(allowPrivateUrls && serverTask?.privateUrls?.length
+        ? { privateUrls: [...serverTask.privateUrls] }
+        : {}),
+      ...(dueDate !== null ? { dueDate } : {}),
+      ...(dueTime !== null ? { dueTime } : {}),
+      ...(dueTz !== null ? { dueTz } : {}),
+      ...(durationMinutes !== null ? { durationMinutes } : {}),
+      ...(deadlineDate !== null ? { deadlineDate } : {}),
+      ...(recurrence !== null ? { recurrence } : {}),
+      ...(reminders ? { reminders } : {}),
+    };
+  }
+
+  return undefined;
+}
+
 function projectTaskMap(project: LocalWorkspaceProject): Map<string, WorkspaceTask> {
-  const tasks = new Map(
-    project.tasks.map(task => [task.id, { ...task, labelIds: [...task.labelIds] }]),
+  const tasks = new Map<string, WorkspaceTask>(
+    project.tasks.map(task => [
+      task.id,
+      {
+        ...task,
+        labelIds: [...task.labelIds],
+        reminders: task.reminders.map(reminder => ({ ...reminder })),
+        recurrence: cloneRecurrence(task.recurrence),
+        ...(task.privateUrls ? { privateUrls: [...task.privateUrls] } : {}),
+      },
+    ]),
   );
   for (const op of project.pending) {
     if (op.kind === "task.create") {
+      const dueDate = op.dueDate ?? null;
       tasks.set(op.taskId, {
         id: op.taskId,
         projectId: op.projectId,
@@ -390,6 +689,19 @@ function projectTaskMap(project: LocalWorkspaceProject): Map<string, WorkspaceTa
         completed: false,
         completedVersion: 1,
         completedAt: null,
+        dueDate,
+        dueTime: dueDate ? (op.dueTime ?? null) : null,
+        dueTz: dueDate ? (op.dueTz ?? null) : null,
+        durationMinutes: op.durationMinutes ?? null,
+        deadlineDate: op.deadlineDate ?? null,
+        recurrence: dueDate ? cloneRecurrence(op.recurrence ?? null) : null,
+        occurrenceId: dueDate ? `local-${op.taskId}` : null,
+        scheduleVersion: 1,
+        durationVersion: 1,
+        deadlineVersion: 1,
+        reminders: op.reminders ? op.reminders.map(reminder => ({ ...reminder })) : [],
+        reminderVersion: 1,
+        remindersPaused: false,
         deleted: false,
         labelIds: op.labelIds ? [...op.labelIds] : [],
         ...(op.privateUrls?.length ? { privateUrls: [...op.privateUrls] } : {}),
@@ -404,6 +716,52 @@ function projectTaskMap(project: LocalWorkspaceProject): Map<string, WorkspaceTa
       if (op.completed !== undefined) {
         task.completed = op.completed.value;
         task.completedAt = op.completed.value ? (task.completedAt ?? new Date().toISOString()) : null;
+      }
+      if (op.schedule !== undefined) {
+        const next = op.schedule.value;
+        if (next.dueDate === null) {
+          task.dueDate = null;
+          task.dueTime = null;
+          task.dueTz = null;
+          task.recurrence = null;
+          task.occurrenceId = null;
+        } else {
+          task.dueDate = next.dueDate;
+          task.dueTime = next.dueTime;
+          task.dueTz = next.dueTz;
+          task.recurrence = cloneRecurrence(next.recurrence);
+          task.occurrenceId =
+            next.occurrenceId !== undefined ? next.occurrenceId : (task.occurrenceId ?? `local-${task.id}`);
+        }
+      }
+      if (op.durationMinutes !== undefined) task.durationMinutes = op.durationMinutes.value;
+      if (op.deadlineDate !== undefined) task.deadlineDate = op.deadlineDate.value;
+      if (op.reminders !== undefined) {
+        task.reminders = op.reminders.value.map(reminder => ({ ...reminder }));
+      }
+      if (op.clearRemindersPaused) task.remindersPaused = false;
+    } else if (op.kind === "task.completeOccurrence") {
+      const task = tasks.get(op.taskId);
+      if (!task) continue;
+      if (!op.forever && task.dueDate && task.recurrence) {
+        const { nextDueDate, nextRecurrence } = advanceOccurrence(
+          task.dueDate,
+          task.recurrence,
+          op.completedOnDate,
+        );
+        if (nextDueDate && nextRecurrence) {
+          task.dueDate = nextDueDate;
+          task.recurrence = cloneRecurrence(nextRecurrence);
+          task.occurrenceId = `local-${task.id}-${nextDueDate}`;
+          task.completed = false;
+          task.completedAt = null;
+        } else {
+          task.completed = true;
+          task.completedAt = task.completedAt ?? new Date().toISOString();
+        }
+      } else {
+        task.completed = true;
+        task.completedAt = task.completedAt ?? new Date().toISOString();
       }
     } else if (op.kind === "task.setLabels") {
       const task = tasks.get(op.taskId);
@@ -761,12 +1119,64 @@ export async function openWorkspace(scope: InboxScope) {
     return result;
   }
 
-  async function captureInbox(grantId: string, titles: string[], privateUrls: string[] = []) {
+  async function captureInbox(
+    grantId: string,
+    titles: string[],
+    privateUrls: string[] = [],
+    scheduleOptions?: InboxCaptureScheduleOptions,
+  ) {
     if (!titles.length || titles.some(title => !validInboxText(title))) {
       throw new Error("Enter a task of up to 65,536 characters.");
     }
     if (privateUrls.length && (titles.length !== 1 || !validPrivateUrls(privateUrls, titles[0]))) {
       throw new Error("Check the links. Use up to 100 web links and 65,536 characters in total.");
+    }
+    if (scheduleOptions) {
+      if (
+        scheduleOptions.dueDate !== undefined &&
+        scheduleOptions.dueDate !== null &&
+        !validCivilDate(scheduleOptions.dueDate)
+      ) {
+        throw new Error("Enter a valid due date.");
+      }
+      if (
+        scheduleOptions.dueTime !== undefined &&
+        scheduleOptions.dueTime !== null &&
+        !validWallTime(scheduleOptions.dueTime)
+      ) {
+        throw new Error("Enter a valid due time.");
+      }
+      if (
+        scheduleOptions.dueTz !== undefined &&
+        scheduleOptions.dueTz !== null &&
+        !validTimeZone(scheduleOptions.dueTz)
+      ) {
+        throw new Error("Enter a valid time zone.");
+      }
+      if (
+        scheduleOptions.durationMinutes !== undefined &&
+        scheduleOptions.durationMinutes !== null &&
+        !validDurationMinutes(scheduleOptions.durationMinutes)
+      ) {
+        throw new Error("Enter a valid duration.");
+      }
+      if (
+        scheduleOptions.deadlineDate !== undefined &&
+        scheduleOptions.deadlineDate !== null &&
+        !validCivilDate(scheduleOptions.deadlineDate)
+      ) {
+        throw new Error("Enter a valid deadline date.");
+      }
+      if (
+        scheduleOptions.recurrence !== undefined &&
+        scheduleOptions.recurrence !== null &&
+        !validRecurrenceSpec(scheduleOptions.recurrence)
+      ) {
+        throw new Error("Enter a valid recurrence rule.");
+      }
+      if (scheduleOptions.reminders !== undefined && !validTaskReminders(scheduleOptions.reminders)) {
+        throw new Error("Enter valid reminders.");
+      }
     }
     const createdIds: string[] = [];
     const updated = await transaction(["projects", "meta"], "readwrite", async tx => {
@@ -785,6 +1195,21 @@ export async function openWorkspace(scope: InboxScope) {
           projectId: inbox.projectId,
           title,
           ...(privateUrls.length ? { privateUrls: [...privateUrls] } : {}),
+          ...(scheduleOptions?.dueDate !== undefined ? { dueDate: scheduleOptions.dueDate } : {}),
+          ...(scheduleOptions?.dueTime !== undefined ? { dueTime: scheduleOptions.dueTime } : {}),
+          ...(scheduleOptions?.dueTz !== undefined ? { dueTz: scheduleOptions.dueTz } : {}),
+          ...(scheduleOptions?.durationMinutes !== undefined
+            ? { durationMinutes: scheduleOptions.durationMinutes }
+            : {}),
+          ...(scheduleOptions?.deadlineDate !== undefined
+            ? { deadlineDate: scheduleOptions.deadlineDate }
+            : {}),
+          ...(scheduleOptions?.recurrence !== undefined
+            ? { recurrence: cloneRecurrence(scheduleOptions.recurrence) }
+            : {}),
+          ...(scheduleOptions?.reminders !== undefined
+            ? { reminders: scheduleOptions.reminders.map(reminder => ({ ...reminder })) }
+            : {}),
         };
       });
       inbox.pending = [...inbox.pending, ...ops];
@@ -901,6 +1326,7 @@ export async function openWorkspace(scope: InboxScope) {
       for (const entry of conflictEntries) {
         if (
           entry.op.kind === "task.update" ||
+          entry.op.kind === "task.completeOccurrence" ||
           entry.op.kind === "task.move" ||
           entry.op.kind === "task.delete"
         ) {
@@ -1011,6 +1437,12 @@ export async function openWorkspace(scope: InboxScope) {
         if (project.pending.length > 0) return true;
         if (needsTargetRefresh.has(project.grantId)) return true;
         if (selectedView.kind === "label") return true;
+        if (
+          (selectedView.kind === "today" || selectedView.kind === "upcoming") &&
+          !project.archived
+        ) {
+          return true;
+        }
         if (selectedView.kind === "project" && selectedView.grantId === project.grantId) return true;
         if (selectedView.kind === "inbox" && project.kind === "inbox") return true;
         return false;

@@ -2,19 +2,23 @@
 
 import { useId, useState, type FormEvent } from "react";
 import {
-  AlertCircle,
-  AlertTriangle,
+  CalendarClock,
   Check,
+  Clock,
   ExternalLink,
   Flag,
   Folder,
+  Globe,
   Inbox,
   Loader2,
   Lock,
   Plus,
+  Repeat,
   RotateCcw,
   Trash2,
   Users,
+  AlertCircle,
+  AlertTriangle,
 } from "lucide-react";
 import {
   LABEL_COLORS,
@@ -22,12 +26,22 @@ import {
   MAX_LABEL_NAME_LENGTH,
   MAX_SHARED_TITLE_LENGTH,
   SHARED_LINK_PATTERN,
+  formatRecurrenceSummary,
+  formatTimeInViewerZone,
+  localTodayDate,
+  resolveZonedDateTime,
+  validCivilDate,
   validDescription,
   validInboxText,
   validPlainName,
   validSharedTitle,
+  validTimeZone,
+  validWallTime,
   type LabelColor,
   type Priority,
+  type RecurrenceSpec,
+  type TaskReminder,
+  type TaskScheduleInput,
   type WorkspaceConflictDraft,
   type WorkspaceLabel,
   type WorkspaceProjectGrant,
@@ -42,6 +56,17 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { AdaptiveSelect, ResponsiveDialog } from "./ResponsiveDialog";
+import {
+  ClearChipButton,
+  DeadlinePicker,
+  DurationPicker,
+  ReminderPicker,
+  ScheduleDateTimePicker,
+  type RecurrenceRule,
+  type ReminderMode,
+  type ReminderValue,
+  type ScheduleValue,
+} from "./SchedulePickers";
 
 export interface TaskDetailPanelProps {
   open: boolean;
@@ -60,8 +85,13 @@ export interface TaskDetailPanelProps {
     description?: string;
     priority?: Priority;
     sectionId?: string | null;
+    schedule?: TaskScheduleInput;
+    durationMinutes?: number | null;
+    deadlineDate?: string | null;
+    reminders?: TaskReminder[];
   }) => void | Promise<void>;
   onToggleComplete: (completed: boolean) => void | Promise<void>;
+  onCompleteOccurrence?: (opts: { forever?: boolean }) => void | Promise<void>;
   onSetLabels: (addLabelIds: string[], removeLabelIds: string[]) => void | Promise<void>;
   onMoveProject: (toGrantId: string, toSectionId: string | null) => void | Promise<void>;
   onDelete: () => void | Promise<void>;
@@ -77,7 +107,225 @@ export interface TaskDetailPanelProps {
 }
 
 const NO_SECTION_VALUE = "__none__";
+const FLOATING_TZ_VALUE = "__floating__";
+const DEFAULT_FIXED_TIME_ZONES = [
+  "Asia/Kolkata",
+  "America/New_York",
+  "Europe/London",
+  "UTC",
+] as const;
 const PRIORITIES: readonly Priority[] = [1, 2, 3, 4];
+
+const RELATIVE_OFFSET_TO_MODE: Record<number, ReminderMode> = {
+  0: "at-time",
+  10: "10m-before",
+  30: "30m-before",
+  60: "1h-before",
+};
+
+const MODE_TO_RELATIVE_OFFSET: Partial<Record<ReminderMode, number>> = {
+  "at-time": 0,
+  "10m-before": 10,
+  "30m-before": 30,
+  "1h-before": 60,
+};
+
+function civilDateToLocalNoon(dateStr: string | null | undefined): Date | null {
+  if (!dateStr || !validCivilDate(dateStr)) return null;
+  const [y, m, d] = dateStr.split("-").map(Number);
+  return new Date(y, m - 1, d, 12, 0, 0);
+}
+
+function dateToCivilDate(date: Date | null): string | null {
+  if (!date || Number.isNaN(date.getTime())) return null;
+  const y = String(date.getFullYear()).padStart(4, "0");
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function getBrowserTimeZone(): string {
+  try {
+    const detected = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return validTimeZone(detected) ? detected : "UTC";
+  } catch {
+    return "UTC";
+  }
+}
+
+function recurrenceSpecToRule(spec: RecurrenceSpec | null): RecurrenceRule {
+  if (!spec) return "none";
+  if (spec.mode === "after-completion") return "after-completion";
+  switch (spec.frequency) {
+    case "daily":
+      return "daily";
+    case "weekdays":
+      return "weekdays";
+    case "weekly":
+      return "weekly";
+    case "monthly":
+      return "monthly";
+    case "yearly":
+      return "none";
+  }
+}
+
+function ruleToRecurrenceSpec(
+  rule: RecurrenceRule,
+  anchorDate: string | null,
+): RecurrenceSpec | null {
+  if (rule === "none") return null;
+  if (rule === "after-completion") {
+    return {
+      frequency: "weekly",
+      mode: "after-completion",
+      interval: 1,
+    };
+  }
+  const hasValidAnchor = anchorDate !== null && validCivilDate(anchorDate);
+  const anchorDay = hasValidAnchor ? Number(anchorDate.split("-")[2]) : undefined;
+  if (rule === "monthly") {
+    return {
+      frequency: "monthly",
+      mode: "schedule",
+      interval: 1,
+      ...(anchorDay !== undefined ? { anchorDay } : {}),
+      ...(hasValidAnchor ? { anchorDate } : {}),
+    };
+  }
+  return {
+    frequency: rule,
+    mode: "schedule",
+    interval: 1,
+    ...(hasValidAnchor ? { anchorDate } : {}),
+  };
+}
+
+function areRecurrencesEqual(a: RecurrenceSpec | null, b: RecurrenceSpec | null): boolean {
+  if (a === null && b === null) return true;
+  if (a === null || b === null) return false;
+  if (
+    a.frequency !== b.frequency ||
+    a.mode !== b.mode ||
+    a.interval !== b.interval ||
+    (a.anchorDay ?? null) !== (b.anchorDay ?? null) ||
+    (a.anchorDate ?? null) !== (b.anchorDate ?? null) ||
+    (a.untilDate ?? null) !== (b.untilDate ?? null)
+  ) {
+    return false;
+  }
+  const aDays = a.daysOfWeek ? [...a.daysOfWeek].sort((x, y) => x - y) : [];
+  const bDays = b.daysOfWeek ? [...b.daysOfWeek].sort((x, y) => x - y) : [];
+  if (aDays.length !== bDays.length) return false;
+  return aDays.every((day, idx) => day === bDays[idx]);
+}
+
+function serializeReminder(rem: TaskReminder): string {
+  if (rem.kind === "relative") {
+    return JSON.stringify({ id: rem.id, kind: "relative", offsetMinutes: rem.offsetMinutes });
+  }
+  return JSON.stringify({
+    id: rem.id,
+    kind: "fixed",
+    date: rem.date,
+    time: rem.time,
+    timeZone: rem.timeZone ?? null,
+  });
+}
+
+function areRemindersEqual(a: TaskReminder[], b: TaskReminder[]): boolean {
+  if (a.length !== b.length) return false;
+  return a.every((item, idx) => serializeReminder(item) === serializeReminder(b[idx]));
+}
+
+function splitInitialReminders(list: TaskReminder[]): {
+  primaryId: string | null;
+  primaryValue: ReminderValue;
+  primaryFixedTz: string | null | undefined;
+  extraReminders: TaskReminder[];
+} {
+  if (list.length === 0) {
+    return {
+      primaryId: null,
+      primaryValue: { mode: "none", customDate: null, customTime: null },
+      primaryFixedTz: undefined,
+      extraReminders: [],
+    };
+  }
+
+  const relativeIndex = list.findIndex(
+    (item) => item.kind === "relative" && RELATIVE_OFFSET_TO_MODE[item.offsetMinutes] !== undefined,
+  );
+  if (relativeIndex !== -1) {
+    const primary = list[relativeIndex] as Extract<TaskReminder, { kind: "relative" }>;
+    return {
+      primaryId: primary.id,
+      primaryValue: {
+        mode: RELATIVE_OFFSET_TO_MODE[primary.offsetMinutes],
+        customDate: null,
+        customTime: null,
+      },
+      primaryFixedTz: undefined,
+      extraReminders: list.filter((_, idx) => idx !== relativeIndex),
+    };
+  }
+
+  const fixedIndex = list.findIndex((item) => item.kind === "fixed");
+  if (fixedIndex !== -1) {
+    const primary = list[fixedIndex] as Extract<TaskReminder, { kind: "fixed" }>;
+    return {
+      primaryId: primary.id,
+      primaryValue: {
+        mode: "custom",
+        customDate: civilDateToLocalNoon(primary.date),
+        customTime: primary.time,
+      },
+      primaryFixedTz: primary.timeZone,
+      extraReminders: list.filter((_, idx) => idx !== fixedIndex),
+    };
+  }
+
+  return {
+    primaryId: null,
+    primaryValue: { mode: "none", customDate: null, customTime: null },
+    primaryFixedTz: undefined,
+    extraReminders: list,
+  };
+}
+
+function makePrimaryReminderId(extraReminders: TaskReminder[]): string {
+  const used = new Set(extraReminders.map((item) => item.id));
+  if (!used.has("rem-primary")) return "rem-primary";
+  let index = 1;
+  while (used.has(`rem-primary-${index}`)) {
+    index += 1;
+  }
+  return `rem-primary-${index}`;
+}
+
+function formatScheduleSummary(
+  dueDate: string | null | undefined,
+  dueTime: string | null | undefined,
+  dueTz: string | null | undefined,
+  recurrence: RecurrenceSpec | null | undefined,
+): string {
+  if (!dueDate) return "No date";
+  const parts = [dueDate];
+  if (dueTime) parts.push(dueTime);
+  if (dueTz) parts.push(`(${dueTz})`);
+  const repeat = formatRecurrenceSummary(recurrence ?? null);
+  if (repeat) parts.push(repeat);
+  return parts.join(" ");
+}
+
+function formatRelativeOffsetLabel(offsetMinutes: number): string {
+  if (offsetMinutes === 0) return "At task time";
+  if (offsetMinutes % 60 === 0) {
+    const hours = offsetMinutes / 60;
+    return hours === 1 ? "1 hour before" : `${hours} hours before`;
+  }
+  return `${offsetMinutes} min before`;
+}
 
 const PRIORITY_META: Record<
   Priority,
@@ -261,6 +509,7 @@ interface TaskDetailPanelBodyProps {
   error?: string;
   onSaveDetails: TaskDetailPanelProps["onSaveDetails"];
   onToggleComplete: TaskDetailPanelProps["onToggleComplete"];
+  onCompleteOccurrence?: TaskDetailPanelProps["onCompleteOccurrence"];
   onSetLabels: TaskDetailPanelProps["onSetLabels"];
   onMoveProject: TaskDetailPanelProps["onMoveProject"];
   onDelete: TaskDetailPanelProps["onDelete"];
@@ -280,6 +529,7 @@ function TaskDetailPanelBody({
   error,
   onSaveDetails,
   onToggleComplete,
+  onCompleteOccurrence,
   onSetLabels,
   onMoveProject,
   onDelete,
@@ -296,6 +546,11 @@ function TaskDetailPanelBody({
   const descCounterId = useId();
   const moveSelectId = useId();
   const sectionSelectId = useId();
+  const schedulePickerId = useId();
+  const tzSelectId = useId();
+  const deadlinePickerId = useId();
+  const durationPickerId = useId();
+  const reminderPickerId = useId();
   const quickLabelInputId = useId();
   const quickLabelErrorId = useId();
 
@@ -305,11 +560,52 @@ function TaskDetailPanelBody({
   const initialSectionValue =
     (conflict?.localSectionId !== undefined ? conflict.localSectionId : task.sectionId) ??
     NO_SECTION_VALUE;
+  const initialDueDate =
+    conflict?.localDueDate !== undefined ? conflict.localDueDate : task.dueDate;
+  const initialDueTime =
+    conflict?.localDueTime !== undefined ? conflict.localDueTime : task.dueTime;
+  const initialDueTz =
+    conflict?.localDueTz !== undefined ? conflict.localDueTz : task.dueTz;
+  const initialRecurrence =
+    conflict?.localRecurrence !== undefined ? conflict.localRecurrence : task.recurrence;
+  const initialDurationMinutes =
+    conflict?.localDurationMinutes !== undefined
+      ? conflict.localDurationMinutes
+      : task.durationMinutes;
+  const initialDeadlineDate =
+    conflict?.localDeadlineDate !== undefined ? conflict.localDeadlineDate : task.deadlineDate;
+  const initialReminders =
+    conflict?.localReminders !== undefined ? conflict.localReminders : task.reminders;
+  const initialSplitReminders = splitInitialReminders(initialReminders);
 
   const [title, setTitle] = useState(initialTitle);
   const [description, setDescription] = useState(initialDescription);
   const [priority, setPriority] = useState<Priority>(initialPriority);
   const [sectionValue, setSectionValue] = useState(initialSectionValue);
+  const [dueDate, setDueDate] = useState<string | null>(initialDueDate);
+  const [dueTime, setDueTime] = useState<string | null>(initialDueTime);
+  const [dueTz, setDueTz] = useState<string | null>(initialDueTz);
+  const [hourCycle, setHourCycle] = useState<12 | 24>(24);
+  const [recurrence, setRecurrence] = useState<RecurrenceSpec | null>(initialRecurrence);
+  const [moveMode, setMoveMode] = useState<"occurrence" | "rule">("occurrence");
+  const [durationMinutes, setDurationMinutes] = useState<number | null>(
+    initialDurationMinutes !== null && initialDurationMinutes > 0
+      ? initialDurationMinutes
+      : null,
+  );
+  const [deadlineDate, setDeadlineDate] = useState<string | null>(initialDeadlineDate);
+  const [primaryReminderId, setPrimaryReminderId] = useState<string | null>(
+    initialSplitReminders.primaryId,
+  );
+  const [primaryReminder, setPrimaryReminder] = useState<ReminderValue>(
+    initialSplitReminders.primaryValue,
+  );
+  const [primaryFixedTz, setPrimaryFixedTz] = useState<string | null | undefined>(
+    initialSplitReminders.primaryFixedTz,
+  );
+  const [extraReminders, setExtraReminders] = useState<TaskReminder[]>(
+    initialSplitReminders.extraReminders,
+  );
   const [targetGrantId, setTargetGrantId] = useState(project.grantId);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
 
@@ -322,7 +618,14 @@ function TaskDetailPanelBody({
 
   const isShared = isSharedProjectKind(project.kind);
   const isDeletedConflict = Boolean(conflict?.deleted);
-  const hasFieldConflict = Boolean(conflict && !conflict.deleted && conflict.fields.length > 0);
+  const hasSchedulePauseConflict = Boolean(
+    conflict?.completedVsReschedule || task.remindersPaused,
+  );
+  const hasFieldConflict = Boolean(
+    conflict &&
+      !conflict.deleted &&
+      conflict.fields.some((field) => field !== "completed-vs-reschedule"),
+  );
 
   const activeSections = sections.filter((section) => !section.archived);
   const activeProjects = projects.filter((item) => !item.archived);
@@ -344,11 +647,172 @@ function TaskDetailPanelBody({
   const hasValidContent = titleValid && descValid;
 
   const currentSectionId = sectionValue === NO_SECTION_VALUE ? null : sectionValue;
+  const effectiveDueDate = dueDate;
+  const effectiveDueTime = dueDate ? dueTime : null;
+  const effectiveDueTz = dueDate ? dueTz : null;
+  const effectiveRecurrence = dueDate ? recurrence : null;
+
+  const buildRemindersList = (): TaskReminder[] => {
+    const items: TaskReminder[] = [];
+    if (primaryReminder.mode !== "none") {
+      const id = primaryReminderId ?? makePrimaryReminderId(extraReminders);
+      if (primaryReminder.mode === "custom") {
+        const fixedDate =
+          dateToCivilDate(primaryReminder.customDate) ??
+          effectiveDueDate ??
+          localTodayDate(effectiveDueTz ?? undefined);
+        const fixedTime = primaryReminder.customTime ?? "09:00";
+        items.push({
+          id,
+          kind: "fixed",
+          date: fixedDate,
+          time: fixedTime,
+          ...(primaryFixedTz !== undefined ? { timeZone: primaryFixedTz } : {}),
+        });
+      } else {
+        const offsetMinutes = MODE_TO_RELATIVE_OFFSET[primaryReminder.mode];
+        if (offsetMinutes !== undefined) {
+          items.push({
+            id,
+            kind: "relative",
+            offsetMinutes,
+          });
+        }
+      }
+    }
+    return [...items, ...extraReminders];
+  };
+
+  const currentReminders = buildRemindersList();
+  const normalizedDuration =
+    durationMinutes !== null && durationMinutes > 0 ? durationMinutes : null;
+
   const titleChanged = title !== task.title;
   const descriptionChanged = description !== task.description;
   const priorityChanged = priority !== task.priority;
   const sectionChanged = currentSectionId !== task.sectionId;
-  const hasChanges = titleChanged || descriptionChanged || priorityChanged || sectionChanged;
+  const dueDateChanged = effectiveDueDate !== task.dueDate;
+  const dueTimeChanged = effectiveDueTime !== task.dueTime;
+  const dueTzChanged = effectiveDueTz !== task.dueTz;
+  const recurrenceChanged = !areRecurrencesEqual(effectiveRecurrence, task.recurrence);
+  const scheduleChanged = dueDateChanged || dueTimeChanged || dueTzChanged || recurrenceChanged;
+  const durationChanged = normalizedDuration !== task.durationMinutes;
+  const deadlineChanged = deadlineDate !== task.deadlineDate;
+  const remindersChanged = !areRemindersEqual(currentReminders, task.reminders);
+
+  const hasChanges =
+    titleChanged ||
+    descriptionChanged ||
+    priorityChanged ||
+    sectionChanged ||
+    scheduleChanged ||
+    durationChanged ||
+    deadlineChanged ||
+    remindersChanged;
+
+  const viewerTz = getBrowserTimeZone();
+  const timeZoneOptions = (() => {
+    const seen = new Set<string>();
+    const zones: string[] = [];
+    const addZone = (zone: string | null | undefined) => {
+      if (!zone || !validTimeZone(zone) || seen.has(zone)) return;
+      seen.add(zone);
+      zones.push(zone);
+    };
+    addZone(viewerTz);
+    for (const zone of DEFAULT_FIXED_TIME_ZONES) addZone(zone);
+    addZone(effectiveDueTz);
+    return [
+      { value: FLOATING_TZ_VALUE, label: "Floating (local time)" },
+      ...zones.map((zone) => ({ value: zone, label: zone })),
+    ];
+  })();
+
+  const zonedResolution =
+    effectiveDueDate &&
+    effectiveDueTime &&
+    effectiveDueTz &&
+    validCivilDate(effectiveDueDate) &&
+    validWallTime(effectiveDueTime) &&
+    validTimeZone(effectiveDueTz)
+      ? resolveZonedDateTime(effectiveDueDate, effectiveDueTime, effectiveDueTz)
+      : null;
+
+  const viewerTimeDisplay =
+    effectiveDueDate &&
+    effectiveDueTime &&
+    effectiveDueTz &&
+    effectiveDueTz !== viewerTz &&
+    validCivilDate(effectiveDueDate) &&
+    validWallTime(effectiveDueTime) &&
+    validTimeZone(effectiveDueTz)
+      ? formatTimeInViewerZone(effectiveDueDate, effectiveDueTime, effectiveDueTz, viewerTz)
+      : null;
+
+  const scheduleValue: ScheduleValue = {
+    date: civilDateToLocalNoon(effectiveDueDate),
+    time: effectiveDueTime,
+    hourCycle,
+    recurrence: recurrenceSpecToRule(effectiveRecurrence),
+  };
+
+  const recurrenceSummary = formatRecurrenceSummary(effectiveRecurrence);
+  const canCompleteForever =
+    task.recurrence !== null && !task.completed && Boolean(onCompleteOccurrence);
+
+  const handleScheduleChange = (next: ScheduleValue) => {
+    setHourCycle(next.hourCycle);
+    const nextDate = dateToCivilDate(next.date);
+    const currentRule = recurrenceSpecToRule(effectiveRecurrence);
+
+    if (nextDate === null) {
+      if (next.recurrence !== currentRule && next.recurrence !== "none") {
+        const fallbackDate = localTodayDate(dueTz ?? undefined);
+        setDueDate(fallbackDate);
+        setDueTime(next.time);
+        setRecurrence(ruleToRecurrenceSpec(next.recurrence, fallbackDate));
+      } else {
+        setDueDate(null);
+        setDueTime(null);
+        setDueTz(null);
+        setRecurrence(null);
+      }
+      return;
+    }
+
+    setDueDate(nextDate);
+    setDueTime(next.time);
+    if (next.recurrence !== currentRule) {
+      setRecurrence(ruleToRecurrenceSpec(next.recurrence, nextDate));
+    }
+  };
+
+  const handleClearSchedule = () => {
+    setDueDate(null);
+    setDueTime(null);
+    setDueTz(null);
+    setRecurrence(null);
+  };
+
+  const handleTimeZoneChange = (value: string) => {
+    setDueTz(value === FLOATING_TZ_VALUE ? null : value);
+  };
+
+  const handlePrimaryReminderChange = (next: ReminderValue) => {
+    if (next.mode === "none") {
+      setPrimaryReminderId(null);
+      setPrimaryFixedTz(undefined);
+      setPrimaryReminder({ mode: "none", customDate: null, customTime: null });
+      return;
+    }
+    if (!primaryReminderId) {
+      setPrimaryReminderId(makePrimaryReminderId(extraReminders));
+    }
+    if (next.mode !== "custom") {
+      setPrimaryFixedTz(undefined);
+    }
+    setPrimaryReminder(next);
+  };
 
   const targetGrant = activeProjects.find((item) => item.grantId === targetGrantId);
   const isMovingAcrossProjects = targetGrant !== undefined && targetGrant.grantId !== project.grantId;
@@ -410,12 +874,29 @@ function TaskDetailPanelBody({
       description?: string;
       priority?: Priority;
       sectionId?: string | null;
+      schedule?: TaskScheduleInput;
+      durationMinutes?: number | null;
+      deadlineDate?: string | null;
+      reminders?: TaskReminder[];
     } = {};
 
     if (titleChanged) patch.title = title.trim();
     if (descriptionChanged) patch.description = description;
     if (priorityChanged) patch.priority = priority;
     if (sectionChanged) patch.sectionId = currentSectionId;
+    if (scheduleChanged) {
+      patch.schedule = {
+        dueDate: effectiveDueDate,
+        dueTime: effectiveDueTime,
+        dueTz: effectiveDueTz,
+        recurrence: effectiveRecurrence,
+        ...(task.occurrenceId ? { occurrenceId: task.occurrenceId } : {}),
+        ...(task.recurrence !== null ? { moveMode } : {}),
+      };
+    }
+    if (durationChanged) patch.durationMinutes = normalizedDuration;
+    if (deadlineChanged) patch.deadlineDate = deadlineDate;
+    if (remindersChanged) patch.reminders = currentReminders;
 
     void runAction(() => onSaveDetails(patch));
   };
@@ -538,6 +1019,63 @@ function TaskDetailPanelBody({
         </div>
       )}
 
+      {hasSchedulePauseConflict && (
+        <div
+          role="alert"
+          className="space-y-3 rounded-xl border border-warning/40 bg-warning/10 p-3.5"
+        >
+          <div className="flex items-start gap-2.5">
+            <ReactiveIcon
+              icon={AlertTriangle}
+              iconName="AlertTriangle"
+              serious
+              static
+              wrapperClassName="mt-0.5 shrink-0"
+              className="size-4 text-warning"
+            />
+            <div className="min-w-0 space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="text-sm font-semibold text-foreground">Schedule conflict</p>
+                <Badge variant="warning-light" size="default" radius="full">
+                  Reminders paused
+                </Badge>
+              </div>
+              <p className="text-sm leading-relaxed text-foreground">
+                This task was completed and rescheduled on different devices. Reminders are paused
+                until you resolve this conflict.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <Button
+              type="button"
+              disabled={busy || !hasValidContent || !onResolveConflict}
+              onClick={() =>
+                void runAction(() =>
+                  onResolveConflict?.("use-local", {
+                    title: title.trim(),
+                    description,
+                  }),
+                )
+              }
+              className="min-h-11 w-full sm:w-auto"
+            >
+              Use my version
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={busy || !onResolveConflict}
+              onClick={() => void runAction(() => onResolveConflict?.("keep-server"))}
+              className="min-h-11 w-full sm:w-auto"
+            >
+              Keep server schedule
+            </Button>
+          </div>
+        </div>
+      )}
+
       {hasFieldConflict && conflict && (
         <div className="space-y-3 rounded-xl border border-warning/40 bg-warning/10 p-3.5">
           <div className="flex flex-wrap items-center gap-2">
@@ -641,6 +1179,92 @@ function TaskDetailPanelBody({
                   <p className="text-xs font-medium text-muted-foreground">Your local draft</p>
                   <p className="mt-1 text-sm text-foreground">
                     {conflict.localCompleted ? "Completed" : "Open"}
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {conflict.fields.includes("schedule") && (
+              <div className="grid gap-2 sm:grid-cols-2">
+                <div className="min-w-0 rounded-lg border border-border bg-background p-2.5">
+                  <p className="text-xs font-medium text-muted-foreground">
+                    Current server schedule
+                  </p>
+                  <p className="mt-1 text-sm text-foreground [overflow-wrap:anywhere]">
+                    {formatScheduleSummary(
+                      task.dueDate,
+                      task.dueTime,
+                      task.dueTz,
+                      task.recurrence,
+                    )}
+                  </p>
+                </div>
+                <div className="min-w-0 rounded-lg border border-border bg-background p-2.5">
+                  <p className="text-xs font-medium text-muted-foreground">Your local draft</p>
+                  <p className="mt-1 text-sm text-foreground [overflow-wrap:anywhere]">
+                    {formatScheduleSummary(
+                      effectiveDueDate,
+                      effectiveDueTime,
+                      effectiveDueTz,
+                      effectiveRecurrence,
+                    )}
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {conflict.fields.includes("durationMinutes") && (
+              <div className="grid gap-2 sm:grid-cols-2">
+                <div className="min-w-0 rounded-lg border border-border bg-background p-2.5">
+                  <p className="text-xs font-medium text-muted-foreground">
+                    Current server duration
+                  </p>
+                  <p className="mt-1 text-sm tabular-nums text-foreground">
+                    {task.durationMinutes ? `${task.durationMinutes} min` : "None"}
+                  </p>
+                </div>
+                <div className="min-w-0 rounded-lg border border-border bg-background p-2.5">
+                  <p className="text-xs font-medium text-muted-foreground">Your local draft</p>
+                  <p className="mt-1 text-sm tabular-nums text-foreground">
+                    {normalizedDuration ? `${normalizedDuration} min` : "None"}
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {conflict.fields.includes("deadlineDate") && (
+              <div className="grid gap-2 sm:grid-cols-2">
+                <div className="min-w-0 rounded-lg border border-border bg-background p-2.5">
+                  <p className="text-xs font-medium text-muted-foreground">
+                    Current server deadline
+                  </p>
+                  <p className="mt-1 text-sm tabular-nums text-foreground">
+                    {task.deadlineDate ?? "None"}
+                  </p>
+                </div>
+                <div className="min-w-0 rounded-lg border border-border bg-background p-2.5">
+                  <p className="text-xs font-medium text-muted-foreground">Your local draft</p>
+                  <p className="mt-1 text-sm tabular-nums text-foreground">
+                    {deadlineDate ?? "None"}
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {conflict.fields.includes("reminders") && (
+              <div className="grid gap-2 sm:grid-cols-2">
+                <div className="min-w-0 rounded-lg border border-border bg-background p-2.5">
+                  <p className="text-xs font-medium text-muted-foreground">
+                    Current server reminders
+                  </p>
+                  <p className="mt-1 text-sm tabular-nums text-foreground">
+                    {task.reminders.length}
+                  </p>
+                </div>
+                <div className="min-w-0 rounded-lg border border-border bg-background p-2.5">
+                  <p className="text-xs font-medium text-muted-foreground">Your local draft</p>
+                  <p className="mt-1 text-sm tabular-nums text-foreground">
+                    {currentReminders.length}
                   </p>
                 </div>
               </div>
@@ -866,6 +1490,279 @@ function TaskDetailPanelBody({
             })}
           </div>
         </div>
+
+        <section
+          aria-label="Schedule"
+          className="space-y-3 rounded-lg border border-border bg-muted/25 p-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="inline-flex items-start gap-1.5 text-sm leading-5 font-medium text-foreground">
+              <CalendarClock className="my-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <span>Schedule</span>
+            </h3>
+            {recurrenceSummary && (
+              <span className="inline-flex items-start gap-1 text-xs leading-4 text-muted-foreground">
+                <Repeat className="my-[1px] size-3.5 shrink-0" aria-hidden="true" />
+                <span>{recurrenceSummary}</span>
+              </span>
+            )}
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <label
+                htmlFor={schedulePickerId}
+                className="block text-xs font-medium text-muted-foreground"
+              >
+                Date, time and repeat
+              </label>
+              <div className="flex items-center gap-1.5">
+                <ScheduleDateTimePicker
+                  id={schedulePickerId}
+                  value={scheduleValue}
+                  onChange={handleScheduleChange}
+                  className="min-w-0 flex-1"
+                />
+                {effectiveDueDate && (
+                  <ClearChipButton
+                    label="Clear schedule date"
+                    onClick={handleClearSchedule}
+                  />
+                )}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor={tzSelectId}
+                className="flex items-start gap-1.5 text-xs leading-4 font-medium text-muted-foreground"
+              >
+                <Globe className="my-[1px] size-3.5 shrink-0" aria-hidden="true" />
+                <span>Time zone</span>
+              </label>
+              <AdaptiveSelect
+                id={tzSelectId}
+                title="Time zone"
+                value={effectiveDueTz ?? FLOATING_TZ_VALUE}
+                onChange={handleTimeZoneChange}
+                options={timeZoneOptions}
+                disabled={busy || isDeletedConflict || !effectiveDueDate}
+              />
+            </div>
+          </div>
+
+          {zonedResolution && zonedResolution.status === "gap" && (
+            <div
+              role="alert"
+              className="space-y-2 rounded-lg border border-warning/40 bg-warning/10 p-3 text-xs leading-relaxed text-foreground"
+            >
+              <div className="flex items-start gap-2">
+                <ReactiveIcon
+                  icon={AlertTriangle}
+                  iconName="AlertTriangle"
+                  serious
+                  static
+                  wrapperClassName="mt-0.5 shrink-0"
+                  className="size-4 text-warning"
+                />
+                <p className="min-w-0 [overflow-wrap:anywhere]">
+                  The clock time {effectiveDueTime} is skipped in {effectiveDueTz} because of
+                  daylight saving time.
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={busy || isDeletedConflict}
+                onClick={() => {
+                  setDueDate(zonedResolution.adjustedDate);
+                  setDueTime(zonedResolution.adjustedTime);
+                }}
+                className="min-h-11 w-full sm:min-h-9 sm:w-auto"
+              >
+                {`Use ${zonedResolution.adjustedTime} (${zonedResolution.offsetLabel})`}
+              </Button>
+            </div>
+          )}
+
+          {zonedResolution && zonedResolution.status === "fold" && (
+            <div
+              role="status"
+              className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning/10 p-3 text-xs leading-relaxed text-foreground"
+            >
+              <ReactiveIcon
+                icon={AlertTriangle}
+                iconName="AlertTriangle"
+                serious
+                static
+                wrapperClassName="mt-0.5 shrink-0"
+                className="size-4 text-warning"
+              />
+              <p className="min-w-0 [overflow-wrap:anywhere]">
+                The clock time {effectiveDueTime} occurs twice in {effectiveDueTz}. The first
+                occurrence ({zonedResolution.offsetLabel}) is used once instead of the second
+                occurrence ({zonedResolution.secondOffsetLabel}).
+              </p>
+            </div>
+          )}
+
+          {viewerTimeDisplay && (
+            <p className="inline-flex items-start gap-1.5 text-xs leading-4 tabular-nums text-muted-foreground">
+              <Clock className="my-[1px] size-3.5 shrink-0" aria-hidden="true" />
+              <span>
+                {viewerTimeDisplay.date === effectiveDueDate
+                  ? `Your time zone (${viewerTz}): ${viewerTimeDisplay.time} (${viewerTimeDisplay.offsetLabel})`
+                  : `Your time zone (${viewerTz}): ${viewerTimeDisplay.date} ${viewerTimeDisplay.time} (${viewerTimeDisplay.offsetLabel})`}
+              </span>
+            </p>
+          )}
+
+          {task.recurrence !== null && scheduleChanged && (
+            <div className="space-y-1.5 rounded-lg border border-border bg-background p-2.5">
+              <p className="text-xs font-medium text-foreground">Apply schedule change to</p>
+              <div
+                role="group"
+                aria-label="Recurring update mode"
+                className="grid gap-2 sm:grid-cols-2"
+              >
+                <button
+                  type="button"
+                  aria-pressed={moveMode === "occurrence"}
+                  disabled={busy || isDeletedConflict}
+                  onClick={() => setMoveMode("occurrence")}
+                  className={cn(
+                    "inline-flex min-h-11 items-center justify-center rounded-lg border px-3 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50",
+                    moveMode === "occurrence"
+                      ? "border-primary bg-accent text-accent-foreground"
+                      : "border-border bg-background text-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted",
+                  )}
+                >
+                  Move this occurrence only
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={moveMode === "rule"}
+                  disabled={busy || isDeletedConflict}
+                  onClick={() => setMoveMode("rule")}
+                  className={cn(
+                    "inline-flex min-h-11 items-center justify-center rounded-lg border px-3 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50",
+                    moveMode === "rule"
+                      ? "border-primary bg-accent text-accent-foreground"
+                      : "border-border bg-background text-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted",
+                  )}
+                >
+                  Change entire repeat rule
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <label
+                htmlFor={deadlinePickerId}
+                className="block text-xs font-medium text-muted-foreground"
+              >
+                Deadline
+              </label>
+              <div className="flex items-center gap-1.5">
+                <DeadlinePicker
+                  id={deadlinePickerId}
+                  value={civilDateToLocalNoon(deadlineDate)}
+                  onChange={(nextDate) => setDeadlineDate(dateToCivilDate(nextDate))}
+                  className="min-w-0 flex-1"
+                />
+                {deadlineDate && (
+                  <ClearChipButton
+                    label="Clear deadline"
+                    onClick={() => setDeadlineDate(null)}
+                  />
+                )}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor={durationPickerId}
+                className="block text-xs font-medium text-muted-foreground"
+              >
+                Duration
+              </label>
+              <div className="flex items-center gap-1.5">
+                <DurationPicker
+                  id={durationPickerId}
+                  valueMinutes={durationMinutes ?? 0}
+                  onChange={(mins) => setDurationMinutes(mins > 0 ? mins : null)}
+                  className="min-w-0 flex-1"
+                />
+                {durationMinutes !== null && durationMinutes > 0 && (
+                  <ClearChipButton
+                    label="Clear duration"
+                    onClick={() => setDurationMinutes(null)}
+                  />
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <div className="space-y-1.5">
+              <label
+                htmlFor={reminderPickerId}
+                className="block text-xs font-medium text-muted-foreground"
+              >
+                Reminder
+              </label>
+              <div className="flex items-center gap-1.5">
+                <ReminderPicker
+                  id={reminderPickerId}
+                  value={primaryReminder}
+                  onChange={handlePrimaryReminderChange}
+                  className="min-w-0 flex-1"
+                />
+                {primaryReminder.mode !== "none" && (
+                  <ClearChipButton
+                    label="Clear reminder"
+                    onClick={() => handlePrimaryReminderChange({ mode: "none", customDate: null, customTime: null })}
+                  />
+                )}
+              </div>
+            </div>
+
+            {extraReminders.length > 0 && (
+              <ul aria-label="Additional reminders" className="space-y-1.5">
+                {extraReminders.map((rem) => {
+                  const label =
+                    rem.kind === "fixed"
+                      ? `Fixed alert: ${rem.date} ${rem.time}${rem.timeZone ? ` (${rem.timeZone})` : ""}`
+                      : `Relative alert: ${formatRelativeOffsetLabel(rem.offsetMinutes)}`;
+                  return (
+                    <li
+                      key={rem.id}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground"
+                    >
+                      <span className="min-w-0 tabular-nums [overflow-wrap:anywhere]">{label}</span>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        disabled={busy || isDeletedConflict}
+                        aria-label={`Remove ${label}`}
+                        onClick={() =>
+                          setExtraReminders((prev) => prev.filter((item) => item.id !== rem.id))
+                        }
+                        className="min-h-11 shrink-0 px-2.5 sm:min-h-8"
+                      >
+                        Remove
+                      </Button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        </section>
 
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-1.5">
@@ -1224,6 +2121,19 @@ function TaskDetailPanelBody({
                     </>
                   )}
                 </Button>
+                {canCompleteForever && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() =>
+                      void runAction(() => onCompleteOccurrence?.({ forever: true }))
+                    }
+                    className="min-h-11 w-full sm:w-auto"
+                  >
+                    <span>Complete forever</span>
+                  </Button>
+                )}
               </div>
 
               <Button
@@ -1264,6 +2174,7 @@ export function TaskDetailPanel({
   error,
   onSaveDetails,
   onToggleComplete,
+  onCompleteOccurrence,
   onSetLabels,
   onMoveProject,
   onDelete,
@@ -1271,11 +2182,11 @@ export function TaskDetailPanel({
   onResolveConflict,
 }: TaskDetailPanelProps) {
   const conflictKey = conflict
-    ? `${conflict.deleted ? "deleted" : "fields"}:${conflict.fields.join(",")}:${conflict.localTitle ?? ""}:${conflict.localDescription ?? ""}:${conflict.localPriority ?? ""}:${conflict.localSectionId ?? ""}`
+    ? `${conflict.deleted ? "deleted" : "fields"}:${conflict.completedVsReschedule ? "paused" : "open"}:${conflict.fields.join(",")}:${conflict.localTitle ?? ""}:${conflict.localDescription ?? ""}:${conflict.localPriority ?? ""}:${conflict.localSectionId ?? ""}:${conflict.localDueDate ?? ""}:${conflict.localDueTime ?? ""}:${conflict.localDueTz ?? ""}:${conflict.localDurationMinutes ?? ""}:${conflict.localDeadlineDate ?? ""}:${conflict.localReminders?.length ?? 0}`
     : "none";
 
   const panelKey = task
-    ? `${open ? "open" : "closed"}:${task.id}:${project.grantId}:${task.titleVersion}:${task.descriptionVersion}:${task.priorityVersion}:${task.sectionVersion}:${conflictKey}`
+    ? `${open ? "open" : "closed"}:${task.id}:${project.grantId}:${task.titleVersion}:${task.descriptionVersion}:${task.priorityVersion}:${task.sectionVersion}:${task.scheduleVersion}:${task.durationVersion}:${task.deadlineVersion}:${task.reminderVersion}:${task.remindersPaused ? "paused" : "active"}:${conflictKey}`
     : "empty";
 
   return (
@@ -1301,6 +2212,7 @@ export function TaskDetailPanel({
           error={error}
           onSaveDetails={onSaveDetails}
           onToggleComplete={onToggleComplete}
+          onCompleteOccurrence={onCompleteOccurrence}
           onSetLabels={onSetLabels}
           onMoveProject={onMoveProject}
           onDelete={onDelete}

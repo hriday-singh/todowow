@@ -1,19 +1,25 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type {
-  InboxScope,
-  LabelColor,
-  Priority,
-  WorkspaceConflictDraft,
-  WorkspaceLabel,
-  WorkspaceOperation,
-  WorkspaceProjectGrant,
+import {
+  localTodayDate,
+  type InboxScope,
+  type LabelColor,
+  type Priority,
+  type RecurrenceSpec,
+  type TaskReminder,
+  type WorkspaceConflictDraft,
+  type WorkspaceLabel,
+  type WorkspaceOperation,
+  type WorkspaceProjectGrant,
+  type WorkspaceTask,
 } from "@todowow/shared";
 import {
+  buildConflictResolutionOp,
   openWorkspace,
   sortWorkspaceProjects,
   WorkspaceSyncError,
+  type InboxCaptureScheduleOptions,
   type LocalWorkspaceProject,
   type WorkspaceBroadcastMessage,
   type WorkspaceView,
@@ -28,7 +34,7 @@ export function useWorkspace(scope: InboxScope, onSignedOut: () => void) {
   const [personalLabels, setPersonalLabels] = useState<WorkspaceLabel[]>([]);
   const [inboxDraft, setInboxDraft] = useState("");
   const [inboxDraftLoaded, setInboxDraftLoaded] = useState(false);
-  const [selectedView, setSelectedView] = useState<WorkspaceView>({ kind: "inbox" });
+  const [selectedView, setSelectedView] = useState<WorkspaceView>({ kind: "today" });
   const [status, setStatus] = useState<Status>("loading");
   const [attempt, setAttempt] = useState(0);
 
@@ -237,12 +243,21 @@ export function useWorkspace(scope: InboxScope, onSignedOut: () => void) {
   );
 
   const captureInbox = useCallback(
-    async (titles: string[], privateUrls: string[] = []) => {
+    async (
+      titles: string[],
+      privateUrls: string[] = [],
+      scheduleOptions?: InboxCaptureScheduleOptions,
+    ) => {
       const active = requireActive();
       const { projects: stored } = await active.store.getState();
       const inbox = stored.find(project => project.kind === "inbox");
       if (!inbox) throw new Error("Inbox is not ready");
-      const { project } = await active.store.captureInbox(inbox.grantId, titles, privateUrls);
+      const { project } = await active.store.captureInbox(
+        inbox.grantId,
+        titles,
+        privateUrls,
+        scheduleOptions,
+      );
       if (active !== controller.current) return;
       setInboxDraft("");
       setProjects(rows => sortWorkspaceProjects(rows.map(row => (row.grantId === project.grantId ? project : row))));
@@ -470,6 +485,13 @@ export function useWorkspace(scope: InboxScope, onSignedOut: () => void) {
         priority?: Priority;
         labelIds?: string[];
         privateUrls?: string[];
+        dueDate?: string | null;
+        dueTime?: string | null;
+        dueTz?: string | null;
+        durationMinutes?: number | null;
+        deadlineDate?: string | null;
+        recurrence?: RecurrenceSpec | null;
+        reminders?: TaskReminder[];
       },
     ) => {
       const active = requireActive();
@@ -488,11 +510,41 @@ export function useWorkspace(scope: InboxScope, onSignedOut: () => void) {
         ...(input.priority !== undefined ? { priority: input.priority } : {}),
         ...(input.labelIds !== undefined ? { labelIds: input.labelIds } : {}),
         ...(input.privateUrls !== undefined ? { privateUrls: input.privateUrls } : {}),
+        ...(input.dueDate !== undefined ? { dueDate: input.dueDate } : {}),
+        ...(input.dueTime !== undefined ? { dueTime: input.dueTime } : {}),
+        ...(input.dueTz !== undefined ? { dueTz: input.dueTz } : {}),
+        ...(input.durationMinutes !== undefined ? { durationMinutes: input.durationMinutes } : {}),
+        ...(input.deadlineDate !== undefined ? { deadlineDate: input.deadlineDate } : {}),
+        ...(input.recurrence !== undefined ? { recurrence: input.recurrence } : {}),
+        ...(input.reminders !== undefined ? { reminders: input.reminders } : {}),
       };
       await active.store.enqueueProjectOp(grantId, op);
       await syncLocalState(active);
       active.sync();
       return taskId;
+    },
+    [requireActive, syncLocalState],
+  );
+
+  const completeOccurrence = useCallback(
+    async (task: WorkspaceTask, opts?: { completedOnDate?: string; forever?: boolean }) => {
+      const active = requireActive();
+      const { projects: stored } = await active.store.getState();
+      const project = stored.find(row => row.projectId === task.projectId);
+      if (!project) throw new WorkspaceSyncError("revoked");
+      const op: WorkspaceOperation = {
+        id: crypto.randomUUID(),
+        kind: "task.completeOccurrence",
+        taskId: task.id,
+        projectId: project.projectId,
+        occurrenceId: task.occurrenceId ?? task.dueDate ?? task.id,
+        completedOnDate: opts?.completedOnDate ?? localTodayDate(),
+        ...(opts?.forever !== undefined ? { forever: opts.forever } : {}),
+        expectedScheduleVersion: task.scheduleVersion,
+      };
+      await active.store.enqueueProjectOp(project.grantId, op);
+      await syncLocalState(active);
+      active.sync();
     },
     [requireActive, syncLocalState],
   );
@@ -610,78 +662,13 @@ export function useWorkspace(scope: InboxScope, onSignedOut: () => void) {
         : undefined;
       const serverTask = project.tasks.find(task => task.id === taskId);
 
-      let followupOp: WorkspaceOperation | undefined;
-      if (resolution === "use-local" && merged && !merged.deleted && serverTask) {
-        followupOp = {
-          id: crypto.randomUUID(),
-          kind: "task.update",
-          taskId,
-          projectId: project.projectId,
-          ...(merged.localTitle !== undefined
-            ? { title: { value: merged.localTitle, baseVersion: serverTask.titleVersion } }
-            : {}),
-          ...(merged.localDescription !== undefined
-            ? {
-                description: {
-                  value: merged.localDescription,
-                  baseVersion: serverTask.descriptionVersion,
-                },
-              }
-            : {}),
-          ...(merged.localPriority !== undefined
-            ? {
-                priority: {
-                  value: merged.localPriority,
-                  baseVersion: serverTask.priorityVersion,
-                },
-              }
-            : {}),
-          ...(merged.localSectionId !== undefined
-            ? {
-                sectionId: {
-                  value: merged.localSectionId,
-                  baseVersion: serverTask.sectionVersion,
-                },
-              }
-            : {}),
-          ...(merged.localCompleted !== undefined
-            ? {
-                completed: {
-                  value: merged.localCompleted,
-                  baseVersion: serverTask.completedVersion,
-                },
-              }
-            : {}),
-        };
-      } else if (
-        (resolution === "save-as-new" ||
-          (resolution === "use-local" && (!serverTask || merged?.deleted))) &&
-        merged
-      ) {
-        const allowPrivateUrls = project.kind === "inbox" || project.kind === "personal";
-        followupOp = {
-          id: crypto.randomUUID(),
-          kind: "task.create",
-          taskId: crypto.randomUUID(),
-          projectId: project.projectId,
-          title: merged.localTitle ?? serverTask?.title ?? "Untitled task",
-          ...(merged.localDescription !== undefined || serverTask?.description
-            ? { description: merged.localDescription ?? serverTask?.description ?? "" }
-            : {}),
-          ...(merged.localPriority !== undefined || serverTask?.priority !== undefined
-            ? { priority: merged.localPriority ?? serverTask?.priority ?? 4 }
-            : {}),
-          ...(merged.localSectionId !== undefined
-            ? { sectionId: merged.localSectionId }
-            : serverTask?.sectionId !== undefined
-              ? { sectionId: serverTask.sectionId }
-              : {}),
-          ...(serverTask?.labelIds.length ? { labelIds: [...serverTask.labelIds] } : {}),
-          ...(allowPrivateUrls && serverTask?.privateUrls?.length
-            ? { privateUrls: [...serverTask.privateUrls] }
-            : {}),
-        };
-      }
+      const followupOp = buildConflictResolutionOp(
+        project,
+        taskId,
+        resolution,
+        merged,
+        serverTask,
+      );
 
       await active.store.updateProject(grantId, current => {
         delete current.conflicts[taskId];
@@ -741,6 +728,7 @@ export function useWorkspace(scope: InboxScope, onSignedOut: () => void) {
     updateLabel,
     createTask,
     updateTask,
+    completeOccurrence,
     setTaskLabels,
     moveTask,
     deleteTask,
