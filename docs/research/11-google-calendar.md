@@ -1,6 +1,6 @@
 # Google Calendar and Galaxy reminders · 29 December 2026
 
-Google Calendar replaces Outlook in the first release. Use one account, the same one already connected to the phone. The owner wants a private calendar view and optional two-way task times in a separate TodoWow calendar. Keep PWA reminders available alongside calendar reminders.
+**Conditional fallback, W03 · P2.** The built-in Calendar ships in website milestone 1 without Google. First run the [three-day Galaxy alert test](../RELEASE.md#galaxy-alert-test). If it passes, skip further sync work. Investigate and retest failures before considering Google. The remainder describes a possible fallback using one account and a separate TodoWow calendar. No connection or implementation is authorized.
 
 ## Two independent settings
 

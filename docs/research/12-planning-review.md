@@ -2,7 +2,7 @@
 
 29 December 2026 · Planning review of the saved [Codex research](README.md) and [Antigravity reports](07-comparison.md). The [owner decisions](../DECISIONS.md) take precedence. No account observations belong here.
 
-**Update after owner review, 29 December.** The [release plan](../RELEASE.md) now records the long-term target, exclusions, five first-web additions and accepted behavior. The scenarios and options below preserve the earlier comparison. The owner is handling R04 separately.
+**Update after owner review, 29 December.** The [release plan](../RELEASE.md) now records the long-term target, exclusions, five first-web additions and accepted behavior. The scenarios and options below preserve the earlier comparison. R04 is complete. The [website milestones](../RELEASE.md#website-milestones) supersede earlier proposals on layouts, links, splitting and Google sync.
 
 ## The 90% target has very little room for platform gaps
 
@@ -49,8 +49,8 @@ The [Codex options](04-options.md) and [Antigravity alternatives](antigravity/07
 
 ## How to finish planning
 
-1. **R04, private walkthrough.** Use [one confirmed source](../antigravity/09-private.md). Keep the sample, observations, unknowns and friction in chat only. A mixed or unavailable view says nothing about usage. Map only approved decisions and synthetic tests back to the project.
-2. **D01, reconstruction.** In one round after R04, settle the must-preserve workflows, useful gaps, first-web milestones and extras. Address the remaining behavior choices below where they affect scope. No changes to full team delivery, sign-in, Google, local agents, recovery objective or the delivery order.
+1. **R04, private walkthrough.** Completed once by the owner. Do not repeat it. Keep the sample, observations, unknowns and friction in chat only. A mixed or unavailable view says nothing about usage. Map only approved decisions and synthetic tests back to the project.
+2. **D01, reconstruction.** Use the confirmed milestone order, owner decisions and synthetic release checks.
 3. **D02, architecture.** After scope approval, review the data model, access matrix, grant changes, occurrence identity, conflict resolution, calendar reconciliation and recovery together. Use the [SQLite plan](10-server-storage.md) in place of historical PostgreSQL proposals. Prove each rule with synthetic failure cases before relying on it.
 4. **Design approvals.** After architecture review, compare about ten real product screens using the saved references. The owner chooses a direction, then a ready-made system from live previews using Stash, the local ready-made systems report and Better Design, then five or six finished components. Review the responsive light and dark showcase before pages. Existing reference lists provide candidates only. No implementation is authorized here.
 5. **Delivery.** Website first, including the complete restricted-by-default team workspace. Installed Chrome PWA second, with offline relaunch, sharing and S23 FE alert checks. Windows 11 Home Rust app third. Benchmark the shared UI and capture window before choosing whether to keep one warm. [Windows comparison](antigravity/08-rust.md) and [benchmark plan](04-options.md) contain targets only.
@@ -60,8 +60,8 @@ The [Codex options](04-options.md) and [Antigravity alternatives](antigravity/07
 | Topic | Suggested starting point | Consequence to weigh |
 | --- | --- | --- |
 | Repeats and travel | Single-occurrence moves and month-end anchors are settled. Consider explicit zones, clock corrections and a separate skip action. | A series edit changes future dates. The studies disagree on how to shift a nonexistent time. A 02:30 local time in a one-hour gap could become 03:00 or 03:30. Decide before saving the rule. |
-| Capture and Undo | Default to a private link capture with an optional task. Suggest explicit splits and guard Undo against changed children. | Cross-device Undo retains original text longer. Decide retention. Personal project aliases are included. |
-| Calendar and alerts | Start with timed personal tasks with durations and generic titles. Unlinking on deletion is settled. Try a calendar alert ten minutes before and a PWA alert at start. | Including shared assignments copies details to another system. A stale block may still notify during an outage. Offsets and deletion behavior are proposals. |
+| Capture and Undo | Default to a private link capture with an optional task. Only split on explicit request and guard Undo against changed children. | Cross-device Undo retains original text longer. Decide retention. Personal project aliases are included. |
+| Calendar and alerts | Run the three-day PWA test first. Only consider Google if problems persist. | Including shared assignments copies details to another system. A stale block may still notify during an outage. Offsets are proposals. Unlinking on deletion is settled. |
 | Conflicting actions | Deletion keeps an authorized edit recoverable. Decide how to handle completion against rescheduling. Require current access to recover or resolve. | Automatic resurrection can bring back deliberately removed work. Replaying completion against a new occurrence can skip work. |
 | Outages and files | Online agent writes and a configurable 25 MB per file are settled. Test ordinary local edits through restart and upgrade. Choose the backup destination and transfer monitoring before installation. | Offline agent writes add another queue. Large files affect local storage and the time needed to produce a verified copy. |
 

@@ -21,6 +21,30 @@ Only 11 misses fit in the original count. Recording, built-in voice capture, bil
 
 Score the independent outcomes and the strict rows using the versioned coverage register. For example, test Outlook and Google separately (REM-06), MCP and CLI separately (PLT-12), and session revocation separately from independent compliance evidence (ADM-04). Record the build, platform, test and result for each pass. Partial, untested and deferred work earns no full-row credit. Keep TodoWow-specific requirements such as Stash out of the numerator.
 
+## Website milestones
+
+1. **Milestone 1.** Use the same tasks in List, Board and the built-in Calendar (VIW-03–05). Preserve domain labels across real projects (ORG-05). Verify Board grouping by label, switching layouts and Calendar time-blocking without a Google account. Cover direct capture, local saves and the scheduling rules below. Prove a shared edit early.
+2. **Immediately afterward.** Add Table (VIW-06) to the same website release. Edit and regroup the same tasks and verify changes in all four views. Check keyboard navigation and a narrow window.
+3. **Before first website release.** Complete the entire team workspace, capture and reminder workflows, approved additions and applicable web checks below. Table is required. The sequence within this step is a proposal.
+4. **After web.** Verify the installed PWA including the [Galaxy alert test](#galaxy-alert-test). Windows Rust follows the PWA. W03 stays at P2, conditional on unresolved problems with phone alerts.
+
+### Capture and scheduling checks
+
+| Scope | Synthetic acceptance check |
+| --- | --- |
+| CAP-01, CAP-04, CAP-06, SCH-08 | Paste a paragraph with blank lines, numbered steps and two URLs. Type the same text and supply it as Wispr Flow plain text. Each path yields one item. Only an explicit split can make tasks or subtasks. Undo restores the original spacing and text. Guard later collaborator edits. |
+| Structured links | Paste `Readhttps://example.test/path?a=1&b=2 now`. Keep both query parameters and the text on either side. Check several links, punctuation and Undo. When the boundary is ambiguous let the author correct it before sharing. No URL, preview, raw paste or Undo history may appear to collaborators before explicit sharing, even via activity, search, notifications, sync or MCP. Undo must never publish the restored text automatically. |
+| S01, private Stash | With 80 invented links, select one, several and all across pages. Queue for review or explicitly dismiss and undo. Keep independent notes on repeated URLs. Retry a partial batch without duplicate saves or lost notes. Neither action completes a linked task. Keep candidate and duplicate information private even when the URL is deliberately shared. |
+| SCH-01–07, REM-01–02 | Set a time of day and a duration, then change the work date. Keep the deadline fixed. Test a duration without a date. Verify automatic, custom fixed, relative and recurring reminders. A move recalculates offsets without moving fixed alerts. Test one repeat, a whole series and a reminder for a collaborator whose access changes. Defer location reminders (REM-03). |
+
+### Galaxy alert test
+
+Use synthetic tasks, a locked Galaxy S23 FE, Chrome and the installed PWA. Test the website reminder schedule first. Record scheduled time, dispatch time and actual display time separately. A successful push request alone cannot pass.
+
+- Over three days with phone and home service online, exercise time-based, relative-offset and recurring alerts each day. Include the app in the background and closed. Check every expected alert against its occurrence. Each must appear once from 0 through 120 seconds after it is due. Early, missed, late or duplicate displays fail. An interrupted online trial needs a replacement. Record permission-denied behavior separately.
+- Test removal, edits and completion before dispatch. Verify generic lock-screen text by default and opt-in titles. Check the agreed 59, 60 and 61 minute outage cases separately from the online results.
+- Investigate and retest any failure. On a pass, skip further Google Calendar sync work. Only unresolved failures justify considering [W03](research/11-google-calendar.md). If enabled later, deleting a linked block must unlink it without deleting the task or recreating the block.
+
 ## First website release
 
 Start with one local save, a second client reading it, and a completion synced back. Then prove a shared edit through the same path. These are internal checks. The first release also requires all the team workflows below. The [team roles guide](https://www.todoist.com/help/account-and-billing/teams/team-roles-and-access-uGkyLrJQz) distinguishes project visibility, default collaborators and guest policy. The [Insights guide](https://www.todoist.com/help/todoist/features/introduction-to-insights-mK9DieWyP) distinguishes health from assignments.
@@ -45,7 +69,7 @@ A disconnected device cannot learn of a new revocation until it reconnects. The 
 
 ## Additional website checks
 
-The owner selected these five additions for the first website plan. Use synthetic examples and confirm milestone order after the walkthrough.
+The owner selected these five additions for the first website plan. Use synthetic examples across all four layouts.
 
 | Addition | Proposed acceptance check |
 | --- | --- |
@@ -62,12 +86,11 @@ The owner selected these five additions for the first website plan. Use syntheti
 - Paste and attach synthetic screenshots to both tasks and projects (CAP-05, TSK-10, ORG-04). Verify that the destination permissions also govern previews and downloads, including after revocation. Check the configurable 25 MB per-file limit at and above the boundary, interrupted uploads and retries. Preserve authorized drafts on failure. Defer OCR and private Stash screenshot intake.
 - Verify Quick Add, Wispr Flow text with reversible splitting and private link capture with email forwarding disabled. Confirm that a private link remains owner-only.
 - Simulate the home service being unreachable during an MCP write. Report the failure or uncertain outcome clearly, keep local client edits working and avoid a second offline queue.
-- Delete a linked Google block. Retain the task, unlink the block and verify another sync does not recreate it. Verify generic lock-screen text by default and an explicit opt-in to titles for TodoWow notifications.
 
 ## Other required checks
 
 - **Storage and access.** Use SQLite on persistent local storage with invite-only email and password through Better Auth. Prove a restore from a separate device with at most one hour of acknowledged server work lost.
-- **Scheduling and Google Calendar.** Keep deadlines separate from work times. Run the [date cases](research/02-reliability.md) and [Google Calendar checks](research/11-google-calendar.md). Verify private events, optional two-way times in a separate calendar and calendar alerts alongside PWA reminders.
+- **Scheduling and notifications.** Run the [date cases](research/02-reliability.md) and the website reminder checks without Google. Apply the [Galaxy test](#galaxy-alert-test) during the installed PWA phase.
 - **Agents and capture.** Install locally in Codex, Antigravity and Claude. Run the [capture cases](research/03-capture.md) with Wispr Flow text and Undo. Follow the [Stash review](research/06-stash-review.md) for partial processing and duplicate privacy. No remote agent endpoint is required for these tests.
 - **Migration.** Rehearse active projects, open tasks, hierarchy, assignments, dates, recurrence, deadlines, reminders, labels and links using invented data. Map users explicitly. Quarantine unknown memberships. Disable notifications, invitations and Google Calendar writes during rehearsal. Re-run without duplicates, reconcile counts and roll back the batch. Plan completed history separately.
 - **Installed PWA after web.** Test offline relaunch, updates and locked-screen delivery on the S23 FE. At 59 and 60 minutes use the latest still-relevant alert. After 60 minutes include older relevant items in one private summary. Suppress completed, changed and inaccessible occurrences. Test repeated reconnects. This cutoff governs dispatch, since delayed delivery can still happen.
@@ -75,4 +98,4 @@ The owner selected these five additions for the first website plan. Use syntheti
 
 ## Before coding
 
-Complete the [private walkthrough](antigravity/09-private.md). Review the data model, permissions, conflict handling, restore plan and sign-in. Then select a direction from real products, preview ready-made systems, approve the first five or six components and review the responsive light and dark showcase before building pages.
+R04 is complete. Use the [approved decisions](DECISIONS.md) and synthetic examples only. Review the data model, permissions, conflict handling, restore plan and sign-in. Then select a direction from real products, preview ready-made systems, approve the first five or six components and review the responsive light and dark showcase before building pages.

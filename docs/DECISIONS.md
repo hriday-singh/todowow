@@ -19,7 +19,7 @@
 | Which devices? | Test the installed PWA on my Galaxy S23 FE with Chrome. Build the Rust app only for Windows, targeting Windows 11 Home. Support every screen size in the design system. | My devices are test targets. Other window sizes still need to work. |
 | What happens during an outage? | Local edits are essential. Phone reminders can arrive late. | Keeping work safe matters more than a second alert service. |
 | How does my server connect? | I can point a Cloudflare subdomain at my existing Nginx reverse proxy and route to a Docker port. | Reuse my current home setup. No deployment authorized yet. |
-| Who handles the private walkthrough? Updated 2026-12-29 | I am running the read-only walkthrough in a separate session. Use only the sanitized result I share here. Keep observations in chat. | The review is already underway. There is no need to inspect the account twice. |
+| Who handles the private walkthrough? Updated 2026-12-29 | I completed R04 in a separate session. Use my sanitized summary for planning. Keep the private Playwright files as local references outside Git. | One walkthrough is enough. Keep account observations out of project records. |
 | How does dictation work? | Wispr Flow gives the app text. No recording, transcription or voice infrastructure. If the app splits text into tasks, give me Undo. | I already handle speech outside the app. |
 | What can an agent do? | Search, create projects and tasks, return links, edit, reschedule and complete without asking each time. | I want to manage tasks directly through Claude, Codex and Antigravity. |
 | How should Stash connect? | Preload a small map of saved links. Run `/stash` with my pasted links and instructions plus fresh links from a private TodoWow inbox via MCP. | I want one review flow without copying the library. |
@@ -34,7 +34,7 @@
 | When do team features ship? | I want the full team workspace in the first website release. I declined the smaller sharing-first release. | Include discovery, permissions, workload and reporting in the release checks. |
 | What happens after access is revoked? | Clear shared edits on reconnect. No export. | Discard unsent work for the revoked project and remove cached shared data. Protect unrelated work. |
 | How late should an alert fire? | One hour, then summarize. | Use the latest relevant reminder within the hour. Summarize older missed alerts once with private wording. |
-| Which external integration comes first? | Google Calendar replaces my earlier Outlook choice. Use the account already on my phone. | Show private events and optionally sync task times both ways through a separate TodoWow calendar. I want phone calendar reminders alongside PWA alerts. |
+| Which external integration comes first? Updated 2026-12-29 | Prioritize website and PWA notifications on the Galaxy S23 FE. Google Calendar replaces Outlook as a possible fallback only if real-device tests show unresolved alert problems. | Google is optional, independent of login and outside the first website release requirements. |
 | How do we bring over existing work? | Active work first, history later. | Rehearse with synthetic data. The read-only walkthrough gives no permission to download or import account data. |
 
 ## 2026-12-29 · Reconstruction and hosting
@@ -64,5 +64,17 @@
 | What if I delete a linked Google block? | Unlink it and keep the task. | Avoid recreating the deleted block on the next sync. |
 | What appears on the lock screen? | Use generic text by default. Let me opt in to task titles. | Keep private details out of default TodoWow notifications. Other calendar apps have their own settings. |
 | Which additions do I want? | Include daily capacity, private Ideas in use, overdue review, project aliases and repository binding in first-web planning. | These five additions help with everyday use. Track them separately from the [reference product](PARITY.md). |
+
+## 2026-12-29 · Post-walkthrough product choices
+
+| Question | Owner decision | Reason |
+| --- | --- | --- |
+| What happens to long or multiline input? | Keep it intact as one item on paste or entry, including Wispr Flow text. Split only on explicit request and provide Undo. | I want to dictate or paste detail without creating unintended tasks. |
+| How should private Stash cleanout work? | Select one, several or all links. Queue for review or explicitly dismiss in bulk with Undo. Keep notes either way. | I want to clear large batches quickly. Queuing alone does not confirm an outcome. |
+| Which scheduling features ship in v1? | Include times of day, durations, deadlines and custom, relative and recurring reminders. Defer location reminders. | These are required even where the reference product charges for them. |
+| Which layouts ship when? | List, Board and Calendar together in website milestone 1. Table immediately afterward, still in the first website release. Keep domain labels alongside projects. | Let me group a board by label and time-block work without turning labels into projects. |
+| How should pasted URLs work? | Automatically extract URLs into structured links or private Stash candidates. Handle adjacent text without a space. Preserve the surrounding text, query parameters and exact original for Undo. | Save a usable link without splitting the task or losing context. |
+| Who sees a pasted URL on a shared task? | Keep the URL private until I explicitly share it with the task. Stash candidates, notes and duplicate status always stay private. | Sharing a task alone gives no permission to share a link. |
+| What qualifies PWA reminders? | On a locked Galaxy S23 FE over three days with phone and server online, every scheduled test alert must appear at its due time or within two minutes, with no duplicates. Test outage catch-up separately. | Investigate failures first. If PWA alerts meet this standard, skip further Google Calendar sync work. |
 
 TodoWow remains a private quick build with full design review. On 29 December the owner confirmed that implementation waits for the remaining decisions and approvals. The [research review](research/12-planning-review.md) separates proposals from approved scope. See the [release plan](RELEASE.md) for proposed tests and unresolved choices.
