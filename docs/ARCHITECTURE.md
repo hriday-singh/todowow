@@ -1,0 +1,68 @@
+# Database and sync proposal
+
+29 December 2026 · D02 · For owner review. No schema, migration, service or UI has been implemented. The [decisions](DECISIONS.md) and [release checks](RELEASE.md) define behavior. The record boundaries, policies and tests below are proposals.
+
+## One edit from capture to another device
+
+The website writes to IndexedDB. The PWA later shares the same application rules. A Windows client can implement the same protocol over local storage. One Node service owns the persistent home SQLite database and attachment store. The website and local MCP launchers go through the same authenticated REST operations. Use invite-only email and password with Better Auth. Keep user state on disk.
+
+1. Save a task and its pending operation in one local transaction. Show saved locally only after commit. Keep this store separate from the disposable UI cache. If persistence fails, retain the input and explain that it has not been saved.
+2. Give the operation an ID, actor, target, access grant version, base versions for affected fields and any dependencies. An offline project creation must succeed before its child task. An unrelated task can sync independently.
+3. Reconnect by checking the session, restore generation and current grants before sending drafts. Discard revoked project data, including pending edits, previews, attachments, search entries, Undo material and conflicts. Never export it. Rejoining creates a new grant and fresh snapshot. A disconnected device can learn of removal only when it reconnects.
+4. In one short SQLite write transaction check permissions and grant version again, including on retries. Bind the operation ID to the actor and exact request. Reject reuse with different input. For an authorized retry return the prior outcome without repeating the action. Apply or record a conflict, publish the change, schedule any reminder work and store the receipt together.
+5. Commit before delivery or network calls. The client clears a pending operation only on a durable outcome or authorized discard. A revoked grant always clears affected drafts. Pause for sign-in on expired sessions. Back off transient failures. Keep rejected input available for correction while authorized. An MCP client reports uncertain outcomes and reuses the original ID for retries.
+6. Pull paginated changes after reconnect, on focus and periodically while active. Use an opaque account-bound cursor. Each page checks current access. Advance the local cursor together with the local changes. If it expires, refresh authorized records from a consistent snapshot, retain valid pending edits and reconcile them. Never expose global sequence gaps or the existence of another person's private activity.
+
+## Proposed data boundaries
+
+| Records | Ownership and constraints |
+| --- | --- |
+| Users, sessions, invitations, device registrations and agent grants | One account per identity. Keep each installation revocable. An agent can use only the intersection of its granted actions and the current rights of its user. |
+| Workspaces, memberships, folders, projects and project grants | Separate team role from project access. Personal projects have an owner. A restricted team project needs explicit access. Track a new grant version on removal and re-entry. Store visibility, guest policy and collaborator defaults separately. |
+| Sections, tasks, comments, attachments and released links | Use stable IDs. A parent and child must belong to the same project. Reject cycles. Allow one responsible person with current access. Link comments and files to a task or project. Validate uploads server-side and authorize downloads independently. |
+| Labels, task-label associations, aliases, filters and views | Many labels per task. Personal labels and aliases stay user-scoped. Shared labels and view defaults have separate permissions. Group by domain label without moving the task. List, Board, Calendar and Table edit the same task ID. Keep repository paths local. |
+| Schedules, occurrences, completion events, reminder rules and delivery records | Keep planned date, optional time, floating or fixed zone, duration, deadline and recurrence anchor distinct. A series has stable occurrence identities even after rescheduling. A reminder can be absolute, relative or recurring. |
+| Private links, Stash candidates, notes, candidate outcomes and review batches | Author-private links are separate from published links. Only the designated Stash owner can access the private inbox and duplicate map. Keep each note even when several inputs refer to one source. A task association requires current task access. |
+| Change records, operation receipts, field versions, conflicts and deletion markers | Write these in the same transaction as the mutation. If receipts expire, require reconciliation before accepting an older operation. Retain access removals until a client must take a new authorized snapshot. Protect old values just like current content. |
+
+Stage file bytes outside the database under private storage. Confirm a complete file before linking it. Track local pending uploads through restart, cap each file at 25 MB initially and include referenced files in backups. Clean up abandoned uploads only after checking active references. Keep reminders in durable database records. No separate queue service or Google dependency is required.
+
+## Access matrix
+
+| Actor | Can see or do | Boundary |
+| --- | --- | --- |
+| Personal owner | Manage own projects and sharing | Moving to a team previews the audience and hierarchy. Never transfer private metadata. |
+| Team admin | Manage team roles, rules, folders and team-to-personal transfers | Require project access for restricted contents, files and workload details. |
+| Team member | Browse visible projects, preview and join as permitted | Restricted work requires a current grant. Search, reports and totals apply the same rule. |
+| Project guest | Use explicitly granted projects within the permitted role | No broader team discovery or access to sibling projects. Apply guest bans and removals immediately on the server. |
+| Outsider or revoked account | No project content | A copied URL, cached operation receipt or old invitation grants no rights. |
+| Ordinary agent | Approved task and project actions under current user and installation grants | No private Stash queries or duplicate signals. A separate owner-only permission is required for the Stash workflow. |
+
+### A pasted link on a shared task
+
+Extract the URL in the private draft before constructing any shared write. Preserve the original and query parameters for Undo. Keep surrounding text on the task. If the boundary is unclear, keep the paste in the private draft until corrected. Do not put a URL in shared text, history, previews, logs or notifications as an intermediate step. Undo restores the private editor. Publishing requires a separate explicit choice showing the URL and audience. Only the selected URL becomes a project link. Never copy the candidate, note, duplicate status or original paste into project records.
+
+Discard project-bound raw drafts on revocation. A separately saved personal reference contains only deliberately saved private data. Remove the association to an inaccessible task. For Stash batches freeze the selected IDs and versions, confirm outcomes individually, and resume only unfinished candidates. Undo a dismissal only while its version is current. Leave later edits intact. See the [Stash exchange proposal](research/06-stash-review.md).
+
+## Scheduling and conflicts
+
+- Deduplicate completion by occurrence as well as operation ID. Two different offline completions of the same occurrence advance a series once. Moving one occurrence preserves the rule. Keep the original month-end day through shorter months. A scheduled weekly repeat and a week-after-completion repeat can have different next dates.
+- Merge unrelated fields. Treat time, zone and the relevant series revision as related. Preserve both competing values, check access again at resolution and detect a third edit. A deletion leaves a recoverable edit only while authorized. For concurrent completion and rescheduling, I recommend holding the disputed occurrence and its future alert until an authorized person chooses.
+- Identify delivery by recipient, device, rule, occurrence or reminder instance, and schedule revision. Recheck eligibility, completion, access and current revision before dispatch. Suppress duplicates on retry and on the receiving device. A push already in transit may arrive stale. Recheck access on open.
+- Run the [Galaxy alert test](RELEASE.md#galaxy-alert-test) against actual display times. Exercise outage recovery separately. Google work stays conditional. Built-in time blocking depends only on task schedules.
+
+## Failure checks before relying on the design
+
+| Synthetic interruption | Pass condition |
+| --- | --- |
+| Close the browser just after local save, update the app, then drop the server acknowledgement | One task survives, one server effect, one visible result on a second client. Clearing all site data can still destroy device-only work. |
+| Remove and reinvite a guest between sync pages | No old draft replay, no old attachments and no access through earlier links. Personal work survives. |
+| Undo a private extraction while offline, then sync a shared edit | No URL leak in any version. Only an explicit publication changes the audience. |
+| Crash after the first confirmed save in a multi-tool source | Preserve remaining candidates, notes and dismissal history. A source flag cannot close the batch. |
+| Lose the home disk after a failed backup transfer | Restore a verified off-host snapshot and matching attachments in isolation. Measure the age of the restored data against the one-hour loss limit. Keep delivery and external access disabled until later removals are independently reconciled or reapproved. Invalidate old sessions, rotate the sync generation and reconcile pending operations before replay. |
+
+## Approval points
+
+I recommend keeping the original paste only on the originating device through the Undo window, including after saving a split. Keep unsent drafts durable until saved or explicitly discarded, subject to revocation. This limits retention of sensitive URLs. Cross-device Undo would require separate private history. For a completion racing a reschedule, keep both choices and pause disputed alerts until resolution. For time-zone transitions I recommend showing a correction that preserves minutes across a skipped hour and choosing the first occurrence of a repeated time with the offset visible. For recovery, try verified off-host snapshots every 30 minutes and monitor actual restore age. The destination remains open before installation.
+
+Review the model and these proposed behaviors before choosing design direction. The [SQLite plan](research/10-server-storage.md) covers host checks and the [sync comparison](research/05-sync-review.md) explains the failure cases behind the protocol.
