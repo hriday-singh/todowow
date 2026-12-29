@@ -1,5 +1,8 @@
 # Checked planning tasks
 
+- [x] D01c · P0 [AUTO] 29 Dec 2026 · 113afff · [Website priorities](RELEASE.md) and defaults. Checked the five additions, 28 original gap IDs and updated coverage scenario.
+- [x] S00 · P1 [AUTO] 29 Dec 2026 · 74f912e · [Stash maintenance handoff](antigravity/STASH-MAINTENANCE.md). Verified scope, safety boundaries and synthetic regression cases. Stash work itself remains separate.
+
 - [x] P05 · P0 [AUTO] 29 Dec 2026 · 496804b · [Planning review](research/12-planning-review.md). Verified all 114 row IDs, 249 outcomes and six cumulative coverage scenarios. No private account access.
 
 - [x] P04 · P0 [AUTO] 29 Dec 2026 · e32f819 · [Research handover](handovers/2026-12-29-research.md) and private walkthrough prompt. Verified 28 links, eight commit references and eight reports.
