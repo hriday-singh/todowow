@@ -60,6 +60,14 @@ The [focus timestamp engine](../packages/shared/src/focus.ts) calculates elapsed
 
 Live **Table** view reuses the same `WorkspaceTask` records and `view.setPreference` pipeline as List, Board, and Calendar, flattening four-level subtask trees with [flattenTaskTreeForTable](../packages/shared/src/views.ts), pinning the task title column, scrolling optional columns inside the table container, and presenting full task details in a shared modal or phone bottom sheet.
 
+## W01j screenshot attachments
+
+[Migration 009](../apps/web/migrations/009-attachments.sql) stores image metadata and permanent removal records. Triggers validate task membership, follow moved tasks and prevent replay of removed IDs. Soft-deleted tasks deny file access. The server stages originals and metadata-free JPEG previews outside the public web root. It checks the current grant before reading upload bytes and again before committing the pair of files. Removal commits the access change before deleting the bytes. A crash can leave unreferenced files, so include reconciliation in the restore rehearsal.
+
+The browser stores unsent files by account, restore generation, project grant and optional task. It keeps the upload ID across retries and checks current grants before replay. A project or task created offline must sync before its images. Synced previews and originals are requested on demand with private, no-store responses.
+
+The live move preview covers the task and its non-deleted descendants. The server compares the confirmation against the current images and destination grants inside the same transaction as the move. A change requires another preview. See the [API contract](openapi.yaml) and [storage instructions](WEBSITE.md#task-and-project-images).
+
 ## One edit from capture to another device
 
 The website writes to IndexedDB. The PWA later shares the same application rules. A Windows client can implement the same protocol over local storage. One Node service owns the persistent home SQLite database and attachment store. The website and local MCP launchers go through the same authenticated REST operations. Use invite-only email and password with Better Auth. Keep user state on disk.

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   createIdleFocusTimerState,
+  getTaskDescendantIds,
   localTodayDate,
   type ActiveFocusTimerState,
   type InboxScope,
@@ -20,6 +21,7 @@ import {
 } from "@todowow/shared";
 import {
   buildConflictResolutionOp,
+  moveWithAudience,
   openWorkspace,
   sortWorkspaceProjects,
   visibleFocusSessions,
@@ -29,6 +31,7 @@ import {
   type WorkspaceBroadcastMessage,
   type WorkspaceView,
 } from "@/lib/workspace";
+import { hasQueuedAttachments } from "@/lib/attachments";
 
 type Status = "loading" | "syncing" | "synced" | "offline" | "blocked" | "storage";
 type Store = Awaited<ReturnType<typeof openWorkspace>>;
@@ -721,12 +724,22 @@ export function useWorkspace(scope: InboxScope, onSignedOut: () => void) {
       toGrantId: string,
       taskId: string,
       toSectionId?: string | null,
+      attachmentConfirmation?: string,
     ) => {
       const active = requireActive();
       const { projects: stored } = await active.store.getState();
       const fromProject = stored.find(row => row.grantId === fromGrantId);
       const toProject = stored.find(row => row.grantId === toGrantId);
       if (!fromProject || !toProject) throw new WorkspaceSyncError("revoked");
+      if (fromProject.pending.length || toProject.pending.length) {
+        throw new Error("Wait for both projects to sync before moving this task.");
+      }
+      const source = { ownerId, generation, projectId: fromProject.projectId, grantId: fromGrantId };
+      for (const id of getTaskDescendantIds(fromProject.tasks, taskId)) {
+        if (await hasQueuedAttachments({ scope: source, taskId: id })) {
+          throw new Error("Finish uploading or remove pending images on this task and its subtasks first.");
+        }
+      }
       const op: WorkspaceOperation = {
         id: crypto.randomUUID(),
         kind: "task.move",
@@ -735,12 +748,15 @@ export function useWorkspace(scope: InboxScope, onSignedOut: () => void) {
         toProjectId: toProject.projectId,
         toGrantId: toProject.grantId,
         ...(toSectionId !== undefined ? { toSectionId } : {}),
+        ...(attachmentConfirmation ? { attachmentConfirmation } : {}),
       };
-      await active.store.enqueueProjectOp(fromGrantId, op);
-      await syncLocalState(active);
-      active.sync();
+      try {
+        return await moveWithAudience(source, op);
+      } finally {
+        active.sync();
+      }
     },
-    [requireActive, syncLocalState],
+    [requireActive, ownerId, generation],
   );
 
   const deleteTask = useCallback(

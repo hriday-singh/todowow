@@ -117,4 +117,16 @@ I approve the [database and sync design](ARCHITECTURE.md) and all four recommend
 | Which view opens after sign-in? | Open Today once navigation and scheduling exist in `W01f`, with Inbox pinned at the top of the sidebar. Keep Inbox as the landing screen during `W01e`. | Puts the daily schedule first while keeping capture triage one tap away. User-selectable home view follows later under `HIS-06`. |
 | Should each finished phase include a handover prompt? | Always write a handover file in `docs/handovers/` and give a short pasteable prompt for the next phase after finishing and committing each phase. | Keeps each new session oriented cleanly without re-reading prior chats. |
 
+## 2026-12-30 · Screenshot attachments
+
+| Question | Decision | Why |
+| --- | --- | --- |
+| Which website slice follows the layout audit? | Build W01 screenshot attachments next. | I want to attach images directly to tasks and projects. |
+| Which image formats should work? | Add HEIC to PNG, JPEG and WebP and convert HEIC for previews. This expands the suggested three formats. | I want to use photos from my phone. |
+| What happens when an attached task changes projects? | Show the new audience and ask me to confirm before moving the task and its images. | A move can change who can see the images. |
+| Who gets the original image? | Keep the original available for download, strip metadata from previews and warn before sharing the original. | Phone photos can include location data. |
+| What happens offline? | Queue attachments locally, check current access and retry automatically. Require a live audience check for moves. | Keep authorized work through an outage and verify who will see the image before moving it. |
+| Who can remove a shared image? | Only the uploader and project owner while they have access. | Other editors can use the image without being able to remove it. |
+| Where do the images live? | Store files on the home server with SQLite records. Use Sharp and a local HEIC decoder for previews. | Keep photos off external services. |
+
 TodoWow remains a private quick build with full design review. On 29 December 2026 the owner reviewed and approved the finished D05 showcase and asked to start website work. Use the approved components for application pages and show any additions in the showcase first. The installed PWA follows the website, then the Windows Rust app. The [research review](research/12-planning-review.md) separates proposals from approved scope. See the [release plan](RELEASE.md) for proposed tests and unresolved choices.

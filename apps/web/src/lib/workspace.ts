@@ -41,6 +41,7 @@ import {
   type WorkspaceViewPreference,
 } from "@todowow/shared";
 import { read } from "./inbox";
+import { fetchAttachmentAudience, type AttachmentAudienceResult } from "./attachments";
 
 export type WorkspaceView =
   | { kind: "today" }
@@ -64,6 +65,7 @@ export interface LocalWorkspaceProject extends WorkspaceProjectGrant {
   sections: WorkspaceSection[];
   labels: WorkspaceLabel[];
   loaded: boolean;
+  creating?: boolean;
   pending: WorkspaceOperation[];
   drafts: Record<string, { title: string; baseVersion: number }>;
   conflicts: Record<string, WorkspaceConflictDraft>;
@@ -469,6 +471,7 @@ function mergeGrantFields(
 ): LocalWorkspaceProject {
   return {
     ...existing,
+    creating: false,
     projectId: grant.projectId,
     grantId: grant.grantId,
     name: grant.name,
@@ -1132,6 +1135,27 @@ function referencesAnyLabel(op: WorkspaceOperation, labelIds: Set<string>): bool
   return false;
 }
 
+// Never enqueue a move with a stale or unconfirmed audience.
+export async function moveWithAudience(
+  scope: ProjectScope,
+  operation: Extract<WorkspaceOperation, { kind: "task.move" }>,
+): Promise<AttachmentAudienceResult | undefined> {
+  if (!operation.attachmentConfirmation) {
+    const { taskId, toGrantId, toProjectId } = operation;
+    const preview = await fetchAttachmentAudience({ scope, taskId }, toGrantId, toProjectId);
+    if (preview.count) return preview;
+  }
+  try {
+    const receipt = verifyReceipt(await post("operations", { scope, operation }), operation.id);
+    if (receipt.outcome !== "applied") throw new WorkspaceSyncError("blocked");
+  } catch (error) {
+    if (error instanceof WorkspaceSyncError && error.message === "offline") {
+      throw new Error("Connect to check who can see the images. Refresh the task before trying again.");
+    }
+    throw new Error("The task or its audience may have changed. Review the destination and try again.");
+  }
+}
+
 function verifyReceipt(result: unknown, expectedId: string): WorkspaceReceipt {
   if (!result || typeof result !== "object") throw new WorkspaceSyncError("blocked");
   const receipt = result as Partial<WorkspaceReceipt>;
@@ -1326,6 +1350,7 @@ export async function openWorkspace(scope: InboxScope) {
       let project: LocalWorkspaceProject | undefined;
       if (optimisticProject) {
         project = toLocalProject(optimisticProject);
+        if (op.kind === "project.create") project.creating = true;
         await read(projectsStore.put(project));
       }
       return { meta, project };

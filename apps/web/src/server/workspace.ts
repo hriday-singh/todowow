@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { attachmentAudience } from "./attachments";
 import {
   MAX_LABEL_NAME_LENGTH,
   MAX_PROJECT_DEPTH,
@@ -720,7 +721,7 @@ function parseOperation(input: unknown): WorkspaceOperation {
     }
 
     case "task.move": {
-      if (!hasOnlyKeys(input, ["id", "kind", "taskId", "fromProjectId", "toProjectId", "toGrantId", "toSectionId"])) {
+      if (!hasOnlyKeys(input, ["id", "kind", "taskId", "fromProjectId", "toProjectId", "toGrantId", "toSectionId", "attachmentConfirmation"])) {
         throw new Error("Invalid");
       }
       if (!Object.hasOwn(input, "taskId") || !Object.hasOwn(input, "fromProjectId") ||
@@ -739,6 +740,11 @@ function parseOperation(input: unknown): WorkspaceOperation {
         toProjectId,
         toGrantId,
       };
+      if (Object.hasOwn(input, "attachmentConfirmation")) {
+        const token = input.attachmentConfirmation;
+        if (typeof token !== "string" || !token || token.length > 256) throw new Error("Invalid");
+        op.attachmentConfirmation = token;
+      }
       if (Object.hasOwn(input, "toSectionId")) {
         if (input.toSectionId !== null && !isUuid(input.toSectionId)) throw new Error("Invalid");
         op.toSectionId = input.toSectionId;
@@ -2287,6 +2293,10 @@ export function applyWorkspaceOperation(
           }
         }
         if (op.fromProjectId !== op.toProjectId) {
+          const preview = attachmentAudience(db, op.taskId, op.fromProjectId, op.toProjectId);
+          if ((preview.count || op.attachmentConfirmation) && preview.confirmation !== op.attachmentConfirmation) {
+            throw new Error("Conflict");
+          }
           db.prepare(`
             UPDATE tasks
             SET parent_id = NULL, parent_version = parent_version + 1,

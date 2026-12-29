@@ -59,6 +59,7 @@ it("enforces HTTP origin, session, shape, isolation, revocation, conflicts, and 
       "006-scheduling",
       "007-views-and-subtasks",
       "008-table-and-focus",
+      "009-attachments",
     ]) {
       db.exec(readFileSync(`migrations/${migration}.sql`, "utf8"));
     }

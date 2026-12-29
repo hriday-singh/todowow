@@ -258,6 +258,7 @@ export type WorkspaceOperation = { id: string } & (
       toProjectId: string;
       toGrantId: string;
       toSectionId?: string | null;
+      attachmentConfirmation?: string;
     }
   | {
       kind: "task.delete";

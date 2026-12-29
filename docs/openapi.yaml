@@ -224,6 +224,113 @@ paths:
                   outcome: { enum: [applied, conflict] }
         '403': { $ref: '#/components/responses/Revoked' }
         default: { $ref: '#/components/responses/Error' }
+  /api/attachments/list:
+    post:
+      summary: List active images in ID order, up to 50 per page
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [scope, taskId, after]
+              properties:
+                scope: { $ref: '#/components/schemas/ProjectScope' }
+                taskId: { type: [string, 'null'], format: uuid }
+                after: { type: [string, 'null'], format: uuid }
+      responses:
+        '200':
+          description: Current authorized result
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AttachmentList' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/attachments/upload:
+    post:
+      summary: Attach original bytes with a stable client UUID for retries
+      parameters:
+        - in: header
+          name: x-todowow-upload
+          required: true
+          description: URI-encoded JSON with scope (ProjectScope), taskId (UUID or null for project), id (v4 UUID) and name (filename).
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        '200':
+          description: Current authorized result
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Attachment' }
+        '413': { description: Above the configured byte limit }
+        '415': { description: Unsupported image or decoding failed }
+        default: { $ref: '#/components/responses/Error' }
+  /api/attachments/preview:
+    post:
+      summary: Read the metadata-free JPEG preview
+      requestBody: { $ref: '#/components/requestBodies/AttachmentById' }
+      responses:
+        '200':
+          description: Private image bytes with no caching
+          content:
+            image/jpeg:
+              schema: { type: string, format: binary }
+        default: { $ref: '#/components/responses/Error' }
+  /api/attachments/download:
+    post:
+      summary: Download the original image with its original metadata
+      requestBody: { $ref: '#/components/requestBodies/AttachmentById' }
+      responses:
+        '200':
+          description: Private image bytes with no caching
+          content:
+            image/png:
+              schema: { type: string, format: binary }
+            image/jpeg:
+              schema: { type: string, format: binary }
+            image/webp:
+              schema: { type: string, format: binary }
+            image/heic:
+              schema: { type: string, format: binary }
+        default: { $ref: '#/components/responses/Error' }
+  /api/attachments/remove:
+    post:
+      summary: Remove an image as its uploader or the project owner
+      requestBody: { $ref: '#/components/requestBodies/AttachmentById' }
+      responses:
+        '200':
+          description: Current authorized result
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RemovedImage' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/attachments/audience:
+    post:
+      summary: Preview images on a task and its subtasks and the destination audience
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [scope, taskId, toGrantId, toProjectId]
+              properties:
+                scope: { $ref: '#/components/schemas/ProjectScope' }
+                taskId: { type: string, format: uuid }
+                toGrantId: { type: string, format: uuid }
+                toProjectId: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Current authorized result
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MoveAudience' }
+        default: { $ref: '#/components/responses/Error' }
   /api/workspace/grants:
     post:
       requestBody:
@@ -371,6 +478,9 @@ paths:
                   required: [id, kind]
                   properties:
                     id: { type: string, format: uuid }
+                    attachmentConfirmation:
+                      type: string
+                      description: Current audience confirmation for task.move with images. Changed grants or images require a fresh preview.
                     kind:
                       enum:
                         - project.create
@@ -396,6 +506,19 @@ paths:
         '403': { $ref: '#/components/responses/Revoked' }
         default: { $ref: '#/components/responses/Error' }
 components:
+  requestBodies:
+    AttachmentById:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [scope, taskId, id]
+            properties:
+              scope: { $ref: '#/components/schemas/ProjectScope' }
+              taskId: { type: [string, 'null'], format: uuid }
+              id: { type: string, format: uuid }
   securitySchemes:
     session:
       type: apiKey
@@ -403,6 +526,38 @@ components:
       name: better-auth.session_token
       description: Better Auth adds the __Secure- prefix on HTTPS. Same-origin JSON POSTs require Origin.
   schemas:
+    Attachment:
+      type: object
+      required: [id, name, type, size, canRemove]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        type: { enum: [image/png, image/jpeg, image/webp, image/heic] }
+        size: { type: integer, minimum: 1 }
+        canRemove: { type: boolean }
+    AttachmentList:
+      type: object
+      required: [items, after, limit]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Attachment' }
+        after: { type: [string, 'null'], format: uuid }
+        limit: { type: integer, description: Maximum bytes per image }
+    RemovedImage:
+      type: object
+      required: [ok]
+      properties:
+        ok: { const: true }
+    MoveAudience:
+      type: object
+      required: [count, audience, confirmation]
+      properties:
+        count: { type: integer, minimum: 0 }
+        audience:
+          type: array
+          items: { type: string }
+        confirmation: { type: string }
     ProjectScope:
       type: object
       additionalProperties: false

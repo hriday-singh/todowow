@@ -1,10 +1,18 @@
 # Local website setup
 
-Use Node 24 and pnpm. Work from apps/web. No migration runs on startup. The owner applies [001](../apps/web/migrations/001-private-inbox.sql), [002](../apps/web/migrations/002-auth.sql), [003](../apps/web/migrations/003-private-links.sql), [004](../apps/web/migrations/004-projects.sql), [005](../apps/web/migrations/005-workspace.sql), [006](../apps/web/migrations/006-scheduling.sql), [007](../apps/web/migrations/007-views-and-subtasks.sql), and [008](../apps/web/migrations/008-table-and-focus.sql) in order to a local SQLite file outside the checkout. Use a fresh disposable database for development. Never put an account database in a public directory.
+Use Node 24 and pnpm. Work from apps/web. No migration runs on startup. The owner applies [001](../apps/web/migrations/001-private-inbox.sql), [002](../apps/web/migrations/002-auth.sql), [003](../apps/web/migrations/003-private-links.sql), [004](../apps/web/migrations/004-projects.sql), [005](../apps/web/migrations/005-workspace.sql), [006](../apps/web/migrations/006-scheduling.sql), [007](../apps/web/migrations/007-views-and-subtasks.sql), [008](../apps/web/migrations/008-table-and-focus.sql), and [009](../apps/web/migrations/009-attachments.sql) in order to a local SQLite file outside the checkout. Use a fresh disposable database for development. Never put an account database in a public directory.
 
 Copy [.env.example](../apps/web/.env.example) to .env.local. Set the absolute database path, the exact site origin without a trailing slash and a unique random secret. Use HTTPS outside loopback. Run `pnpm dev` locally. The showcase remains at /design-system.
 
 For a self-contained check run `pnpm build` followed by `pnpm test:website` from apps/web. The test uses installed Chrome and a loopback server. It creates and removes its own database and synthetic identities. No .env.local is needed for the test.
+
+## Task and project images
+
+Open Task details and scroll to Images, or open Project images in a personal or shared project. Focus the Images section and paste a screenshot, or use Attach image. PNG, JPEG, WebP and HEIC are supported. The default maximum is 25,000,000 bytes per file. Set `TODOWOW_ATTACHMENT_MAX_BYTES` on the server to change it.
+
+Keep `TODOWOW_ATTACHMENT_DIR` on private persistent storage outside the checkout and the public web root. It defaults to an attachments directory beside the database. Back up and restore the SQLite file and matching image directory together. Originals can contain location and camera details. Previews are JPEG files with metadata removed. Everyone with current project access can download originals. The uploader and project owner can remove an image while they have access.
+
+Offline images stay in the local browser queue. Leave enough browser storage for the files. Uploads retry after reconnect and access checks. A removed grant loses its drafts even after a new invitation. Save edits and finish uploads before moving a task between projects. Moving requires a connection. Review the destination audience before confirming a move that includes images on the task or any subtask.
 
 ## Invitations
 

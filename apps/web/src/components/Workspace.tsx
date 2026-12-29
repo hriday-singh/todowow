@@ -11,6 +11,7 @@ import {
   FolderPlus,
   Lock,
   Menu,
+  Paperclip,
   Pencil,
   Plus,
   RefreshCw,
@@ -54,6 +55,8 @@ import {
 } from "@todowow/shared";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useWorkspace } from "@/hooks/use-workspace";
+import { useAttachments, useAttachmentSync } from "@/hooks/use-attachments";
+import { AttachmentPanel } from "./ds/AttachmentPanel";
 import { visibleWorkspaceTasks, type LocalWorkspaceProject } from "@/lib/workspace";
 import { ReactiveIcon } from "./icons";
 import {
@@ -651,6 +654,21 @@ function ConflictCard({
   );
 }
 
+function Images({ scope, project, taskId }: {
+  scope: InboxScope;
+  project: LocalWorkspaceProject;
+  taskId: string | null;
+}) {
+  const { projectId, grantId } = project;
+  const target = useMemo(() => ({
+    scope: { ...scope, projectId, grantId },
+    taskId,
+  }), [scope, projectId, grantId, taskId]);
+  const waiting = project.creating || project.pending.some(op => op.kind === "task.create" && op.taskId === taskId);
+  const controls = useAttachments(target, waiting);
+  return <AttachmentPanel controls={controls} shared={isSharedProject(project)} />;
+}
+
 export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
   const isMobile = useIsMobile();
   const {
@@ -697,6 +715,7 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
   const [actionError, setActionError] = useState("");
   const [focusError, setFocusError] = useState("");
   const [focusHistoryOpen, setFocusHistoryOpen] = useState(false);
+  const [imageGrant, setImageGrant] = useState<string | null>(null);
   const [detailTarget, setDetailTarget] = useState<{ grantId: string; taskId: string } | null>(null);
   const [dialogMode, setDialogMode] = useState<ProjectDialogProps["mode"] | null>(null);
   const [anchorDateByView, setAnchorDateByView] = useState<Record<string, string>>({});
@@ -709,6 +728,7 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
     () => projects.filter(project => !project.archived),
     [projects],
   );
+  useAttachmentSync(scope, activeProjects);
   const treeNodes = useMemo(() => buildProjectTreeNodes(projects), [projects]);
 
   const activePersonalLabels = useMemo(
@@ -2210,6 +2230,17 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
                   <span>Add section</span>
                 </Button>
               )}
+              {selectedProject && selectedProject.kind !== "inbox" && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setImageGrant(selectedProject.grantId)}
+                  className="min-h-11 gap-1.5 px-3 sm:min-h-9"
+                >
+                  <ReactiveIcon icon={Paperclip} className="size-3.5" />
+                  Project images
+                </Button>
+              )}
               {selectedProject && selectedProject.kind === "personal" && (
                 <Button
                   type="button"
@@ -2789,6 +2820,18 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
         {renderNavContent()}
       </ResponsiveDialog>
 
+      {selectedProject && imageGrant === selectedProject.grantId && (
+        <ResponsiveDialog
+          open
+          onOpenChange={open => { if (!open) setImageGrant(null); }}
+          title="Project images"
+          description={selectedProject.name}
+          detent="content"
+        >
+          <Images scope={scope} project={selectedProject} taskId={null} />
+        </ResponsiveDialog>
+      )}
+
       {/* Task detail modal / phone bottom sheet */}
       {detailProject && detailTask && (
         <TaskDetailPanel
@@ -2798,6 +2841,7 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
           }}
           task={detailTask}
           project={detailProject}
+          attachments={<Images scope={scope} project={detailProject} taskId={detailTask.id} />}
           projects={activeProjects}
           tasksInProject={visibleWorkspaceTasks(detailProject, true)}
           sections={detailProject.sections.filter(section => !section.archived)}
@@ -2893,8 +2937,9 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
           onSetLabels={(addIds, removeIds) =>
             setTaskLabels(detailProject.grantId, detailTask.id, addIds, removeIds)
           }
-          onMoveProject={async (toGrantId, toSectionId) => {
-            await moveTask(detailProject.grantId, toGrantId, detailTask.id, toSectionId);
+          onMoveProject={async (toGrantId, toSectionId, confirmation) => {
+            const preview = await moveTask(detailProject.grantId, toGrantId, detailTask.id, toSectionId, confirmation);
+            if (preview) return preview;
             setDetailTarget(null);
           }}
           onDelete={async () => {

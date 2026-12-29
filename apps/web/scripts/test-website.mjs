@@ -22,6 +22,8 @@ const origin = "http://127.0.0.1:" + port;
 const env = {
   ...process.env,
   TODOWOW_DB: file,
+  TODOWOW_ATTACHMENT_DIR: join(dir, "images"),
+  TODOWOW_ATTACHMENT_MAX_BYTES: "25000000",
   BETTER_AUTH_URL: origin,
   BETTER_AUTH_SECRET: randomBytes(32).toString("hex"),
   NODE_ENV: "production",
@@ -126,6 +128,90 @@ async function editTitleViaPanel(page, before, after) {
   await dialog.getByLabel("Title", { exact: true }).fill(after);
   await dialog.getByRole("button", { name: "Save changes", exact: true }).click();
   await button(page, "Edit " + after).waitFor();
+}
+
+async function checkAttachments(owner, member) {
+  const cli = (...args) => execFileSync(process.execPath, ["scripts/project.mjs", ...args], { env, encoding: "utf8" }).trim();
+  const shared = cli("create", "Image review", email);
+  cli("grant", shared, "other@example.test");
+  await owner.reload();
+  await synced(owner);
+  await button(owner, "Add project").click();
+  await owner.getByLabel("Project name", { exact: true }).fill("Artwork");
+  await button(owner, "Create project").click();
+  await owner.getByRole("heading", { name: "Artwork", exact: true }).waitFor();
+  await owner.getByLabel("Task capture").fill("Review brief");
+  await button(owner, "Add task").click();
+  await button(owner, "Edit Review brief").click();
+  const panel = owner.getByRole("region", { name: "Image attachments" });
+  await panel.getByText("No images attached").waitFor();
+  const png = await owner.evaluate(() => {
+    const c = document.createElement("canvas");
+    c.width = c.height = 40;
+    c.getContext("2d").fillRect(0, 0, 20, 20);
+    return c.toDataURL().split(",")[1];
+  });
+  const paste = (el, name) => el.evaluate((node, { png, name }) => {
+    const data = new DataTransfer();
+    data.items.add(new File([Uint8Array.from(atob(png), ch => ch.charCodeAt(0))], name, { type: "image/png" }));
+    node.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  }, { png, name });
+  const field = owner.getByLabel("Description", { exact: true });
+  await field.fill("Keep this draft");
+  await panel.getByTestId("attachment-file-input").setInputFiles({ name: "empty.png", mimeType: "image/png", buffer: Buffer.alloc(0) });
+  await panel.getByText(/empty\.png is empty/).waitFor();
+  assert.equal(await field.inputValue(), "Keep this draft");
+  await field.fill("");
+  await owner.context().setOffline(true);
+  await paste(panel, "brief.png");
+  await panel.getByText("Queued", { exact: true }).waitFor();
+  await button(owner.getByRole("dialog", { name: "Task details" }), "Close").click();
+  await owner.context().setOffline(false);
+  await synced(owner);
+
+  await button(owner, "Edit Review brief").click();
+  await button(panel, "Open preview for brief.png").waitFor();
+  await owner.getByLabel("Move to project").click();
+  await owner.getByRole("radio", { name: /Image review/ }).click();
+  await button(owner, "Move task").click();
+  const confirm = owner.getByRole("dialog", { name: "Move task and images?" });
+  await confirm.getByText("other@example.test").waitFor();
+  await button(confirm, "Cancel").click();
+  await button(owner, "Move task").click();
+  await button(confirm, "Move task and images").click();
+  await owner.getByRole("dialog").waitFor({ state: "detached" });
+  assert.equal(db.prepare("SELECT project_id FROM attachments WHERE name = 'brief.png'").get().project_id, shared);
+  console.log("PASS screenshot validation keeps draft, offline paste, retry and confirmed audience move");
+
+  await member.setViewportSize({ width: 390, height: 844 });
+  await member.reload();
+  await selectProject(member, "Image review");
+  await button(member, "Edit Review brief").click();
+  await button(member, "Open preview for brief.png").click();
+  const preview = member.getByRole("dialog", { name: "brief.png" });
+  await preview.getByRole("img", { name: "brief.png" }).waitFor();
+  const download = member.waitForEvent("download");
+  await button(preview, "Download original").click();
+  assert.deepEqual(readFileSync(await (await download).path()), Buffer.from(png, "base64"));
+  await button(preview, "Close preview").click();
+  await preview.waitFor({ state: "detached" });
+  assert.equal(await button(member, "Remove brief.png").count(), 0);
+  await button(member, "Close").click();
+  await button(member, "Project images").click();
+  const projectPanel = member.getByRole("region", { name: "Image attachments" });
+  await projectPanel.getByText("No images attached").waitFor();
+  const pick = member.waitForEvent("filechooser");
+  await button(projectPanel, "Attach image").click();
+  await (await pick).setFiles({ name: "project.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") });
+  await button(member, "Share original").click();
+  await button(member, "Remove project.png").waitFor();
+  await button(member, "Open preview for project.png").waitFor();
+  await fits(member);
+  await button(member, "Remove project.png").click();
+  await button(member, "Remove image").click();
+  await projectPanel.getByText("No images attached").waitFor();
+  await noVisibleAlerts(member);
+  console.log("PASS phone member preview, original download, removal permissions and shared project image confirmation");
 }
 
 async function checkPersonalWorkspace(owner) {
@@ -1392,7 +1478,7 @@ async function checkTableAndFocus(owner, member) {
 }
 
 try {
-  for (const migration of ["001-private-inbox", "002-auth", "003-private-links", "004-projects", "005-workspace", "006-scheduling", "007-views-and-subtasks", "008-table-and-focus"]) {
+  for (const migration of ["001-private-inbox", "002-auth", "003-private-links", "004-projects", "005-workspace", "006-scheduling", "007-views-and-subtasks", "008-table-and-focus", "009-attachments"]) {
     db.exec(readFileSync("migrations/" + migration + ".sql", "utf8"));
   }
   server = spawn(
@@ -1506,6 +1592,7 @@ try {
   await checkScheduling(desktop, phone);
   await checkViewsAndSubtasks(desktop, phone);
   await checkTableAndFocus(desktop, phone);
+  await checkAttachments(desktop, phone);
   assert.deepEqual(errors, []);
 } finally {
   await browser?.close();

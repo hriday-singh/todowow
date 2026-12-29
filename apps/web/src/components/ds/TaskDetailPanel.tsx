@@ -1,6 +1,7 @@
 "use client";
 
-import { useId, useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent, type ReactNode } from "react";
+import type { AttachmentAudienceResult } from "@/lib/attachments";
 import {
   CalendarClock,
   Check,
@@ -101,7 +102,8 @@ export interface TaskDetailPanelProps {
   onStartFocus?: () => void;
   focusSessionCount?: number;
   onSetLabels: (addLabelIds: string[], removeLabelIds: string[]) => void | Promise<void>;
-  onMoveProject: (toGrantId: string, toSectionId: string | null) => void | Promise<void>;
+  attachments?: ReactNode;
+  onMoveProject: (toGrantId: string, toSectionId: string | null, confirmation?: string) => void | Promise<void | AttachmentAudienceResult>;
   onDelete: () => void | Promise<void>;
   onCreateSubtask?: (input: { parentId: string; title: string }) => void | Promise<void>;
   onOpenSubtask?: (taskId: string) => void;
@@ -526,6 +528,7 @@ interface TaskDetailPanelBodyProps {
   focusSessionCount?: number;
   onSetLabels: TaskDetailPanelProps["onSetLabels"];
   onMoveProject: TaskDetailPanelProps["onMoveProject"];
+  attachments?: ReactNode;
   onDelete: TaskDetailPanelProps["onDelete"];
   onCreateSubtask?: TaskDetailPanelProps["onCreateSubtask"];
   onOpenSubtask?: TaskDetailPanelProps["onOpenSubtask"];
@@ -551,6 +554,7 @@ function TaskDetailPanelBody({
   focusSessionCount,
   onSetLabels,
   onMoveProject,
+  attachments,
   onDelete,
   onCreateSubtask,
   onOpenSubtask,
@@ -635,6 +639,8 @@ function TaskDetailPanelBody({
     initialSplitReminders.extraReminders,
   );
   const [targetGrantId, setTargetGrantId] = useState(project.grantId);
+  const [movePreview, setMovePreview] = useState<AttachmentAudienceResult | null>(null);
+  const [moving, setMoving] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
 
   const [newSubtaskTitle, setNewSubtaskTitle] = useState("");
@@ -970,8 +976,15 @@ function TaskDetailPanelBody({
   };
 
   const handleMove = () => {
-    if (busy || !isMovingAcrossProjects || moveBlockedByLink) return;
-    void runAction(() => onMoveProject(targetGrantId, null));
+    if (busy || moving || !isMovingAcrossProjects || moveBlockedByLink) return;
+    setMoving(true);
+    setMovePreview(null);
+    void runAction(async () => {
+      const preview = movePreview
+        ? await onMoveProject(targetGrantId, null, movePreview.confirmation)
+        : await onMoveProject(targetGrantId, null);
+      if (preview) setMovePreview(preview);
+    }).finally(() => setMoving(false));
   };
 
   const handleCreateSubtask = async (event: FormEvent) => {
@@ -1941,9 +1954,9 @@ function TaskDetailPanelBody({
               id={moveSelectId}
               title="Move to project"
               value={targetGrantId}
-              onChange={setTargetGrantId}
+              onChange={value => { setMovePreview(null); setTargetGrantId(value); }}
               options={projectOptions}
-              disabled={busy || isDeletedConflict}
+              disabled={busy || moving || isDeletedConflict}
             />
           </div>
         </div>
@@ -1980,6 +1993,10 @@ function TaskDetailPanelBody({
               </div>
             )}
 
+            {hasChanges && !moveBlockedByLink && (
+              <p className="text-sm text-muted-foreground">Save your changes before moving this task.</p>
+            )}
+
             {moveBlockedByLink && (
               <div
                 role="alert"
@@ -2004,15 +2021,42 @@ function TaskDetailPanelBody({
             <Button
               type="button"
               variant="secondary"
-              disabled={busy || moveBlockedByLink}
+              aria-busy={moving}
+              disabled={busy || moving || hasChanges || moveBlockedByLink}
               onClick={handleMove}
               className="min-h-11 w-full sm:w-auto"
             >
+              {moving && <Loader2 className="size-4 motion-safe:animate-spin" aria-hidden="true" />}
               Move task
             </Button>
           </div>
         )}
       </form>
+
+      {movePreview && targetGrant && (
+        <ResponsiveDialog
+          open
+          onOpenChange={open => { if (!open) setMovePreview(null); }}
+          title="Move task and images?"
+          description={`Move to ${targetGrant.name} with ${movePreview.count} ${movePreview.count === 1 ? "image" : "images"}, including any on subtasks.`}
+          footer={
+            <>
+              <Button variant="outline" onClick={() => setMovePreview(null)}>Cancel</Button>
+              <Button onClick={handleMove}>Move task and images</Button>
+            </>
+          }
+        >
+          <p className="text-sm font-medium">Who can download the originals</p>
+          <ul className="mt-2 space-y-1 text-sm [overflow-wrap:anywhere]">
+            {movePreview.audience.map(person => <li key={person}>{person}</li>)}
+          </ul>
+          <p className="mt-3 text-sm text-muted-foreground">
+            Original photos may include location and camera details. Future project members will also have access.
+          </p>
+        </ResponsiveDialog>
+      )}
+
+      {!task.deleted && !isDeletedConflict && attachments}
 
       {(tasksInProject !== undefined || onCreateSubtask !== undefined) && (
         <section
@@ -2107,7 +2151,7 @@ function TaskDetailPanelBody({
                   <Button
                     type="submit"
                     disabled={busy}
-                    className="min-h-11 shrink-0 sm:w-auto"
+                    className="min-h-11 min-w-11 shrink-0 sm:w-auto"
                   >
                     <ReactiveIcon icon={Plus} static className="size-4" />
                     <span className="max-[400px]:sr-only">Add subtask</span>
@@ -2468,6 +2512,7 @@ export function TaskDetailPanel({
   focusSessionCount,
   onSetLabels,
   onMoveProject,
+  attachments,
   onDelete,
   onCreateSubtask,
   onOpenSubtask,
@@ -2511,6 +2556,7 @@ export function TaskDetailPanel({
           focusSessionCount={focusSessionCount}
           onSetLabels={onSetLabels}
           onMoveProject={onMoveProject}
+          attachments={attachments}
           onDelete={onDelete}
           onCreateSubtask={onCreateSubtask}
           onOpenSubtask={onOpenSubtask}

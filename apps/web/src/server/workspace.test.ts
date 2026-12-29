@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
+import { attachmentAudience } from "./attachments";
 import {
   applyWorkspaceOperation,
   ensureInboxProject,
@@ -24,6 +25,7 @@ const migrations = [
   "006-scheduling",
   "007-views-and-subtasks",
   "008-table-and-focus",
+  "009-attachments",
 ];
 
 function createWorkspaceDb() {
@@ -69,6 +71,49 @@ function createWorkspaceDb() {
   };
   return { db, generation, addUser, addSharedProject, grantUser, cleanup };
 }
+
+it("requires a fresh audience confirmation for images on a moved subtask", () => {
+  const ctx = createWorkspaceDb();
+  try {
+    const { db } = ctx;
+    const actor = ctx.addUser("owner", "owner@example.test");
+    const source = ctx.addSharedProject(actor.ownerId, "Source");
+    const dest = ctx.addSharedProject(actor.ownerId, "Destination");
+    const parent = randomUUID();
+    const child = randomUUID();
+    const insert = db.prepare("INSERT INTO tasks (id, title, project_id, created_by, parent_id) VALUES (?, ?, ?, ?, ?)");
+    insert.run(parent, "Plan launch", source.projectId, actor.ownerId, null);
+    insert.run(child, "Review brief", source.projectId, actor.ownerId, parent);
+    db.prepare(`INSERT INTO attachments
+      (id, project_id, task_id, uploaded_by, name, mime_type, byte_size, sha256, storage_key, preview_key)
+      VALUES (?, ?, ?, ?, 'brief.png', 'image/png', 100, ?, 'original', 'preview')`)
+      .run(randomUUID(), source.projectId, child, actor.ownerId, "a".repeat(64));
+
+    const op = {
+      id: randomUUID(), kind: "task.move", taskId: parent,
+      fromProjectId: source.projectId, toProjectId: dest.projectId, toGrantId: dest.grantId,
+    };
+    const preview = () => attachmentAudience(db, parent, source.projectId, dest.projectId);
+    const move = (attachmentConfirmation?: string) => applyWorkspaceOperation(
+      db, actor.ownerId, { ...actor, ...source }, { ...op, ...(attachmentConfirmation && { attachmentConfirmation }) },
+    );
+    const project = () => db.prepare("SELECT project_id FROM attachments WHERE task_id = ?").get(child)?.project_id;
+    expect(preview().count).toBe(1);
+    expect(() => move()).toThrow("Conflict");
+    const stale = preview().confirmation;
+    const member = ctx.addUser("member", "member@example.test");
+    ctx.grantUser(dest.projectId, member.ownerId);
+    expect(() => move(stale)).toThrow("Conflict");
+    expect(project()).toBe(source.projectId);
+    const current = preview();
+    expect(current.audience).toContain("member@example.test");
+    expect(move(current.confirmation).outcome).toBe("applied");
+    expect(project()).toBe(dest.projectId);
+    expect(move(current.confirmation).outcome).toBe("applied");
+  } finally {
+    ctx.cleanup();
+  }
+});
 
 it("migrates legacy inbox_tasks and inbox_private_links idempotently and blocks Inbox sharing", () => {
   const ctx = createWorkspaceDb();

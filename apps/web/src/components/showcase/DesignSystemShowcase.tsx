@@ -61,6 +61,12 @@ import {
   ReducedMotionPreferenceProvider,
 } from "@/components/icons";
 import { SharedTaskEditor } from "@/components/ds/SharedTaskEditor";
+import { AttachmentPanel } from "@/components/ds/AttachmentPanel";
+import {
+  DEFAULT_ATTACHMENT_LIMIT,
+  type AttachmentControls,
+  type AttachmentItem,
+} from "@/lib/attachment-types";
 import { Badge } from "@/components/reui/badge";
 import { cn } from "@/lib/utils";
 import {
@@ -378,6 +384,160 @@ export function DesignSystemShowcase() {
     "project-create" | "section-create" | "label-create" | null
   >(null);
   const [section9Status, setSection9Status] = useState<string | null>(null);
+
+  // Section 10: AttachmentPanel synthetic preview state
+  const [attachmentShared, setAttachmentShared] = useState(true);
+  const [attachmentExtraLoaded, setAttachmentExtraLoaded] = useState(false);
+  const [attachmentFilesById] = useState<Map<string, Blob>>(() => new Map());
+  const [attachmentItems, setAttachmentItems] = useState<AttachmentItem[]>(() => [
+    {
+      id: "att-brief",
+      name: "brief.png",
+      size: 248_400,
+      type: "image/png",
+      canRemove: true,
+      status: "saved",
+    },
+    {
+      id: "att-queued",
+      name: "board-photo.heic",
+      size: 1_840_000,
+      type: "image/heic",
+      canRemove: true,
+      status: "pending",
+    },
+    {
+      id: "att-failed",
+      name: "layout-check.webp",
+      size: 612_000,
+      type: "image/webp",
+      canRemove: true,
+      status: "failed",
+      error: "Connection dropped while uploading. Retry when online.",
+    },
+    {
+      id: "att-teammate",
+      name: "team-diagram.jpg",
+      size: 420_000,
+      type: "image/jpeg",
+      canRemove: false,
+      status: "saved",
+    },
+  ]);
+
+  const makeSyntheticPreviewBlob = (label: string): Blob => {
+    const safeLabel = label.replace(/[<>&"']/g, "");
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400" viewBox="0 0 640 400"><rect width="640" height="400" fill="#faf8f7"/><rect x="32" y="32" width="576" height="336" rx="16" fill="#ffffff" stroke="#e8e4e1" stroke-width="2"/><rect x="64" y="68" width="180" height="18" rx="9" fill="#dc4c3e" opacity="0.88"/><rect x="64" y="108" width="380" height="12" rx="6" fill="#e8e4e1"/><rect x="64" y="136" width="320" height="12" rx="6" fill="#e8e4e1"/><rect x="64" y="180" width="512" height="132" rx="12" fill="#f4f1ef" stroke="#e8e4e1" stroke-width="1.5"/><text x="84" y="238" fill="#5e5a56" font-family="system-ui, sans-serif" font-size="22" font-weight="600">Review brief</text><text x="84" y="268" fill="#5e5a56" font-family="system-ui, sans-serif" font-size="16">${safeLabel}</text></svg>`;
+    return new Blob([svg], { type: "image/svg+xml" });
+  };
+
+  const makeSyntheticOriginalPng = (): Blob => {
+    const base64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAFElEQVR42mP8z4AdMEI4Y6IABAAAbv8B/f16l20AAAAASUVORK5CYII=";
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new Blob([bytes], { type: "image/png" });
+  };
+
+  const overflowAttachmentItems: AttachmentItem[] = [
+    {
+      id: "att-overflow-1",
+      name: "very-long-unbreakable-synthetic-screenshot-filename-2026-12-30-review-brief-check.heic",
+      size: 24_900_000,
+      type: "image/heic",
+      canRemove: true,
+      status: "saved",
+    },
+    {
+      id: "att-overflow-2",
+      name: "brief.png",
+      size: 25_000_000,
+      type: "image/png",
+      canRemove: false,
+      status: "saved",
+    },
+    {
+      id: "att-overflow-3",
+      name: "offline-queue-capture-with-extra-long-descriptive-name-for-mobile-wrap-check.webp",
+      size: 4_350_000,
+      type: "image/webp",
+      canRemove: true,
+      status: "failed",
+      error: "Server returned 503 while saving this synthetic attachment. Retry when available.",
+    },
+  ];
+
+  const attachmentControls: AttachmentControls = {
+    items:
+      dataState === "empty" || dataState === "loading"
+        ? []
+        : dataState === "overflow"
+          ? overflowAttachmentItems
+          : attachmentItems,
+    loading: dataState === "loading",
+    limit: DEFAULT_ATTACHMENT_LIMIT,
+    error:
+      dataState === "error"
+        ? "Could not load attachments right now. Check your connection and try again."
+        : null,
+    add: async (file) => {
+      const id = `att-local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      attachmentFilesById.set(id, file);
+      setAttachmentItems((prev) => [
+        {
+          id,
+          name: file.name,
+          size: file.size,
+          type: file.type || "image/png",
+          canRemove: true,
+          status: "saved",
+        },
+        ...prev,
+      ]);
+    },
+    retry: async (id) => {
+      setAttachmentItems((prev) =>
+        prev.map((item) =>
+          item.id === id ? { ...item, status: "saved", error: undefined } : item,
+        ),
+      );
+    },
+    remove: async (id) => {
+      attachmentFilesById.delete(id);
+      setAttachmentItems((prev) => prev.filter((item) => item.id !== id));
+    },
+    read: async (id, preview) => {
+      const uploaded = attachmentFilesById.get(id);
+      if (uploaded) return uploaded;
+      const found =
+        attachmentItems.find((item) => item.id === id) ??
+        overflowAttachmentItems.find((item) => item.id === id);
+      if (preview) {
+        return makeSyntheticPreviewBlob(found?.name ?? "brief.png");
+      }
+      return makeSyntheticOriginalPng();
+    },
+    loadMore:
+      dataState === "loaded" && !attachmentExtraLoaded
+        ? async () => {
+            setAttachmentExtraLoaded(true);
+            setAttachmentItems((prev) => [
+              ...prev,
+              {
+                id: "att-more-1",
+                name: "review-brief-page-2.png",
+                size: 184_200,
+                type: "image/png",
+                canRemove: true,
+                status: "saved",
+              },
+            ]);
+          }
+        : undefined,
+  };
 
   // Rolling number demo state
   const [demoCount, setDemoCount] = useState(12);
@@ -1521,6 +1681,61 @@ export function DesignSystemShowcase() {
                 }}
               />
             )}
+          </section>
+
+          {/* 10 · Screenshot attachments */}
+          <section aria-labelledby="sec-attachments" className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2
+                  id="sec-attachments"
+                  className="text-lg font-semibold tracking-tight text-foreground"
+                >
+                  10. Screenshot attachments
+                </h2>
+                <p className="text-xs text-muted-foreground">
+                  Synthetic preview for task Review brief with file brief.png. Supports paste,
+                  format and limit checks, metadata warning, share confirmation, retries, and
+                  object URL cleanup.
+                </p>
+              </div>
+              <div
+                role="radiogroup"
+                aria-label="Attachment target visibility"
+                className="inline-flex items-center rounded-lg border border-border bg-muted p-1"
+              >
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={!attachmentShared}
+                  onClick={() => setAttachmentShared(false)}
+                  className={cn(
+                    "min-h-9 rounded-md px-3 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
+                    !attachmentShared
+                      ? "bg-background text-foreground shadow-xs"
+                      : "text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground",
+                  )}
+                >
+                  Personal task
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={attachmentShared}
+                  onClick={() => setAttachmentShared(true)}
+                  className={cn(
+                    "min-h-9 rounded-md px-3 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
+                    attachmentShared
+                      ? "bg-background text-foreground shadow-xs"
+                      : "text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground",
+                  )}
+                >
+                  Shared project
+                </button>
+              </div>
+            </div>
+
+            <AttachmentPanel controls={attachmentControls} shared={attachmentShared} />
           </section>
         </main>
       </div>
