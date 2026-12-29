@@ -2,12 +2,12 @@
 
 ## Right now
 
-29 December 2026. The [research review and coverage limits](research/12-planning-review.md) are ready. R04 awaits one owner-confirmed source. Then resolve D01 before reviewing the database and sync design. Implementation waits for the remaining decisions and approvals. The [research handover and prompts](handovers/2026-12-29-research.md), [owner decisions](DECISIONS.md), [release plan](RELEASE.md) and [both parity counts](PARITY.md) are current. No build or account inspection yet. The owner handles changes in Stash.
+29 December 2026. The [research review and coverage limits](research/12-planning-review.md) are ready. The owner is running R04 separately. Wait for the sanitized summary in chat and skip the tab setup instructions in the handover. Then resolve D01 before reviewing the database and sync design. Implementation waits for the remaining decisions and approvals. The [research handover and prompts](handovers/2026-12-29-research.md), [owner decisions](DECISIONS.md), [release plan](RELEASE.md) and [both parity counts](PARITY.md) are current. No implementation yet. The owner handles changes in Stash.
 
 | ID | Priority | Owner | Outcome and check |
 | --- | --- | --- | --- |
 | R02 | P0 | [RESEARCH] | Validate scheduling, offline writes, phone alerts, hosting and restore options on actual devices once there is a testable build. Use synthetic fixtures only. |
-| R04 | P1 | [YOU] | Identify one signed-in personal tab for the [private walkthrough](antigravity/09-private.md), or supply the sanitized result once. If inaccessible, use redacted examples. Keep observations in chat. No export. |
+| R04 | P1 | [YOU] | The owner is handling the [private walkthrough](antigravity/09-private.md) in another session. Use the sanitized result once, in chat only. Do not open Todoist or repeat the walkthrough here. |
 | D01 | P0 | [TALK] | After R04 map workflows to [feature IDs](PARITY.md) in chat. Propose first-web milestones and one round of outstanding choices with defaults and consequences. Record only approved decisions and synthetic tests. |
 | D02 | P0 | [TALK] | After D01 review the [SQLite model](research/10-server-storage.md), access matrix, occurrence rules, offline conflicts, calendar sync and recovery tests. Get owner approval before design selection. |
 | D03 | P0 | [TALK] | Compare about ten real product screens from the [existing references](research/antigravity/07-alternatives.md). Owner chooses the direction. |
