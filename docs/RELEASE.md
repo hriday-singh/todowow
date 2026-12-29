@@ -28,6 +28,12 @@ Score the independent outcomes and the strict rows using the versioned coverage 
 3. **Before first website release.** Complete the entire team workspace, capture and reminder workflows, approved additions and applicable web checks below. Table is required. The sequence within this step is a proposal.
 4. **After web.** Verify the installed PWA including the [Galaxy alert test](#galaxy-alert-test). Windows Rust follows the PWA. W03 stays at P2, conditional on unresolved problems with phone alerts.
 
+### Focus, hierarchy and phone layout checks
+
+- **Focus timer and stopwatch.** Start, pause, resume and save both countdown and stopwatch sessions on a synthetic task. Reload the page and disconnect the network mid-session to confirm timestamp continuity without drift. Verify per-task session history stays private to its owner and unlinks revoked shared task references.
+- **Nested subtasks and project tree.** Create four subtask levels, expand and collapse them in List and Board, drill into a focused branch on a 390 px phone with a visible path back, and navigate a nested project tree with 44 px tap targets.
+- **Phone view adaptations.** At 320 px and 390 px confirm Board shows one group at a time with swipe and direct jump while preserving the selected group on return, Calendar opens on Day with an unclipped date heading, Table shows the title and selected columns with full details in a bottom sheet, and each view remembers its chosen layout.
+
 ### Capture and scheduling checks
 
 | Scope | Synthetic acceptance check |

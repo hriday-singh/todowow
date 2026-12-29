@@ -2,13 +2,12 @@
 
 ## Right now
 
-29 December 2026. The [first website priorities and checks](RELEASE.md) are current. Both 90% targets apply long term. R04, D01 and the [D02 architecture approval](ARCHITECTURE.md) are complete. Todoist is the sole visual reference. Next, choose a system from the [shortlist and live examples](design/systems.md). Implementation waits for the remaining decisions and approvals. The [research handover](handovers/2026-12-29-research.md), [owner decisions](DECISIONS.md), [release plan](RELEASE.md) and [both parity counts](PARITY.md) are current. No implementation yet. The [Stash maintenance prompt](antigravity/STASH-MAINTENANCE.md) is ready for the owner to run separately.
+29 December 2026. The [first website priorities and checks](RELEASE.md) are current. Both 90% targets apply long term. R04, D01, the [D02 architecture approval](ARCHITECTURE.md) and D04b (focus timer, hierarchy and phone layouts) are complete. Todoist is the sole visual reference. Next, choose a system from the [shortlist and live examples](design/systems.md). Implementation waits for the remaining decisions and approvals. The [research handover](handovers/2026-12-29-research.md), [owner decisions](DECISIONS.md), [release plan](RELEASE.md) and [both parity counts](PARITY.md) are current. No implementation yet. The [Stash maintenance prompt](antigravity/STASH-MAINTENANCE.md) is ready for the owner to run separately.
 
 | ID | Priority | Owner | Outcome and check |
 | --- | --- | --- | --- |
 | R02 | P0 | [RESEARCH] | Validate scheduling, offline writes, phone alerts, hosting and restore options on actual devices once there is a testable build. Use synthetic fixtures only. |
 | D04 | P0 | [TALK] | Owner chooses a [system](design/systems.md) and branding. ReUI with Base UI is recommended. Verify light and dark, mobile controls and the shared sheet before adoption. |
-| D04b | P0 | [TALK] | Confirm the focus timer scope, nested task and project navigation, and how each view should adapt on phones. |
 | D05 | P0 | [TALK] | After authorization for component work, get owner approval of five or six finished components, then the responsive light and dark showcase before pages. |
 | H01 | P0 | [AUTO] | Before installation confirm a local persistent volume and separate backup device. Prove invite-only email sign-in, a disk-loss restore within the one-hour data loss limit and contention tests on the host. |
 | W01 | P0 | [AUTO] | Follow the [website milestones](RELEASE.md#website-milestones). List, Board and built-in Calendar first, then Table immediately afterward. Prove Quick Add, Wispr Flow text, local save, server acknowledgement, cross-device read and completion. Check [screenshot attachments and access](RELEASE.md#behavior-checks-agreed-on-29-december). Expand into the approved web workflows. |

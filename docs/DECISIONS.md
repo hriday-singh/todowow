@@ -87,4 +87,13 @@ I approve the [database and sync design](ARCHITECTURE.md) and all four recommend
 | --- | --- | --- |
 | Which product should guide the design? | Use Todoist alone as the visual reference across List, Board, Calendar and Table. Optimize each layout for mobile. | I like the different ways of viewing work and want those views to work well on my phone. Focus and hierarchy are feature ideas, separate from the visual choice. |
 
+## 2026-12-29 · Focus timer, hierarchy and phone layouts
+
+| Question | Owner decision | Reason |
+| --- | --- | --- |
+| Should the focus timer ship in the first website release? | Include the optional focus timer in the first website release. Pomodoist example 09 is confirmed as the feature reference, while Todoist stays the sole visual reference. | I want an optional task timer available without changing the Todoist visual direction. |
+| What should the focus timer include? | Include both a countdown timer and a stopwatch plus private session history by task. This expands the recommended timer-only default. | I want elapsed-time tracking and per-task session logs kept private to me. |
+| What did subtree mean? | Include both nested subtasks (up to four levels, collapsible in List and Board, with a focused branch and visible path back on phones) and a collapsible project tree. | I want structured hierarchy for both tasks inside a view and projects in navigation. |
+| How should views adapt on phones? | Keep all four views accessible on phones and remember the chosen layout per view. Board shows one group at a time with swipe and direct jump, Calendar opens on a day, and Table prioritizes the title and selected columns with additional details in a bottom sheet. | I want every layout usable on narrow screens without clutter or horizontal clipping. |
+
 TodoWow remains a private quick build with full design review. On 29 December the owner confirmed that implementation waits for the remaining decisions and approvals. The [research review](research/12-planning-review.md) separates proposals from approved scope. See the [release plan](RELEASE.md) for proposed tests and unresolved choices.
