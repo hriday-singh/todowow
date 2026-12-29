@@ -31,6 +31,7 @@ it("recovers an offline save and lost receipt, then brings a second device's com
   let db = new DatabaseSync(file);
   try {
     db.exec(readFileSync("migrations/001-private-inbox.sql", "utf8"));
+    db.exec(readFileSync("migrations/003-private-links.sql", "utf8"));
     const owner = "owner";
     const scope = inboxScope(db, owner);
     const client = moduleSource("src/lib/inbox.ts");
@@ -79,12 +80,23 @@ it("recovers an offline save and lost receipt, then brings a second device's com
       }
     })).rejects.toThrow("Out of space");
     expect(await first.evaluate(() => window.inbox.list())).toEqual([]);
+    await first.evaluate(() => window.inbox.saveDraft("First draft"));
+    await desktop.setOffline(false);
+    const stale = await open(desktop);
+    await desktop.setOffline(true);
+    expect(await stale.evaluate(() => window.inbox.draft())).toBe("First draft");
+    await first.evaluate(() => window.inbox.saveDraft("Revised draft"));
+    await expect(stale.evaluate(() => window.inbox.saveDraft("Stale draft"))).rejects.toThrow("another tab");
+    await expect(stale.evaluate(() => window.inbox.create("Stale task"))).rejects.toThrow("another tab");
+    await stale.close();
+    expect(await first.evaluate(() => window.inbox.draft())).toBe("Revised draft");
     const text = "  Prepare outline 📝\n\n1. Sketch\n2. Review  ";
     const task = await first.evaluate(value => window.inbox.create(value), text);
     await first.close();
     await desktop.setOffline(false);
     const reopened = await open(desktop);
     expect(await reopened.evaluate(() => window.inbox.list())).toEqual([{ ...task, text }]);
+    expect(await reopened.evaluate(() => window.inbox.draft())).toBeUndefined();
     const sync = () => reopened.evaluate(() => window.inbox.sync(window.remote));
     actor = "different";
     await expect(sync()).rejects.toThrow("Inbox changed");

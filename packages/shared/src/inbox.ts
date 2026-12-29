@@ -8,10 +8,11 @@ export interface InboxTask {
   id: string;
   text: string;
   completed: boolean;
+  privateUrls?: string[];
 }
 
 export type InboxOperation = { id: string; taskId: string } & (
-  | { kind: "create"; text: string }
+  | { kind: "create"; text: string; privateUrls?: string[] }
   | { kind: "complete" }
 );
 
@@ -19,6 +20,16 @@ export interface InboxPage {
   tasks: InboxTask[];
   cursor: string | null;
   more: boolean;
+}
+
+export function validPrivateUrls(urls: unknown, text: string): urls is string[] {
+  if (!Array.isArray(urls) || !urls.length || urls.length > 100) return false;
+  let length = text.length;
+  return urls.every(url => {
+    if (!validInboxText(url) || /\s/.test(url) || !/^https?:\/\//i.test(url)) return false;
+    length += url.length;
+    return length <= 65_536 && URL.canParse(url);
+  });
 }
 
 export function validInboxText(value: unknown): value is string {

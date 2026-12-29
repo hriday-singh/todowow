@@ -6,6 +6,10 @@ export function createService(file: string, baseURL: string, secret: string) {
   if (!existsSync(file) || !secret || secret.length < 32 || new URL(baseURL).origin !== baseURL) {
     throw new Error("Check the database path and Better Auth configuration");
   }
+  const origin = new URL(baseURL);
+  if (origin.protocol !== "https:" && !["localhost", "127.0.0.1"].includes(origin.hostname)) {
+    throw new Error("Use HTTPS outside localhost");
+  }
   const db = new DatabaseSync(file);
   // Better Auth owns its own transactions. Inbox writes must never join them.
   const authDb = new DatabaseSync(file);

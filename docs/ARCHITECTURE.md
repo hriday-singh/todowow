@@ -6,9 +6,17 @@
 
 The [first migration](../apps/web/migrations/001-private-inbox.sql) creates a restore generation, private tasks and receipts with an account-scoped change feed. Tests apply it to disposable databases only. The owner applies real migrations. Keep receipts private as they include task text. Define retention and deletion before enabling real accounts.
 
-The [client](../apps/web/src/lib/inbox.ts) commits a task and its operation together in IndexedDB. Sync sends operations in order, checks the acknowledgement and saves each page with its cursor. Retry uses the same operation ID. The [SQLite service](../apps/web/src/server/inbox.ts) requires a separately authenticated actor on every call. The [browser test](../apps/web/src/lib/inbox.browser.test.ts) supplies synthetic identities over Playwright. No HTTP endpoint or sign-in is connected yet.
+The [client](../apps/web/src/lib/inbox.ts) commits a task and its operation together in IndexedDB. Sync sends operations in order, checks the acknowledgement and saves each page with its cursor. Retry uses the same operation ID. The [SQLite service](../apps/web/src/server/inbox.ts) requires a separately authenticated actor on every call. The [browser test](../apps/web/src/lib/inbox.browser.test.ts) supplies synthetic identities over Playwright. W01b adds the authenticated HTTP boundary below.
 
-This covers private plain text creation and one-way completion only. The [contract](../packages/shared/src/inbox.ts) rejects blank input, invalid Unicode, embedded NUL and text above 65,536 UTF-16 code units. Treat this as a technical guard pending capture integration. Keep the input if validation fails. Do not use this path for shared tasks, private link extraction or Stash. Reopening completed tasks, editing text and recurrence need version checks first. A changed account or restore generation stops replay. Reconciliation, session expiry handling, automatic retries, device cleanup and project revocation remain open.
+W01a covers private plain text creation and one-way completion only. The [contract](../packages/shared/src/inbox.ts) rejects blank input, invalid Unicode, embedded NUL and text above 65,536 UTF-16 code units. Keep the input if validation fails. Do not use this path for shared tasks or Stash. Reopening completed tasks, editing text and recurrence need version checks first. A changed account or restore generation stops replay. Reconciliation, device cleanup and project revocation remain open.
+
+## W01b and W01c website boundary
+
+[Local setup](WEBSITE.md) covers owner-issued invitations, the migrations and the [REST contract](openapi.yaml). Better Auth resolves the actor from SQLite for each request. A different owner stops replay and a changed generation blocks sync. Reauthentication opens only the matching local store. The user needs a connection to open a new page. While it is open, local changes survive an outage. The browser retries with backoff, on reconnect and focus, and checks every 30 seconds while visible.
+
+The personal Inbox stores private URLs in a separate owner-bound table. They also appear in the owner's private operation receipts. Do not copy either into shared records. The browser persists the unsent capture and Undo material locally. Saving clears it in the same transaction as the tasks and outbox entries. A split of plain text waits ten seconds before creating the batch, so Undo can restore the original without publishing partial work. A closed page resumes that step when the same account next opens the Inbox. Multiline captures containing links remain one item until line-to-link assignment is implemented.
+
+The [browser journey](../apps/web/scripts/test-website.mjs) uses a production build with a temporary loopback server and database. It exercises the real sign-in and Inbox endpoints. The earlier bridge is confined to the storage test.
 
 ## One edit from capture to another device
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { motion } from "motion/react";
 import { startOfDay } from "date-fns";
 import { useTheme } from "next-themes";
@@ -41,6 +41,7 @@ import {
   ReminderPicker,
   ResponsiveDialog,
   ScheduleDateTimePicker,
+  SignInForm,
   TaskTree,
   ViewControls,
   type CreatedTaskDraft,
@@ -165,6 +166,10 @@ export function DesignSystemShowcase() {
   const [sessions, setSessions] = useState<FocusSessionRecord[]>(INITIAL_FOCUS_SESSIONS);
   const [retrying, setRetrying] = useState(false);
   const [simulateCaptureError, setSimulateCaptureError] = useState(false);
+  const [invitePreview, setInvitePreview] = useState(false);
+  const [simulateSignInError, setSimulateSignInError] = useState(false);
+  const [signInPreviewStatus, setSignInPreviewStatus] = useState<string | null>(null);
+  const signInTimerRef = useRef<number | null>(null);
   const [shortDialogOpen, setShortDialogOpen] = useState(false);
   const [tallDialogOpen, setTallDialogOpen] = useState(false);
   const [demoSelectValue, setDemoSelectValue] = useState("label");
@@ -250,6 +255,28 @@ export function DesignSystemShowcase() {
       setRetrying(false);
       setDataState("loaded");
     }, 600);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (signInTimerRef.current !== null) {
+        window.clearTimeout(signInTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handlePreviewSignIn = async (email: string) => {
+    setSignInPreviewStatus(null);
+    await new Promise<void>((resolve) => {
+      signInTimerRef.current = window.setTimeout(() => {
+        signInTimerRef.current = null;
+        resolve();
+      }, 450);
+    });
+    if (simulateSignInError) {
+      throw new Error("Invalid email or password. No request was sent.");
+    }
+    setSignInPreviewStatus(`Preview accepted for ${email}. No request was sent.`);
   };
 
   const isDark = isClient && resolvedTheme === "dark";
@@ -481,6 +508,8 @@ export function DesignSystemShowcase() {
               />
               <TaskTree
                 tasks={visibleTasks}
+                privateLinks={Object.fromEntries(visibleTasks.filter(task => task.hasPrivateLink)
+                  .map(task => [task.id, ["https://example.test/notes"]]))}
                 dataState={dataState}
                 retrying={retrying}
                 onRetry={handleRetry}
@@ -809,6 +838,52 @@ export function DesignSystemShowcase() {
                 errorId="TW-NET-208"
                 onAction={handleRetry}
               />
+            </div>
+          </section>
+
+          {/* 08 · Sign-in form (preview only, no real requests) */}
+          <section aria-labelledby="sec-sign-in" className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 id="sec-sign-in" className="text-lg font-semibold tracking-tight text-foreground">
+                7. Sign-in form
+              </h2>
+              <button
+                type="button"
+                aria-pressed={simulateSignInError}
+                onClick={() => setSimulateSignInError((v) => !v)}
+                className={cn(
+                  "inline-flex min-h-11 sm:min-h-9 items-center rounded-lg border px-3 text-xs font-medium transition-[background-color,transform] duration-150 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
+                  simulateSignInError
+                    ? "border-destructive/40 bg-destructive/10 text-destructive dark:border-destructive/40 dark:bg-destructive/15 dark:text-[#ff9b93]"
+                    : "border-border bg-background text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground",
+                )}
+              >
+                {simulateSignInError ? "Error simulation: ON" : "Simulate sign-in error"}
+              </button>
+            </div>
+
+            <div className="grid gap-4 md:grid-cols-[auto_minmax(0,1fr)] md:items-start">
+              <div className="flex justify-center md:justify-start">
+                <SignInForm acceptingInvite={invitePreview} onSignIn={handlePreviewSignIn} />
+              </div>
+              <div className="space-y-2 rounded-xl border border-border bg-card p-4">
+                <h3 className="text-sm font-semibold text-foreground">
+                  Local showcase preview
+                </h3>
+                <p className="text-sm leading-relaxed text-muted-foreground">
+                  Submitting this form runs a local mock callback with synthetic data. No network
+                  request is sent from the showcase. Try any synthetic address such as{" "}
+                  <span className="font-mono text-xs text-foreground">owner@example.test</span>.
+                </p>
+                <button type="button" className="min-h-11 text-sm underline" onClick={() => setInvitePreview(v => !v)}>
+                  {invitePreview ? "Preview sign-in" : "Preview invitation"}
+                </button>
+                {signInPreviewStatus && (
+                  <p role="status" className="text-sm font-medium text-success">
+                    {signInPreviewStatus}
+                  </p>
+                )}
+              </div>
             </div>
           </section>
         </main>

@@ -1,8 +1,10 @@
 # Local website setup
 
-Use Node 24 and pnpm. Work from apps/web. No migration runs on startup. The owner applies [001](../apps/web/migrations/001-private-inbox.sql) and [002](../apps/web/migrations/002-auth.sql) in order to a local SQLite file outside the checkout. Use a fresh disposable database for development. Never put an account database in a public directory.
+Use Node 24 and pnpm. Work from apps/web. No migration runs on startup. The owner applies [001](../apps/web/migrations/001-private-inbox.sql), [002](../apps/web/migrations/002-auth.sql) and [003](../apps/web/migrations/003-private-links.sql) in order to a local SQLite file outside the checkout. Use a fresh disposable database for development. Never put an account database in a public directory.
 
 Copy [.env.example](../apps/web/.env.example) to .env.local. Set the absolute database path, the exact site origin without a trailing slash and a unique random secret. Use HTTPS outside loopback. Run `pnpm dev` locally. The showcase remains at /design-system.
+
+For a self-contained check run `pnpm build` followed by `pnpm test:website` from apps/web. The test uses installed Chrome and a loopback server. It creates and removes its own database and synthetic identities. No .env.local is needed for the test.
 
 ## Invitations
 

@@ -17,9 +17,8 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "TodoWow Design System",
-  description:
-    "Six starter components and visual tokens for TodoWow in light and dark mode.",
+  title: "TodoWow",
+  description: "Your private tasks and projects.",
 };
 
 export const viewport: Viewport = {

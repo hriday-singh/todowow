@@ -13,6 +13,7 @@ const create = () => ({
 beforeEach(() => {
   db = new DatabaseSync(":memory:");
   db.exec(readFileSync("migrations/001-private-inbox.sql", "utf8"));
+  db.exec(readFileSync("migrations/003-private-links.sql", "utf8"));
 });
 afterEach(() => db.close());
 
@@ -63,6 +64,21 @@ it("rejects malformed or project-bound writes and rolls back if a receipt fails"
   expect(db.prepare("SELECT * FROM inbox_tasks").get()).toBeUndefined();
   db.exec("DROP TRIGGER fail");
   expect(apply(op)).toBe(op.id);
+});
+
+it("keeps structured links on the author's account through retry and completion", () => {
+  const scope = inboxScope(db, owner);
+  const op = { ...create(), privateUrls: ["https://example.test/docs?a=1&b=2"] };
+  for (const bad of [["file:///test"], ["https://"], [null], [], ["https://example.test/\n"]]) {
+    expect(() => applyInboxOperation(db, owner, scope, { ...op, privateUrls: bad })).toThrow("Invalid");
+  }
+  applyInboxOperation(db, owner, scope, op);
+  applyInboxOperation(db, owner, scope, op);
+  applyInboxOperation(db, owner, scope, { kind: "complete", id: crypto.randomUUID(), taskId: op.taskId });
+  expect(pullInbox(db, owner, scope, null).tasks.at(-1)?.privateUrls).toEqual(op.privateUrls);
+  const other = inboxScope(db, "other");
+  applyInboxOperation(db, "other", other, { ...create(), taskId: op.taskId });
+  expect(pullInbox(db, "other", other, null).tasks[0]).not.toHaveProperty("privateUrls");
 });
 
 it("paginates changes and publishes one completion for two independent devices", () => {

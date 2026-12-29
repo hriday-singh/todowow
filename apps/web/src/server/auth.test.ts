@@ -43,6 +43,7 @@ it("admits only invited identities and checks SQLite sessions on every request",
   const who = (cookie: string) => actor(service, new Headers({ cookie }));
   try {
     db.exec(readFileSync("migrations/001-private-inbox.sql", "utf8"));
+    db.exec(readFileSync("migrations/003-private-links.sql", "utf8"));
     db.exec(readFileSync("migrations/002-auth.sql", "utf8"));
     expect((await auth("sign-up", credentials)).status).toBe(404);
     expect((await auth("sign-in", credentials)).ok).toBe(false);
@@ -91,6 +92,8 @@ it("admits only invited identities and checks SQLite sessions on every request",
     expect(await who(again)).toBe(one);
     db.prepare("UPDATE session SET expiresAt = ? WHERE userId = ?").run(new Date(0).toISOString(), one!);
     expect(await who(again)).toBeUndefined();
+    db.exec("UPDATE request_limits SET hits = 20, minute = unixepoch() / 60 WHERE bucket = 'login'");
+    expect((await auth("sign-in", credentials)).status).toBe(429);
     expect((await write(again, { scope, operation })).status).toBe(401);
     expect(await who(second)).toBe(two);
   } finally {

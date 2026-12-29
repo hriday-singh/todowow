@@ -14,6 +14,7 @@ export {
   type CreatedTaskDraft,
   type QuickAddBarProps,
 } from "./QuickAddBar";
+export { SignInForm, type SignInFormProps } from "./SignInForm";
 export { ViewControls, type ViewControlsProps } from "./ViewControls";
 export { FocusTimerStrip, type FocusTimerStripProps } from "./FocusTimerStrip";
 export {

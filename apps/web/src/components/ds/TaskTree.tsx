@@ -8,6 +8,7 @@ import {
   Calendar,
   ChevronRight,
   Clock,
+  ExternalLink,
   Flag,
   FolderTree,
   Link2,
@@ -34,6 +35,7 @@ import { ParentTrunkStub, TreeConnectorRails } from "./TreeConnectors";
 export interface TaskTreeProps {
   tasks: ShowcaseTask[];
   dataState?: ShowcaseDataState;
+  privateLinks?: Record<string, string[]>;
   onToggleComplete: (taskId: string) => void;
   onMoveTask?: (taskId: string, direction: "up" | "down") => void;
   onStartFocus?: (task: ShowcaseTask) => void;
@@ -86,6 +88,50 @@ function countSubtasks(task: ShowcaseTask): { done: number; total: number } {
   return { done, total };
 }
 
+function hasControlChars(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function getSafeHttpUrl(raw: string): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || hasControlChars(trimmed)) return null;
+  if (!/^https?:\/\//i.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return null;
+    }
+    if (!parsed.hostname) return null;
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
+function getRowPrivateLinks(
+  privateLinks: Record<string, string[]> | undefined,
+  taskId: string,
+): { provided: boolean; urls: string[] } {
+  if (!privateLinks || !Object.prototype.hasOwnProperty.call(privateLinks, taskId)) {
+    return { provided: false, urls: [] };
+  }
+  const rawList = privateLinks[taskId];
+  if (!Array.isArray(rawList)) {
+    return { provided: true, urls: [] };
+  }
+  const urls: string[] = [];
+  for (const raw of rawList) {
+    const safe = getSafeHttpUrl(raw);
+    if (safe) urls.push(safe);
+  }
+  return { provided: true, urls };
+}
+
 function TaskRowNode({
   task,
   depth,
@@ -94,6 +140,8 @@ function TaskRowNode({
   isLast,
   ancestorHasMore,
   expandedIds,
+  privateLinks,
+  hasRowActions,
   onToggleExpand,
   onToggleComplete,
   onFocusBranch,
@@ -107,6 +155,8 @@ function TaskRowNode({
   isLast: boolean;
   ancestorHasMore: boolean[];
   expandedIds: Set<string>;
+  privateLinks?: Record<string, string[]>;
+  hasRowActions: boolean;
   onToggleExpand: (id: string) => void;
   onToggleComplete: (id: string) => void;
   onFocusBranch: (id: string) => void;
@@ -117,6 +167,7 @@ function TaskRowNode({
   const hasSubtasks = task.subtasks.length > 0;
   const isExpanded = expandedIds.has(task.id);
   const subCounts = countSubtasks(task);
+  const rowPrivateLinks = getRowPrivateLinks(privateLinks, task.id);
 
   return (
     <motion.li
@@ -223,10 +274,10 @@ function TaskRowNode({
           </button>
 
           {/* Task body */}
-          <div className="min-w-0 flex-1 py-2 pr-1">
+          <div className={cn("min-w-0 flex-1 py-2", hasRowActions ? "pr-1" : "pr-2")}>
             <p
               className={cn(
-                "text-sm leading-snug font-medium text-foreground transition-colors duration-150 [overflow-wrap:anywhere]",
+                "text-sm leading-snug font-medium text-foreground whitespace-pre-wrap transition-colors duration-150 [overflow-wrap:anywhere]",
                 task.completed && "text-muted-foreground line-through",
               )}
             >
@@ -274,7 +325,7 @@ function TaskRowNode({
                   {task.assigneeName ?? task.projectName}
                 </span>
               )}
-              {task.hasPrivateLink && (
+              {task.hasPrivateLink && !rowPrivateLinks.provided && (
                 <span className="inline-flex items-center gap-1 text-muted-foreground">
                   <Lock className="size-3 shrink-0" aria-hidden="true" />
                   <Link2 className="size-3 shrink-0" aria-hidden="true" />
@@ -292,6 +343,31 @@ function TaskRowNode({
                 </span>
               )}
             </div>
+
+            {rowPrivateLinks.urls.length > 0 && (
+              <ul className="mt-2 flex flex-wrap gap-2" aria-label="Private links">
+                {rowPrivateLinks.urls.map((url, linkIndex) => (
+                  <li key={`${linkIndex}-${url}`} className="min-w-0 max-w-full">
+                    <a
+                      href={url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      aria-label={`Private link: ${url} (opens in a new tab)`}
+                      className="inline-flex min-h-11 max-w-full min-w-0 items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors [overflow-wrap:anywhere] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accent [@media(hover:hover)_and_(pointer:fine)]:hover:text-accent-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring sm:min-h-8"
+                    >
+                      <Lock className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+                      <span className="min-w-0 font-mono text-xs [overflow-wrap:anywhere]">
+                        {url}
+                      </span>
+                      <ExternalLink
+                        className="size-3 shrink-0 text-muted-foreground"
+                        aria-hidden="true"
+                      />
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            )}
 
             {hasSubtasks && (
               <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -311,14 +387,16 @@ function TaskRowNode({
           </div>
 
           {/* Row action menu trigger (non-drag reorder + focus timer) */}
-          <button
-            type="button"
-            aria-label={`Actions for ${task.title}`}
-            onClick={() => onOpenActions(task, index, siblingCount)}
-            className="inline-flex size-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.95] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
-          >
-            <MoreHorizontal className="size-4" aria-hidden="true" />
-          </button>
+          {hasRowActions && (
+            <button
+              type="button"
+              aria-label={`Actions for ${task.title}`}
+              onClick={() => onOpenActions(task, index, siblingCount)}
+              className="inline-flex size-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.95] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+            >
+              <MoreHorizontal className="size-4" aria-hidden="true" />
+            </button>
+          )}
         </div>
       </div>
 
@@ -343,6 +421,8 @@ function TaskRowNode({
                 isLast={childIndex === task.subtasks.length - 1}
                 ancestorHasMore={depth === 0 ? [] : [...ancestorHasMore, !isLast]}
                 expandedIds={expandedIds}
+                privateLinks={privateLinks}
+                hasRowActions={hasRowActions}
                 onToggleExpand={onToggleExpand}
                 onToggleComplete={onToggleComplete}
                 onFocusBranch={onFocusBranch}
@@ -365,6 +445,7 @@ function TaskRowNode({
 export function TaskTree({
   tasks,
   dataState = "loaded",
+  privateLinks,
   onToggleComplete,
   onMoveTask,
   onStartFocus,
@@ -374,6 +455,7 @@ export function TaskTree({
   className,
 }: TaskTreeProps) {
   const reduced = useIconReducedMotion();
+  const hasRowActions = Boolean(onMoveTask || onStartFocus);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(
     () => new Set(["t-1", "t-1-1", "t-1-1-1"]),
   );
@@ -543,6 +625,8 @@ export function TaskTree({
                   isLast={index === arr.length - 1}
                   ancestorHasMore={[]}
                   expandedIds={expandedIds}
+                  privateLinks={privateLinks}
+                  hasRowActions={hasRowActions}
                   onToggleExpand={toggleExpand}
                   onToggleComplete={onToggleComplete}
                   onFocusBranch={handleEnterBranch}
@@ -557,86 +641,88 @@ export function TaskTree({
         )}
       </AnimatePresence>
 
-      <ResponsiveDialog
-        open={actionTarget !== null}
-        onOpenChange={(open) => {
-          if (!open) setActionTarget(null);
-        }}
-        title={actionTarget?.task.title ?? "Task actions"}
-        description={
-          actionTarget
-            ? `${actionTarget.task.projectName} · ${PRIORITY_LABELS[actionTarget.task.priority]}`
-            : undefined
-        }
-        footer={
-          <button
-            type="button"
-            onClick={() => setActionTarget(null)}
-            className="inline-flex min-h-11 sm:min-h-10 items-center justify-center rounded-lg border border-border bg-background px-4 text-sm font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-          >
-            Close
-          </button>
-        }
-      >
-        {actionTarget && (
-          <div className="space-y-1">
-            {onStartFocus && (
-              <button
-                type="button"
-                onClick={() => {
-                  onStartFocus(actionTarget.task);
-                  setActionTarget(null);
-                }}
-                className="flex min-h-11 w-full items-center gap-3 rounded-lg px-3 text-left text-sm font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
-              >
-                <Timer className="size-4 text-brand-accent" aria-hidden="true" />
-                Start focus session
-              </button>
-            )}
-            {actionTarget.task.subtasks.length > 0 && (
-              <button
-                type="button"
-                onClick={() => {
-                  handleEnterBranch(actionTarget.task.id);
-                  setActionTarget(null);
-                }}
-                className="flex min-h-11 w-full items-center gap-3 rounded-lg px-3 text-left text-sm font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
-              >
-                <FolderTree className="size-4 text-muted-foreground" aria-hidden="true" />
-                Open focused branch
-              </button>
-            )}
-            {onMoveTask && (
-              <>
+      {hasRowActions && (
+        <ResponsiveDialog
+          open={actionTarget !== null}
+          onOpenChange={(open) => {
+            if (!open) setActionTarget(null);
+          }}
+          title={actionTarget?.task.title ?? "Task actions"}
+          description={
+            actionTarget
+              ? `${actionTarget.task.projectName} · ${PRIORITY_LABELS[actionTarget.task.priority]}`
+              : undefined
+          }
+          footer={
+            <button
+              type="button"
+              onClick={() => setActionTarget(null)}
+              className="inline-flex min-h-11 sm:min-h-10 items-center justify-center rounded-lg border border-border bg-background px-4 text-sm font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+            >
+              Close
+            </button>
+          }
+        >
+          {actionTarget && (
+            <div className="space-y-1">
+              {onStartFocus && (
                 <button
                   type="button"
-                  disabled={actionTarget.index <= 0}
                   onClick={() => {
-                    onMoveTask(actionTarget.task.id, "up");
+                    onStartFocus(actionTarget.task);
                     setActionTarget(null);
                   }}
-                  className="flex min-h-11 w-full items-center gap-3 rounded-lg px-3 text-left text-sm font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+                  className="flex min-h-11 w-full items-center gap-3 rounded-lg px-3 text-left text-sm font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
                 >
-                  <ArrowUp className="size-4 text-muted-foreground" aria-hidden="true" />
-                  Move up
+                  <Timer className="size-4 text-brand-accent" aria-hidden="true" />
+                  Start focus session
                 </button>
+              )}
+              {actionTarget.task.subtasks.length > 0 && (
                 <button
                   type="button"
-                  disabled={actionTarget.index >= actionTarget.siblingCount - 1}
                   onClick={() => {
-                    onMoveTask(actionTarget.task.id, "down");
+                    handleEnterBranch(actionTarget.task.id);
                     setActionTarget(null);
                   }}
-                  className="flex min-h-11 w-full items-center gap-3 rounded-lg px-3 text-left text-sm font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+                  className="flex min-h-11 w-full items-center gap-3 rounded-lg px-3 text-left text-sm font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
                 >
-                  <ArrowDown className="size-4 text-muted-foreground" aria-hidden="true" />
-                  Move down
+                  <FolderTree className="size-4 text-muted-foreground" aria-hidden="true" />
+                  Open focused branch
                 </button>
-              </>
-            )}
-          </div>
-        )}
-      </ResponsiveDialog>
+              )}
+              {onMoveTask && (
+                <>
+                  <button
+                    type="button"
+                    disabled={actionTarget.index <= 0}
+                    onClick={() => {
+                      onMoveTask(actionTarget.task.id, "up");
+                      setActionTarget(null);
+                    }}
+                    className="flex min-h-11 w-full items-center gap-3 rounded-lg px-3 text-left text-sm font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+                  >
+                    <ArrowUp className="size-4 text-muted-foreground" aria-hidden="true" />
+                    Move up
+                  </button>
+                  <button
+                    type="button"
+                    disabled={actionTarget.index >= actionTarget.siblingCount - 1}
+                    onClick={() => {
+                      onMoveTask(actionTarget.task.id, "down");
+                      setActionTarget(null);
+                    }}
+                    className="flex min-h-11 w-full items-center gap-3 rounded-lg px-3 text-left text-sm font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+                  >
+                    <ArrowDown className="size-4 text-muted-foreground" aria-hidden="true" />
+                    Move down
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+        </ResponsiveDialog>
+      )}
     </div>
   );
 }

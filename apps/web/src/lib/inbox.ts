@@ -1,5 +1,5 @@
 import {
-  validInboxText, type InboxOperation, type InboxPage, type InboxScope, type InboxTask,
+  validInboxText, validPrivateUrls, type InboxOperation, type InboxPage, type InboxScope, type InboxTask,
 } from "@todowow/shared";
 
 export interface InboxRemote {
@@ -46,15 +46,53 @@ export async function openInbox({ ownerId, generation }: InboxScope) {
     }
   }
 
-  function create(text: string) {
-    return transaction("readwrite", async tx => {
-      if (!validInboxText(text)) throw new Error("Invalid task text");
-      const task = { id: crypto.randomUUID(), text, completed: false };
-      const op: InboxOperation = { id: crypto.randomUUID(), kind: "create", taskId: task.id, text };
-      await read(tx.objectStore("tasks").add(task));
-      await read(tx.objectStore("pending").add({ op }));
-      return task;
+  // Compare the last draft seen by this tab before overwriting another tab's edits.
+  let lastDraft: string | undefined;
+  async function draft() {
+    lastDraft = await transaction("readonly", tx => read(tx.objectStore("metadata").get("draft")));
+    return lastDraft;
+  }
+
+  async function replaceDraft(tx: IDBTransaction, value?: string) {
+    const metadata = tx.objectStore("metadata");
+    if (await read(metadata.get("draft")) !== lastDraft) {
+      throw new Error("The draft changed in another tab. Copy your changes before reloading.");
+    }
+    if (value) await read(metadata.put(value, "draft"));
+    else await read(metadata.delete("draft"));
+  }
+
+  async function saveDraft(value: string) {
+    await transaction("readwrite", tx => replaceDraft(tx, value));
+    lastDraft = value || undefined;
+  }
+
+  async function capture(titles: string[], privateUrls: string[] = []) {
+    if (!titles.length || titles.some(text => !validInboxText(text))) {
+      throw new Error("Enter a task of up to 65,536 characters.");
+    }
+    if (privateUrls.length && (titles.length !== 1 || !validPrivateUrls(privateUrls, titles[0]))) {
+      throw new Error("Check the links. Use up to 100 web links and 65,536 characters in total.");
+    }
+    const tasks = await transaction("readwrite", async tx => {
+      await replaceDraft(tx);
+      const created: InboxTask[] = [];
+      for (const text of titles) {
+        const links = privateUrls.length ? { privateUrls } : {};
+        const task = { id: crypto.randomUUID(), text, completed: false, ...links };
+        const op: InboxOperation = { id: crypto.randomUUID(), kind: "create", taskId: task.id, text, ...links };
+        await read(tx.objectStore("tasks").add(task));
+        await read(tx.objectStore("pending").add({ op }));
+        created.push(task);
+      }
+      return created;
     });
+    lastDraft = undefined;
+    return tasks;
+  }
+
+  async function create(text: string) {
+    return (await capture([text]))[0];
   }
 
   function complete(id: string) {
@@ -109,5 +147,5 @@ export async function openInbox({ ownerId, generation }: InboxScope) {
     }
   }
 
-  return { create, complete, list, sync, close: () => db.close() };
+  return { create, capture, draft, saveDraft, complete, list, sync, close: () => db.close() };
 }

@@ -72,6 +72,7 @@ paths:
                     id: { type: string, format: uuid }
                     taskId: { type: string, format: uuid }
                     kind: { enum: [create, complete] }
+                    privateUrls: { $ref: '#/components/schemas/PrivateLinks' }
                     text: { type: string, minLength: 1, maxLength: 65536 }
                   if:
                     properties: { kind: { const: create } }
@@ -121,6 +122,7 @@ paths:
                         id: { type: string, format: uuid }
                         text: { type: string }
                         completed: { type: boolean }
+                        privateUrls: { $ref: '#/components/schemas/PrivateLinks' }
         default: { $ref: '#/components/responses/Error' }
 components:
   securitySchemes:
@@ -137,6 +139,12 @@ components:
       properties:
         ownerId: { type: string }
         generation: { type: string }
+    PrivateLinks:
+      type: array
+      description: Author-private HTTP(S) links. Text and links together may use 65,536 UTF-16 code units.
+      minItems: 1
+      maxItems: 100
+      items: { type: string, format: uri }
     Credentials:
       type: object
       required: [email, password]

@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { format, isSameDay, startOfDay, addDays } from "date-fns";
 import {
@@ -58,6 +58,7 @@ export interface CreatedTaskDraft {
 
 export interface QuickAddBarProps {
   onAdd: (draft: CreatedTaskDraft) => void | Promise<void>;
+  inbox?: { initialDraft?: string; saveDraft(value: string): Promise<void> };
   simulateError?: boolean;
   className?: string;
 }
@@ -76,7 +77,16 @@ const LABEL_CHOICES = ["writing", "ops", "mobile", "team", "errands"];
 interface UndoSnapshot {
   kind: "extract" | "split";
   rawText: string;
+  previousLinks?: ExtractedLinkCandidate[];
   message: string;
+}
+
+interface LocalCapture {
+  text: string;
+  links: ExtractedLinkCandidate[];
+  undo: UndoSnapshot | null;
+  split: string[] | null;
+  publishAt: number | null;
 }
 
 function formatDueFromDate(date: Date | null): string | undefined {
@@ -92,10 +102,12 @@ function formatDueFromDate(date: Date | null): string | undefined {
  * Never auto-splits on paste or Enter. Uses real non-native Date/Time, Deadline,
  * Duration, and Reminder pickers with quiet disclosures and rolling counts.
  */
-export function QuickAddBar({ onAdd, simulateError = false, className }: QuickAddBarProps) {
+export function QuickAddBar({ onAdd, inbox, simulateError = false, className }: QuickAddBarProps) {
   const reduced = useIconReducedMotion();
-  const [text, setText] = useState("");
-  const [projectId, setProjectId] = useState("q1-plan");
+  const [initial] = useState<LocalCapture | null>(() => inbox?.initialDraft ? JSON.parse(inbox.initialDraft) : null);
+  const [text, setText] = useState(initial?.text ?? "");
+  const [publishAt, setPublishAt] = useState(initial?.publishAt ?? null);
+  const [projectId, setProjectId] = useState(inbox ? "inbox" : "q1-plan");
   const [priority, setPriority] = useState<Priority>(4);
   const [schedule, setSchedule] = useState<ScheduleValue>(() => ({
     date: startOfDay(new Date()),
@@ -111,9 +123,9 @@ export function QuickAddBar({ onAdd, simulateError = false, className }: QuickAd
     customTime: null,
   });
   const [selectedLabels, setSelectedLabels] = useState<string[]>([]);
-  const [extractedCandidates, setExtractedCandidates] = useState<ExtractedLinkCandidate[]>([]);
-  const [pendingSplitItems, setPendingSplitItems] = useState<string[] | null>(null);
-  const [undoSnapshot, setUndoSnapshot] = useState<UndoSnapshot | null>(null);
+  const [extractedCandidates, setExtractedCandidates] = useState<ExtractedLinkCandidate[]>(initial?.links ?? []);
+  const [pendingSplitItems, setPendingSplitItems] = useState<string[] | null>(initial?.split ?? null);
+  const [undoSnapshot, setUndoSnapshot] = useState<UndoSnapshot | null>(initial?.undo ?? null);
   const [editingCandidateId, setEditingCandidateId] = useState<string | null>(null);
   const [editingUrlValue, setEditingUrlValue] = useState("");
   const [labelsOpen, setLabelsOpen] = useState(false);
@@ -131,16 +143,33 @@ export function QuickAddBar({ onAdd, simulateError = false, className }: QuickAd
   const hasMultipleLines = splitCandidates.length > 1 && pendingSplitItems === null;
   const detectedUrls = useMemo(() => extractUrlsFromText(text).candidates, [text]);
 
+  const canSplit = hasMultipleLines && (!inbox || (!detectedUrls.length && !extractedCandidates.length));
+  const lastDraft = useRef(inbox?.initialDraft ?? "");
+  const saveDraft = inbox?.saveDraft;
+  useEffect(() => {
+    if (!saveDraft) return;
+    const draft: LocalCapture = {
+      text, links: extractedCandidates, undo: undoSnapshot, split: pendingSplitItems, publishAt,
+    };
+    const serialized = text || extractedCandidates.length ? JSON.stringify(draft) : "";
+    if (lastDraft.current === serialized) return;
+    lastDraft.current = serialized;
+    void saveDraft(serialized).catch(() => {
+      setErrorMessage("Draft not saved on this device. Copy your changes before leaving or reloading.");
+    });
+  }, [text, extractedCandidates, undoSnapshot, pendingSplitItems, publishAt, saveDraft]);
+
   const applyExtraction = (rawInput: string) => {
     const result = extractUrlsFromText(rawInput);
     if (result.candidates.length === 0) return;
     setUndoSnapshot({
       kind: "extract",
+      previousLinks: extractedCandidates,
       rawText: rawInput,
       message: `${result.candidates.length} link${result.candidates.length === 1 ? "" : "s"} moved to private links.`,
     });
     setText(result.cleanedText);
-    setExtractedCandidates((prev) => [...prev, ...result.candidates]);
+    setExtractedCandidates((prev) => [...prev, ...result.candidates.map(link => ({ ...link, id: crypto.randomUUID() }))]);
     setErrorMessage(null);
   };
 
@@ -159,11 +188,12 @@ export function QuickAddBar({ onAdd, simulateError = false, className }: QuickAd
     const mergedText = text.slice(0, start) + result.cleanedText + text.slice(end);
     setUndoSnapshot({
       kind: "extract",
+      previousLinks: extractedCandidates,
       rawText: fullBefore,
       message: `${result.candidates.length} link${result.candidates.length === 1 ? "" : "s"} extracted privately.`,
     });
     setText(mergedText);
-    setExtractedCandidates((prev) => [...prev, ...result.candidates]);
+    setExtractedCandidates((prev) => [...prev, ...result.candidates.map(link => ({ ...link, id: crypto.randomUUID() }))]);
     setErrorMessage(null);
   };
 
@@ -180,9 +210,10 @@ export function QuickAddBar({ onAdd, simulateError = false, className }: QuickAd
 
   const handleUndo = () => {
     if (!undoSnapshot) return;
+    setPublishAt(null);
     setText(undoSnapshot.rawText);
     if (undoSnapshot.kind === "extract") {
-      setExtractedCandidates([]);
+      setExtractedCandidates(undoSnapshot.previousLinks ?? []);
     } else {
       setPendingSplitItems(null);
     }
@@ -205,7 +236,7 @@ export function QuickAddBar({ onAdd, simulateError = false, className }: QuickAd
   const saveEditedUrl = () => {
     if (!editingCandidateId) return;
     const trimmed = editingUrlValue.trim();
-    if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) {
+    if (!/^https?:\/\//i.test(trimmed) || !URL.canParse(trimmed) || /\s/.test(trimmed)) {
       return;
     }
     setExtractedCandidates((prev) =>
@@ -226,7 +257,14 @@ export function QuickAddBar({ onAdd, simulateError = false, className }: QuickAd
   };
 
   const handleSubmit = async () => {
-    const titles = pendingSplitItems ?? (text.trim() ? [text.trim()] : []);
+    if (inbox && pendingSplitItems && !publishAt) {
+      setPublishAt(Date.now() + 10_000);
+      return;
+    }
+    const titles = pendingSplitItems ?? (text.trim() ? [inbox ? text : text.trim()] : []);
+    if (inbox && !titles.length && extractedCandidates.length) {
+      titles.push(new URL(extractedCandidates[0].url).hostname);
+    }
     if (titles.length === 0) {
       setErrorMessage("Enter a task title before saving.");
       textareaRef.current?.focus();
@@ -238,7 +276,7 @@ export function QuickAddBar({ onAdd, simulateError = false, className }: QuickAd
     setSavedFeedback(null);
 
     try {
-      await new Promise((resolve) => setTimeout(resolve, 240));
+      if (!inbox) await new Promise((resolve) => setTimeout(resolve, 240));
       if (simulateError) {
         throw new Error("Could not save right now. Your text is still here.");
       }
@@ -265,13 +303,14 @@ export function QuickAddBar({ onAdd, simulateError = false, className }: QuickAd
         privateUrls,
       });
 
+      lastDraft.current = "";
       setText("");
       setPendingSplitItems(null);
       setExtractedCandidates([]);
       setUndoSnapshot(null);
       setSelectedLabels([]);
       setSavedFeedback(
-        titles.length === 1
+        inbox ? "Saved on this device." : titles.length === 1
           ? `Saved 1 task to ${activeProject.label}.`
           : `Saved ${titles.length} tasks to ${activeProject.label}.`,
       );
@@ -282,12 +321,23 @@ export function QuickAddBar({ onAdd, simulateError = false, className }: QuickAd
           : "Could not save right now. Your text is still here.",
       );
     } finally {
+      setPublishAt(null);
       setSubmitting(false);
     }
   };
 
+  // Keep the original on this device during Undo. Only publish the batch after the window closes.
+  const publishSplit = useEffectEvent(() => {
+    if (publishAt && pendingSplitItems) void handleSubmit();
+  });
+  useEffect(() => {
+    if (!publishAt) return;
+    const timer = setTimeout(() => publishSplit(), Math.max(0, publishAt - Date.now()));
+    return () => clearTimeout(timer);
+  }, [publishAt]);
+
   return (
-    <div className={cn("rounded-xl border border-border bg-card p-4", className)}>
+    <fieldset disabled={submitting} className={cn("min-w-0 rounded-xl border border-border bg-card p-4", className)}>
       <AnimatePresence initial={false}>
         {errorMessage && (
           <motion.div
@@ -318,7 +368,7 @@ export function QuickAddBar({ onAdd, simulateError = false, className }: QuickAd
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="inline-flex items-baseline gap-1 text-xs font-medium text-foreground tabular-nums">
                 <AnimatedNumber value={pendingSplitItems.length} />
-                <span>draft tasks ready to save</span>
+                <span>{publishAt ? "tasks queued. Undo within 10 seconds." : "draft tasks ready to save"}</span>
               </p>
               <button
                 type="button"
@@ -361,6 +411,7 @@ export function QuickAddBar({ onAdd, simulateError = false, className }: QuickAd
               onPaste={handlePaste}
               onChange={(event) => {
                 setText(event.target.value);
+                if (undoSnapshot) setUndoSnapshot(null);
                 if (errorMessage) setErrorMessage(null);
                 if (savedFeedback) setSavedFeedback(null);
               }}
@@ -371,7 +422,7 @@ export function QuickAddBar({ onAdd, simulateError = false, className }: QuickAd
                 }
               }}
               placeholder="Capture a task, multiline Wispr Flow note, or link"
-              className="w-full resize-none rounded-lg border border-transparent bg-transparent px-1 py-1 text-base leading-relaxed text-foreground placeholder:text-muted-foreground focus:border-border focus:bg-muted/20 focus:outline-none sm:text-sm"
+              className="w-full resize-none rounded-lg border border-transparent bg-transparent px-1 py-1 text-base leading-relaxed text-foreground placeholder:text-muted-foreground focus:border-border focus:bg-muted/20 focus-visible:outline-2 focus-visible:outline-ring sm:text-sm"
             />
           </motion.div>
         )}
@@ -379,7 +430,7 @@ export function QuickAddBar({ onAdd, simulateError = false, className }: QuickAd
 
       {/* Explicit opt-in split or URL extraction controls */}
       <AnimatePresence initial={false}>
-        {(hasMultipleLines || detectedUrls.length > 0) && (
+        {(canSplit || detectedUrls.length > 0) && (
           <motion.div
             key="capture-hints"
             initial={reduced ? { opacity: 1 } : { opacity: 0, y: -4 }}
@@ -388,7 +439,7 @@ export function QuickAddBar({ onAdd, simulateError = false, className }: QuickAd
             transition={{ duration: reduced ? 0 : 0.16, ease: EASE_OUT }}
             className="mt-2 flex flex-wrap items-center gap-2"
           >
-            {hasMultipleLines && (
+            {canSplit && (
               <button
                 type="button"
                 onClick={handleExplicitSplit}
@@ -525,6 +576,7 @@ export function QuickAddBar({ onAdd, simulateError = false, className }: QuickAd
       </AnimatePresence>
 
       {/* Non-native metadata pickers */}
+      {!inbox && (
       <div className="mt-3 grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
         <div className="col-span-2 sm:w-44">
           <AdaptiveSelect
@@ -590,9 +642,11 @@ export function QuickAddBar({ onAdd, simulateError = false, className }: QuickAd
           </span>
         </button>
       </div>
+      )}
 
       {/* Footer: samples + width-stable submit */}
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+        {inbox ? <span className="text-xs text-muted-foreground">Private Inbox</span> : (
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
@@ -620,9 +674,9 @@ export function QuickAddBar({ onAdd, simulateError = false, className }: QuickAd
           >
             Load glued URL sample
           </button>
-        </div>
+        </div>)}
 
-        <div className="flex w-full items-center justify-end gap-3 sm:w-auto">
+        <div className="flex w-full flex-col items-center justify-end gap-3 sm:w-auto sm:flex-row">
           <AnimatePresence initial={false}>
             {savedFeedback && (
               <motion.span
@@ -650,6 +704,7 @@ export function QuickAddBar({ onAdd, simulateError = false, className }: QuickAd
           )}
           <button
             type="button"
+            disabled={!!publishAt}
             aria-disabled={submitting ? true : undefined}
             onPointerEnter={addTrigger.triggerProps.onPointerEnter}
             onFocus={addTrigger.triggerProps.onFocus}
@@ -667,7 +722,7 @@ export function QuickAddBar({ onAdd, simulateError = false, className }: QuickAd
             ) : (
               <>
                 <ReactiveIcon icon={Plus} preset="scale-pop" triggerCount={addTrigger.triggerCount} />
-                {pendingSplitItems ? (
+                {publishAt ? "Queued" : pendingSplitItems ? (
                   <span className="inline-flex items-baseline">
                     <span>Add</span>{" "}
                     <AnimatedNumber value={pendingSplitItems.length} className="mx-1" />{" "}
@@ -730,7 +785,7 @@ export function QuickAddBar({ onAdd, simulateError = false, className }: QuickAd
           if (!open) setEditingCandidateId(null);
         }}
         title="Edit extracted link"
-        description="Fix the boundary before publishing to a shared task."
+        description={inbox ? "Keep the full address, including any query parameters." : "Fix the boundary before publishing to a shared task."}
         footer={
           <>
             <button
@@ -742,6 +797,7 @@ export function QuickAddBar({ onAdd, simulateError = false, className }: QuickAd
             </button>
             <button
               type="button"
+              disabled={!/^https?:\/\//i.test(editingUrlValue.trim()) || !URL.canParse(editingUrlValue.trim()) || /\s/.test(editingUrlValue.trim())}
               onClick={saveEditedUrl}
               className="inline-flex min-h-11 sm:min-h-10 items-center justify-center rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
             >
@@ -763,6 +819,6 @@ export function QuickAddBar({ onAdd, simulateError = false, className }: QuickAd
           />
         </div>
       </ResponsiveDialog>
-    </div>
+    </fieldset>
   );
 }
