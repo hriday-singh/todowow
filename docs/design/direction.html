@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TodoWow • Ten product references</title>
+<style>
+*{box-sizing:border-box} [hidden]{display:none!important}
+body{font:16px/1.5 var(--font-sans,system-ui,sans-serif);color:var(--foreground,#202623);margin:auto;max-width:1280px}
+main{margin:24px 24px}h1,h2,h3,p{margin:0}h1{font-size:24px;line-height:1.24;letter-spacing:-.7px}
+p{margin-top:8px;max-width:78ch;text-wrap:pretty}
+nav{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;margin:20px 0}
+button,a{min-width:44px;min-height:44px;font:inherit;font-size:14px;font-weight:550;cursor:pointer}
+button{display:flex;align-items:center;gap:8px;background:none;border:1px solid transparent;color:inherit;border-radius:8px;padding:8px 12px;text-align:left;line-height:1.25}
+small{font:12px var(--font-mono,monospace);color:var(--muted-foreground,#56655b)}
+button:hover{background:var(--secondary,#eef1ee)}
+button[aria-pressed=true]{background:var(--foreground,#202623);color:var(--background,#fff)}
+[aria-pressed=true] small{color:inherit}
+:focus-visible{outline:3px solid var(--ring,#137667);outline-offset:1px}
+section{border-top:1px solid var(--border,#ced5d1);padding-top:16px}
+header,.views,a{display:flex;align-items:center;flex-wrap:wrap;gap:4px}
+header{justify-content:space-between}h2{font-size:24px;letter-spacing:-.5px}
+a{color:inherit;text-underline-offset:4px;padding:0 4px}
+img{display:block;width:100%;height:clamp(235px,52vw,612px);object-fit:contain;background:var(--secondary,#f1f3f5);border-radius:10px;margin:12px 0 16px}
+h3{font-size:18px;letter-spacing:-.3px}
+summary{cursor:pointer;font-weight:600;min-height:44px;padding:12px 0;text-decoration:underline;text-underline-offset:4px}footer{color:var(--muted-foreground,#526058);font-size:14px;border-top:1px solid var(--border,#ced5d1);margin-top:24px;padding:16px 0}
+@media(min-width:1024px){article{display:grid;grid-template-columns:220px minmax(0,1fr);gap:32px;margin-top:24px}nav{margin:0;grid-template-columns:1fr;align-self:start}nav button{font-size:16px;min-height:48px}section{padding:0;border:0}}
+@media(max-width:880px){nav{grid-template-columns:repeat(4,1fr)}main{margin:16px}nav button{padding:8px 8px}}
+@media(max-width:620px){nav{grid-template-columns:1fr 1fr;gap:0 4px;margin:12px 0}h1{font-size:20px}button{padding:8px 8px}section{padding-top:8px}img{margin:8px 0 12px}}
+@media(prefers-reduced-motion:no-preference){button:active{transform:scale(.98)}button{transition:transform .15s}}
+</style>
+<main>
+<h1>Which workspace feels right?</h1>
+<p>Compare ten products. My pick is <b>Todoist</b> for its consistent project views.</p>
+<article>
+<nav aria-label="Products"><button aria-pressed="true"><small>01</small>Todoist</button>
+<button aria-pressed="false"><small>02</small>Linear</button>
+<button aria-pressed="false"><small>03</small>TickTick</button>
+<button aria-pressed="false"><small>04</small>Vikunja</button>
+<button aria-pressed="false"><small>05</small>Super Productivity</button>
+<button aria-pressed="false"><small>06</small>Things 3</button>
+<button aria-pressed="false"><small>07</small>tududi</button>
+<button aria-pressed="false"><small>08</small>TaskTrove</button>
+<button aria-pressed="false"><small>09</small>Pomodoist</button>
+<button aria-pressed="false"><small>10</small>Linkwarden</button></nav>
+<div aria-live="polite">
+<section  aria-label="Todoist">
+<header><h2>Todoist</h2><a href="https://www.todoist.com/features" target="_blank" rel="noreferrer">Source ↗</a></header>
+<div class="views"><button aria-pressed="true">Board</button><button aria-pressed="false">List</button><button aria-pressed="false">Calendar</button><button aria-pressed="false">Label picker</button></div>
+<img src="screens/todo.png" alt="Todoist · Board">
+<img hidden src="screens/tlist.png" alt="Todoist · List">
+<img hidden src="screens/tcal.png" alt="Todoist · Calendar">
+<img hidden src="screens/tlabel.jpg" alt="Todoist · Label picker">
+<h3>Quiet project board</h3>
+<details><summary>What fits TodoWow?</summary><p>The same roadmap appears as columns, a list and a month. Across all three, the project title, task names and completion circles do most of the work.</p>
+<p><strong>For TodoWow</strong> &nbsp;Use this as the main reference. Group Board by domain label and keep the project name visible. Show duration and deadline separately so a quiet card never hides a hard cutoff.</p></details>
+</section>
+<section hidden aria-label="Linear">
+<header><h2>Linear</h2><a href="https://linear.app/docs/board-layout" target="_blank" rel="noreferrer">Source ↗</a></header>
+<div class="views"><button aria-pressed="true">Light board</button><button aria-pressed="false">Dark board</button></div>
+<img src="screens/linearA.png" alt="Linear · Light board">
+<img hidden src="screens/linearB.png" alt="Linear · Dark board">
+<h3>Dense team board</h3>
+<details><summary>What fits TodoWow?</summary><p>Quarter columns cross status rows. Each card holds a title, a short description and small assignment or date markers. Compare the same board in both themes.</p>
+<p><strong>For TodoWow</strong> &nbsp;Choose this if scanning team work matters most. A second grouping axis takes space and can make a narrow personal board harder to read.</p></details>
+</section>
+<section hidden aria-label="TickTick">
+<header><h2>TickTick</h2><a href="https://ticktick.com/features" target="_blank" rel="noreferrer">Source ↗</a></header>
+<div class="views"><button aria-pressed="true">Week</button><button aria-pressed="false">Board and phone</button></div>
+<img src="screens/week.png" alt="TickTick · Week">
+<img hidden src="screens/tick.png" alt="TickTick · Board and phone">
+<h3>Weekly planner</h3>
+<details><summary>What fits TodoWow?</summary><p>Time runs down the left and colored blocks show how much of each day is occupied. The second image shows the board alongside a phone layout.</p>
+<p><strong>For TodoWow</strong> &nbsp;Choose this if fitting work into the week comes first. Unscheduled captures still need a visible home outside the time grid.</p></details>
+</section>
+<section hidden aria-label="Vikunja">
+<header><h2>Vikunja</h2><a href="https://vikunja.io/features/" target="_blank" rel="noreferrer">Source ↗</a></header>
+<div class="views"><button aria-pressed="true">Board</button><button aria-pressed="false">Table</button><button aria-pressed="false">List</button><button aria-pressed="false">Dark board</button></div>
+<img src="screens/vik.webp" alt="Vikunja · Board">
+<img hidden src="screens/table.webp" alt="Vikunja · Table">
+<img hidden src="screens/viklist.webp" alt="Vikunja · List">
+<img hidden src="screens/dark.webp" alt="Vikunja · Dark board">
+<h3>Project status</h3>
+<details><summary>What fits TodoWow?</summary><p>The same sample tasks carry colored labels, dates and assignees across a board, table and list. The table makes comparisons down a column easy.</p>
+<p><strong>For TodoWow</strong> &nbsp;Use this to judge Table density. Repeating bright badges on every card can make an actual deadline hard to spot.</p></details>
+</section>
+<section hidden aria-label="Super Productivity">
+<header><h2>Super Productivity</h2><a href="https://super-productivity.com/" target="_blank" rel="noreferrer">Source ↗</a></header>
+<div class="views"><button aria-pressed="true">Today</button><button aria-pressed="false">Matrix</button><button aria-pressed="false">Phone</button></div>
+<img src="screens/largesp.webp" alt="Super Productivity · Today">
+<img hidden src="screens/board.webp" alt="Super Productivity · Matrix">
+<img hidden src="screens/spmobile.webp" alt="Super Productivity · Phone">
+<h3>Daily capacity</h3>
+<details><summary>What fits TodoWow?</summary><p>A narrow navigation rail leaves room for estimates on the right of each task. The summary above the list shows time remaining. The phone example stacks groups.</p>
+<p><strong>For TodoWow</strong> &nbsp;Use this to test daily capacity. Keep the time total and count of unestimated tasks visible without making timer controls the focus.</p></details>
+</section>
+<section hidden aria-label="Things 3">
+<header><h2>Things 3</h2><a href="https://culturedcode.com/things/features/" target="_blank" rel="noreferrer">Source ↗</a></header>
+<div class="views"><button aria-pressed="true">Today</button><button aria-pressed="false">Task</button><button aria-pressed="false">Phone</button></div>
+<img src="screens/things.png" alt="Things 3 · Today">
+<img hidden src="screens/thingswide.png" alt="Things 3 · Task">
+<img hidden src="screens/thingphone.png" alt="Things 3 · Phone">
+<h3>Personal list</h3>
+<details><summary>What fits TodoWow?</summary><p>A narrow Today list separates calendar entries, tasks and evening work. An expanded task puts notes and a checklist directly below the title.</p>
+<p><strong>For TodoWow</strong> &nbsp;A strong choice for long dictated thoughts. The visual test is whether labels, assignments and deadlines still fit comfortably when several rows are expanded.</p></details>
+</section>
+<section hidden aria-label="tududi">
+<header><h2>tududi</h2><a href="https://tududi.com/" target="_blank" rel="noreferrer">Source ↗</a></header>
+<div class="views"><button aria-pressed="true">Today</button><button aria-pressed="false">Planning</button></div>
+<img src="screens/tududi.png" alt="tududi · Today">
+<img hidden src="screens/plan.png" alt="tududi · Planning">
+<h3>Plan the day</h3>
+<details><summary>What fits TodoWow?</summary><p>A current task sits above a timed agenda. The planning view places unscheduled candidates to the left of the day.</p>
+<p><strong>For TodoWow</strong> &nbsp;A useful model for moving overdue work into open time. Showing a current-task panel all day would leave fewer visible rows for triage.</p></details>
+</section>
+<section hidden aria-label="TaskTrove">
+<header><h2>TaskTrove</h2><a href="https://tasktrove.io/" target="_blank" rel="noreferrer">Source ↗</a></header>
+<div class="views"></div>
+<img src="screens/trove.png" alt="TaskTrove · Project and details">
+<h3>Task details</h3>
+<details><summary>What fits TodoWow?</summary><p>Navigation, the task list and a selected task share one window. The right pane holds separate controls for date, project, description and labels.</p>
+<p><strong>For TodoWow</strong> &nbsp;A detail pane keeps the source list visible while editing. In a snapped window, three columns leave little room for long titles.</p></details>
+</section>
+<section hidden aria-label="Pomodoist">
+<header><h2>Pomodoist</h2><a href="https://github.com/Kabanya/Pomodoist" target="_blank" rel="noreferrer">Source ↗</a></header>
+<div class="views"></div>
+<img src="screens/pomo.webp" alt="Pomodoist · Upcoming">
+<h3>Dark workspace</h3>
+<details><summary>What fits TodoWow?</summary><p>Upcoming work sits under a date strip. Task rows align dates and labels while a separate right pane holds a large focus timer.</p>
+<p><strong>For TodoWow</strong> &nbsp;Compare the dark surfaces and compact rows. A permanent timer would compete with capture and is outside the agreed scope.</p></details>
+</section>
+<section hidden aria-label="Linkwarden">
+<header><h2>Linkwarden</h2><a href="https://github.com/linkwarden/linkwarden" target="_blank" rel="noreferrer">Source ↗</a></header>
+<div class="views"></div>
+<img src="screens/link.png" alt="Linkwarden · Desktop and phone">
+<h3>Saved links</h3>
+<details><summary>What fits TodoWow?</summary><p>Large previews dominate the desktop grid. The phone uses shorter rows with thumbnails and titles.</p>
+<p><strong>For TodoWow</strong> &nbsp;For private Stash cleanout, start with compact rows so more selections fit. Keep the note readable when a preview is missing. Never fetch a private URL just to fill a tile.</p></details>
+</section>
+</div>
+</article>
+<footer>Public screenshots &nbsp;·&nbsp; Sources open online</footer>
+</main>
+<script>
+function switchView(group, panels) {
+ const controls=group.querySelectorAll("button")
+ controls.forEach((button,index)=>button.addEventListener("click",()=>{
+   controls.forEach(other=>other.setAttribute("aria-pressed",other===button))
+   panels.forEach((panel,i)=>panel.hidden=i!==index)
+ }))
+}
+if(matchMedia("(min-width: 900px)").matches) document.querySelectorAll("details").forEach(note=>note.open=true)
+const products=document.querySelectorAll("section")
+switchView(document.querySelector("nav"), products)
+products.forEach(section=>switchView(section.querySelector(".views"),section.querySelectorAll("img")))
+</script></html>
