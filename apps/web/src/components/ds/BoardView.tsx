@@ -26,7 +26,7 @@ import {
 } from "@todowow/shared";
 import { Badge } from "@/components/reui/badge";
 import { useIconReducedMotion } from "@/components/icons";
-import { cn } from "@/lib/utils";
+import { cn, formatCivilDateLabel } from "@/lib/utils";
 import { AnimatedNumber, AnimatedNumberGroup } from "./AnimatedNumber";
 import { EmptyState } from "./EmptyState";
 import { TreeConnectorRails } from "./TreeConnectors";
@@ -105,27 +105,6 @@ function getSafePrivateUrls(rawUrls: string[] | undefined): string[] {
     if (url) safe.push(url);
   }
   return safe;
-}
-
-function civilDateToLocalNoon(dateStr: string): Date {
-  const [year, month, day] = dateStr.split("-").map(Number);
-  return new Date(year, month - 1, day, 12, 0, 0);
-}
-
-function formatCivilDateLabel(
-  dateStr: string,
-  todayStr: string,
-  tomorrowStr: string,
-): string {
-  if (dateStr === todayStr) return "Today";
-  if (dateStr === tomorrowStr) return "Tomorrow";
-  const date = civilDateToLocalNoon(dateStr);
-  const sameYear = dateStr.slice(0, 4) === todayStr.slice(0, 4);
-  return new Intl.DateTimeFormat("en-US", {
-    day: "numeric",
-    month: "short",
-    ...(sameYear ? {} : { year: "numeric" }),
-  }).format(date);
 }
 
 function countDirectChildren(node: BoardCardNode): { done: number; total: number } {

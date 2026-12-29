@@ -305,7 +305,7 @@ export function ResponsiveDialog({
             data-mode="dialog"
             ref={setPanelNode}
             className={cn(
-              "fixed top-1/2 left-1/2 z-50 flex max-h-[88dvh] w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-xl border border-border bg-card text-card-foreground shadow-xl outline-none",
+              "fixed top-1/2 left-1/2 z-50 flex max-h-[88dvh] w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-xl border border-border bg-card text-card-foreground shadow-xl focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
               !reduce &&
                 "transition-[transform,opacity] duration-200 ease-[var(--ease-out)] data-starting-style:scale-[0.96] data-starting-style:opacity-0 data-ending-style:scale-[0.96] data-ending-style:opacity-0",
               className,
@@ -335,7 +335,7 @@ export function ResponsiveDialog({
               {children}
             </div>
             {footer && (
-              <div className="flex shrink-0 flex-col-reverse gap-2 border-t border-border bg-muted/40 px-5 py-3.5 sm:flex-row sm:justify-end">
+              <div className="mx-5 flex shrink-0 flex-col-reverse gap-2 border-t border-border py-3.5 sm:flex-row sm:justify-end">
                 {footer}
               </div>
             )}
@@ -344,7 +344,7 @@ export function ResponsiveDialog({
           <DialogPrimitive.Popup
             data-slot="responsive-dialog-sheet"
             data-mode="sheet"
-            className="fixed inset-x-0 bottom-0 z-50 flex justify-center outline-none pointer-events-none"
+            className="fixed inset-x-0 bottom-0 z-50 flex justify-center focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring pointer-events-none"
           >
             <motion.div
               ref={setPanelNode}

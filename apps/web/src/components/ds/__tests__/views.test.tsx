@@ -375,6 +375,7 @@ describe("CalendarView", () => {
   const allDayTask = makeWorkspaceTask({
     id: "cal-allday",
     title: "Renew domain registration",
+    deadlineDate: "2027-01-02",
     dueDate: "2026-12-29",
     dueTime: null,
     durationMinutes: 20,
@@ -412,6 +413,8 @@ describe("CalendarView", () => {
     expect(screen.getByText("10:00 to 10:45")).toBeInTheDocument();
     expect(screen.getByText("Architecture review")).toBeInTheDocument();
     expect(screen.getByText("Renew domain registration")).toBeInTheDocument();
+    expect(screen.getByText("Deadline Jan 2, 2027")).toBeInTheDocument();
+    expect(screen.getByText("Deadline Dec 31")).toBeInTheDocument();
 
     const rangeGroup = screen.getByRole("group", { name: "Calendar range" });
     await user.click(within(rangeGroup).getByRole("button", { name: "week" }));

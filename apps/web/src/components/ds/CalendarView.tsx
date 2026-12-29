@@ -36,7 +36,7 @@ import {
   TimePickerPanel,
 } from "@/components/reui/time-picker";
 import { useIconReducedMotion } from "@/components/icons";
-import { cn } from "@/lib/utils";
+import { civilDateToLocalNoon, cn, formatCivilDateLabel } from "@/lib/utils";
 import { AnimatedNumber } from "./AnimatedNumber";
 import { AdaptiveSelect, ResponsiveDialog } from "./ResponsiveDialog";
 import {
@@ -97,11 +97,6 @@ const PRIORITY_STYLES: Record<Priority, string> = {
 
 function pad2(value: number): string {
   return String(value).padStart(2, "0");
-}
-
-function civilDateToLocalNoon(dateStr: string): Date {
-  const [year, month, day] = dateStr.split("-").map(Number);
-  return new Date(year, month - 1, day, 12, 0, 0);
 }
 
 function localDateToCivil(date: Date): string {
@@ -210,6 +205,7 @@ export function CalendarView({
   className,
 }: CalendarViewProps) {
   const reduced = useIconReducedMotion();
+  const tomorrowStr = addCivilDays(todayStr, 1);
   const safeAnchor = validCivilDate(anchorDate) ? anchorDate : todayStr;
   const [dateDirection, setDateDirection] = useState(1);
   const [trayOpen, setTrayOpen] = useState(true);
@@ -711,7 +707,7 @@ export function CalendarView({
                           {entry.task.deadlineDate && (
                             <span className="inline-flex items-start gap-1 rounded-sm bg-accent px-1.5 py-0.5 text-xs tabular-nums text-accent-foreground">
                               <Flag className="my-[1px] size-3 shrink-0" aria-hidden="true" />
-                              <span>Deadline {entry.task.deadlineDate}</span>
+                              <span>Deadline {formatCivilDateLabel(entry.task.deadlineDate, todayStr, tomorrowStr)}</span>
                             </span>
                           )}
                         </div>
@@ -1180,7 +1176,7 @@ export function CalendarView({
                           {entry.task.deadlineDate && (
                             <span className="inline-flex items-start gap-1 rounded-sm bg-accent px-1.5 py-0.5 tabular-nums text-accent-foreground">
                               <Flag className="my-[1px] size-3 shrink-0" aria-hidden="true" />
-                              <span>Deadline {entry.task.deadlineDate}</span>
+                              <span>Deadline {formatCivilDateLabel(entry.task.deadlineDate, todayStr, tomorrowStr)}</span>
                             </span>
                           )}
                         </div>

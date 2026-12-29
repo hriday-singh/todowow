@@ -23,7 +23,7 @@ import {
 import { Badge } from "@/components/reui/badge";
 import { Button } from "@/components/ui/button";
 import { useIconReducedMotion } from "@/components/icons";
-import { cn } from "@/lib/utils";
+import { cn, formatCivilDateLabel } from "@/lib/utils";
 import { AnimatedNumber } from "./AnimatedNumber";
 import { EmptyState } from "./EmptyState";
 import { ResponsiveDialog } from "./ResponsiveDialog";
@@ -126,27 +126,6 @@ function getSafePrivateUrls(rawUrls: string[] | undefined): string[] {
     if (url) safe.push(url);
   }
   return safe;
-}
-
-function civilDateToLocalNoon(dateStr: string): Date {
-  const [year, month, day] = dateStr.split("-").map(Number);
-  return new Date(year, month - 1, day, 12, 0, 0);
-}
-
-function formatCivilDateLabel(
-  dateStr: string,
-  todayStr: string,
-  tomorrowStr: string,
-): string {
-  if (dateStr === todayStr) return "Today";
-  if (dateStr === tomorrowStr) return "Tomorrow";
-  const date = civilDateToLocalNoon(dateStr);
-  const sameYear = dateStr.slice(0, 4) === todayStr.slice(0, 4);
-  return new Intl.DateTimeFormat("en-US", {
-    day: "numeric",
-    month: "short",
-    ...(sameYear ? {} : { year: "numeric" }),
-  }).format(date);
 }
 
 function formatDueCell(
@@ -639,7 +618,7 @@ export function TableView({
         onOpenChange={setColumnsOpen}
         title="Table columns"
         description="Task title is always shown."
-        detent="auto"
+        detent="content"
         footer={
           <>
             <Button
@@ -696,19 +675,11 @@ export function TableView({
         }}
         title={detailRow?.task.title ?? "Task details"}
         description={detailRow?.projectName}
-        detent="auto"
+        detent="content"
         className="max-w-xl"
         footer={
           detailRow ? (
             <>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => setDetailRowKey(null)}
-                className="min-h-11 sm:min-h-10"
-              >
-                Close
-              </Button>
               <Button
                 type="button"
                 variant="outline"

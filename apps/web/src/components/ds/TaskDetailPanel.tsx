@@ -1448,8 +1448,8 @@ function TaskDetailPanelBody({
 
       {onStartFocus && !task.deleted && !isDeletedConflict && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/25 px-3 py-2">
-          <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
-            <Timer className="size-3.5 shrink-0 text-brand-accent" aria-hidden="true" />
+          <div className="flex min-w-0 items-start gap-2 text-xs text-muted-foreground">
+            <Timer className="mt-px size-3.5 shrink-0 text-brand-accent" aria-hidden="true" />
             <span>Private focus timer</span>
             {(focusSessionCount ?? 0) > 0 && (
               <Badge variant="secondary" size="default" radius="full" className="tabular-nums">
@@ -2089,7 +2089,7 @@ function TaskDetailPanelBody({
           {onCreateSubtask && !isDeletedConflict && (
             currentDepth < MAX_TASK_DEPTH ? (
               <form onSubmit={handleCreateSubtask} noValidate className="space-y-2">
-                <div className="flex flex-col gap-2 sm:flex-row">
+                <div className="flex gap-2">
                   <Input
                     id={subtaskInputId}
                     aria-label="New subtask title"
@@ -2102,7 +2102,7 @@ function TaskDetailPanelBody({
                       setNewSubtaskTitle(event.target.value);
                       if (subtaskError) setSubtaskError(null);
                     }}
-                    className="min-h-11 bg-background"
+                    className="h-11 min-w-0 flex-1 bg-background"
                   />
                   <Button
                     type="submit"
@@ -2110,7 +2110,7 @@ function TaskDetailPanelBody({
                     className="min-h-11 shrink-0 sm:w-auto"
                   >
                     <ReactiveIcon icon={Plus} static className="size-4" />
-                    <span>Add subtask</span>
+                    <span className="max-[400px]:sr-only">Add subtask</span>
                   </Button>
                 </div>
                 {subtaskError && (
