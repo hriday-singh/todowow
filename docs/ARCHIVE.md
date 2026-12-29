@@ -1,5 +1,10 @@
 # Checked planning tasks
 
+- [x] D02a · P0 [AUTO] 29 Dec 2026 · 2e780a2 · [Architecture draft](ARCHITECTURE.md) checked against the agreed access, capture, sync and reminder decisions. D02 approval and all implementation tests remain open.
+
+- [x] D01 / D01e · P0 [TALK] 29 Dec 2026 · 8d11a5a · [Website milestones](RELEASE.md#website-milestones), private URLs, bulk Stash actions and the three-day alert test agreed. Device validation remains open.
+- [x] R04 / R04a · P1 [YOU] and P0 [AUTO] 29 Dec 2026 · 9ab72c9 and 8d11a5a · Owner completed one private review. Verified the [local reference location](../AGENTS.md), file integrity and Git exclusion. Only approved decisions and synthetic tests enter planning.
+
 - [x] D01d · P0 [TALK] 29 Dec 2026 · d03d762 · Confirmed [screenshot and direct capture scope](DECISIONS.md). Checked release criteria against CAP-05, CAP-07, CAP-08, TSK-10 and ORG-04. OCR, Stash screenshot intake and inbound email are deferred.
 
 - [x] D01c · P0 [AUTO] 29 Dec 2026 · 113afff · [Website priorities](RELEASE.md) and defaults. Checked the five additions, 28 original gap IDs and updated coverage scenario.
