@@ -1,5 +1,9 @@
 # Checked tasks
 
+- [x] W01c · P0 [AUTO] 29 Dec 2026 · 1e58892 · [Website Inbox](WEBSITE.md) verified in a production build with two Chrome contexts, 320, 390 and 1440 px widths, light and dark themes, synthetic data and a temporary SQLite file. Covered invitation, sign-in, invalid and empty states, offline save, restored draft, split Undo, private link, mobile completion, cross-tab sign-out, expiry and account switch. A separate check confirmed that a pending split resumes after reload. All 56 tests, lint, typecheck and build passed. Better Design spacing at 390, 1440 and 1728 px had no serious or critical findings after the wrapped icon fix. Kept compact spacing despite moderate gap suggestions. No hardware or release parity claim.
+
+- [x] W01b · P0 [AUTO] 29 Dec 2026 · 106e881 · [Authenticated REST](openapi.yaml) with owner-issued invitations, Better Auth email and password, sign-out, expiry, session isolation and idempotent Inbox retry checked on disposable databases. Real migrations and hosting remain with the owner.
+
 - [x] W01a · P0 [AUTO] 29 Dec 2026 · 3ebfb32 · [Private Inbox storage](ARCHITECTURE.md#w01a-implementation-boundary) verified with two isolated Chrome contexts and disposable SQLite. Covered offline reopen, rollback, lost acknowledgement, server restart, isolation and completion. All 18 tests, typecheck, lint and build passed. No HTTP transport or hardware test.
 
 - [x] D05 · P0 [TALK] 29 Dec 2026 · b876c11, b34780b, fafed04 · Six-component light and dark showcase checked at 320, 390 and 1280 px and [approved by the owner](DECISIONS.md). Includes task and project branch guides. Real phone testing remains in R02.
