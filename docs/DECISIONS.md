@@ -81,4 +81,10 @@
 
 I approve the [database and sync design](ARCHITECTURE.md) and all four recommended defaults. Keep raw Undo text on its originating device through the Undo window. Preserve competing completion and reschedule actions and pause disputed reminders until resolution. Preserve minutes across a skipped hour and show the offset for the first occurrence of a repeated time. Verify off-host snapshots every 30 minutes against the one-hour data-loss limit. Choose the separate destination before installation.
 
+## 2026-12-29 · Visual direction
+
+| Question | Owner decision | Reason |
+| --- | --- | --- |
+| Which product should guide the design? | Use Todoist alone as the visual reference across List, Board, Calendar and Table. Optimize each layout for mobile. | I like the different ways of viewing work and want those views to work well on my phone. Focus and hierarchy are feature ideas, separate from the visual choice. |
+
 TodoWow remains a private quick build with full design review. On 29 December the owner confirmed that implementation waits for the remaining decisions and approvals. The [research review](research/12-planning-review.md) separates proposals from approved scope. See the [release plan](RELEASE.md) for proposed tests and unresolved choices.
