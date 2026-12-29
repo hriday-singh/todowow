@@ -77,4 +77,8 @@
 | Who sees a pasted URL on a shared task? | Keep the URL private until I explicitly share it with the task. Stash candidates, notes and duplicate status always stay private. | Sharing a task alone gives no permission to share a link. |
 | What qualifies PWA reminders? | On a locked Galaxy S23 FE over three days with phone and server online, every scheduled test alert must appear at its due time or within two minutes, with no duplicates. Test outage catch-up separately. | Investigate failures first. If PWA alerts meet this standard, skip further Google Calendar sync work. |
 
+## 2026-12-29 · Architecture approval
+
+I approve the [database and sync design](ARCHITECTURE.md) and all four recommended defaults. Keep raw Undo text on its originating device through the Undo window. Preserve competing completion and reschedule actions and pause disputed reminders until resolution. Preserve minutes across a skipped hour and show the offset for the first occurrence of a repeated time. Verify off-host snapshots every 30 minutes against the one-hour data-loss limit. Choose the separate destination before installation.
+
 TodoWow remains a private quick build with full design review. On 29 December the owner confirmed that implementation waits for the remaining decisions and approvals. The [research review](research/12-planning-review.md) separates proposals from approved scope. See the [release plan](RELEASE.md) for proposed tests and unresolved choices.

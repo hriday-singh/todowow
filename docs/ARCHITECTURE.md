@@ -1,6 +1,6 @@
 # Database and sync proposal
 
-29 December 2026 · D02 · For owner review. No schema, migration, service or UI has been implemented. The [decisions](DECISIONS.md) and [release checks](RELEASE.md) define behavior. The record boundaries, policies and tests below are proposals.
+29 December 2026 · D02 · Approved on 29 December 2026. No schema, migration, service or UI has been implemented. The [decisions](DECISIONS.md) and [release checks](RELEASE.md) define behavior. The owner approved these record boundaries, policies and planned tests.
 
 ## One edit from capture to another device
 
@@ -13,7 +13,7 @@ The website writes to IndexedDB. The PWA later shares the same application rules
 5. Commit before delivery or network calls. The client clears a pending operation only on a durable outcome or authorized discard. A revoked grant always clears affected drafts. Pause for sign-in on expired sessions. Back off transient failures. Keep rejected input available for correction while authorized. An MCP client reports uncertain outcomes and reuses the original ID for retries.
 6. Pull paginated changes after reconnect, on focus and periodically while active. Use an opaque account-bound cursor. Each page checks current access. Advance the local cursor together with the local changes. If it expires, refresh authorized records from a consistent snapshot, retain valid pending edits and reconcile them. Never expose global sequence gaps or the existence of another person's private activity.
 
-## Proposed data boundaries
+## Data boundaries
 
 | Records | Ownership and constraints |
 | --- | --- |
@@ -47,7 +47,7 @@ Discard project-bound raw drafts on revocation. A separately saved personal refe
 ## Scheduling and conflicts
 
 - Deduplicate completion by occurrence as well as operation ID. Two different offline completions of the same occurrence advance a series once. Moving one occurrence preserves the rule. Keep the original month-end day through shorter months. A scheduled weekly repeat and a week-after-completion repeat can have different next dates.
-- Merge unrelated fields. Treat time, zone and the relevant series revision as related. Preserve both competing values, check access again at resolution and detect a third edit. A deletion leaves a recoverable edit only while authorized. For concurrent completion and rescheduling, I recommend holding the disputed occurrence and its future alert until an authorized person chooses.
+- Merge unrelated fields. Treat time, zone and the relevant series revision as related. Preserve both competing values, check access again at resolution and detect a third edit. A deletion leaves a recoverable edit only while authorized. For concurrent completion and rescheduling, hold the disputed occurrence and its future alert until an authorized person chooses.
 - Identify delivery by recipient, device, rule, occurrence or reminder instance, and schedule revision. Recheck eligibility, completion, access and current revision before dispatch. Suppress duplicates on retry and on the receiving device. A push already in transit may arrive stale. Recheck access on open.
 - Run the [Galaxy alert test](RELEASE.md#galaxy-alert-test) against actual display times. Exercise outage recovery separately. Google work stays conditional. Built-in time blocking depends only on task schedules.
 
@@ -63,6 +63,6 @@ Discard project-bound raw drafts on revocation. A separately saved personal refe
 
 ## Approval points
 
-I recommend keeping the original paste only on the originating device through the Undo window, including after saving a split. Keep unsent drafts durable until saved or explicitly discarded, subject to revocation. This limits retention of sensitive URLs. Cross-device Undo would require separate private history. For a completion racing a reschedule, keep both choices and pause disputed alerts until resolution. For time-zone transitions I recommend showing a correction that preserves minutes across a skipped hour and choosing the first occurrence of a repeated time with the offset visible. For recovery, try verified off-host snapshots every 30 minutes and monitor actual restore age. The destination remains open before installation.
+Keep the original paste only on the originating device through the Undo window, including after saving a split. Keep unsent drafts durable until saved or explicitly discarded, subject to revocation. This limits retention of sensitive URLs. Cross-device Undo would require separate private history. For a completion racing a reschedule, keep both choices and pause disputed alerts until resolution. For time-zone transitions show a correction that preserves minutes across a skipped hour and choose the first occurrence of a repeated time with the offset visible. For recovery, use verified off-host snapshots every 30 minutes and monitor actual restore age. The destination remains open before installation.
 
-Review the model and these proposed behaviors before choosing design direction. The [SQLite plan](research/10-server-storage.md) covers host checks and the [sync comparison](research/05-sync-review.md) explains the failure cases behind the protocol.
+The owner approved the model and all four defaults. Design direction is next. The [SQLite plan](research/10-server-storage.md) covers host checks and the [sync comparison](research/05-sync-review.md) explains the failure cases behind the protocol.
