@@ -53,6 +53,7 @@ import {
   ReactiveIcon,
   ReducedMotionPreferenceProvider,
 } from "@/components/icons";
+import { SharedTaskEditor } from "@/components/ds/SharedTaskEditor";
 import { Badge } from "@/components/reui/badge";
 import { cn } from "@/lib/utils";
 import {
@@ -170,6 +171,17 @@ export function DesignSystemShowcase() {
   const [simulateSignInError, setSimulateSignInError] = useState(false);
   const [signInPreviewStatus, setSignInPreviewStatus] = useState<string | null>(null);
   const signInTimerRef = useRef<number | null>(null);
+  const [sharedTitle, setSharedTitle] = useState("");
+  const [sharedEditMode, setSharedEditMode] = useState(false);
+  const [sharedSimulateError, setSharedSimulateError] = useState(false);
+  const [sharedPreviewStatus, setSharedPreviewStatus] = useState<string | null>(null);
+  const [conflictServerTitle, setConflictServerTitle] = useState<string | undefined>(
+    "Finalize synthetic release checklist for Friday",
+  );
+  const [conflictDraft, setConflictDraft] = useState(
+    "Finalize synthetic release checklist before noon",
+  );
+  const [conflictStatus, setConflictStatus] = useState<string | null>(null);
   const [shortDialogOpen, setShortDialogOpen] = useState(false);
   const [tallDialogOpen, setTallDialogOpen] = useState(false);
   const [demoSelectValue, setDemoSelectValue] = useState("label");
@@ -513,6 +525,11 @@ export function DesignSystemShowcase() {
                 dataState={dataState}
                 retrying={retrying}
                 onRetry={handleRetry}
+                onEdit={(task) => {
+                  setSharedEditMode(true);
+                  setSharedTitle(task.title);
+                  document.getElementById("shared-editor-preview")?.scrollIntoView({ block: "center" });
+                }}
                 onToggleComplete={(id) => setTasks((prev) => toggleTaskCompleted(prev, id))}
                 onMoveTask={(id, dir) => setTasks((prev) => moveTaskInList(prev, id, dir))}
                 onStartFocus={(task) => setFocusTaskId(task.id)}
@@ -883,6 +900,150 @@ export function DesignSystemShowcase() {
                     {signInPreviewStatus}
                   </p>
                 )}
+              </div>
+            </div>
+          </section>
+
+          {/* 09 · Shared task editor and conflict resolution */}
+          <section aria-labelledby="sec-shared-editor" className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2
+                id="sec-shared-editor"
+                className="text-lg font-semibold tracking-tight text-foreground"
+              >
+                8. Shared task editor and conflict resolution
+              </h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  aria-pressed={sharedEditMode}
+                  onClick={() => {
+                    const next = !sharedEditMode;
+                    setSharedEditMode(next);
+                    setSharedTitle(next ? "Verify synthetic guest permissions" : "");
+                    setSharedPreviewStatus(null);
+                  }}
+                  className={cn(
+                    "inline-flex min-h-11 sm:min-h-9 items-center rounded-lg border px-3 text-xs font-medium transition-[background-color,transform] duration-150 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
+                    sharedEditMode
+                      ? "border-primary bg-accent text-accent-foreground"
+                      : "border-border bg-background text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground",
+                  )}
+                >
+                  {sharedEditMode ? "Mode: edit title" : "Mode: add task"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSharedTitle((prev) =>
+                      prev
+                        ? `${prev} https://example.test/notes`
+                        : "Review https://example.test/notes before Friday",
+                    )
+                  }
+                  className="inline-flex min-h-11 sm:min-h-9 items-center rounded-lg border border-border bg-background px-3 text-xs font-medium text-muted-foreground transition-[background-color,transform] duration-150 active:scale-[0.97] [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+                >
+                  Insert link sample
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={sharedSimulateError}
+                  onClick={() => setSharedSimulateError((v) => !v)}
+                  className={cn(
+                    "inline-flex min-h-11 sm:min-h-9 items-center rounded-lg border px-3 text-xs font-medium transition-[background-color,transform] duration-150 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
+                    sharedSimulateError
+                      ? "border-destructive/40 bg-destructive/10 text-destructive dark:border-destructive/40 dark:bg-destructive/15"
+                      : "border-border bg-background text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground",
+                  )}
+                >
+                  {sharedSimulateError ? "Error simulation: ON" : "Simulate save error"}
+                </button>
+              </div>
+            </div>
+
+            <div className="grid gap-4 lg:grid-cols-2 lg:items-start">
+              <div id="shared-editor-preview" className="min-w-0 space-y-2">
+                <SharedTaskEditor
+                  value={sharedTitle}
+                  onChange={(next) => {
+                    setSharedTitle(next);
+                    if (sharedPreviewStatus) setSharedPreviewStatus(null);
+                  }}
+                  onSave={() => {
+                    const trimmed = sharedTitle.trim();
+                    setSharedPreviewStatus(
+                      sharedEditMode
+                        ? `Updated synthetic title to "${trimmed}".`
+                        : `Added synthetic shared task "${trimmed}".`,
+                    );
+                    if (!sharedEditMode) setSharedTitle("");
+                  }}
+                  onCancel={
+                    sharedEditMode
+                      ? () => {
+                          setSharedEditMode(false);
+                          setSharedTitle("");
+                          setSharedPreviewStatus("Cancelled edit.");
+                        }
+                      : undefined
+                  }
+                  busy={false}
+                  error={
+                    sharedSimulateError
+                      ? "Could not save this shared title. Your draft is still here."
+                      : undefined
+                  }
+                />
+                {sharedPreviewStatus && (
+                  <p role="status" className="text-xs font-medium text-success [overflow-wrap:anywhere]">
+                    {sharedPreviewStatus}
+                  </p>
+                )}
+              </div>
+
+              <div className="min-w-0 space-y-2">
+                <SharedTaskEditor
+                  value={conflictDraft}
+                  onChange={(next) => {
+                    setConflictDraft(next);
+                    if (conflictStatus) setConflictStatus(null);
+                  }}
+                  currentTitle={conflictServerTitle}
+                  onSave={() => {
+                    const chosen = conflictDraft.trim();
+                    setConflictServerTitle(undefined);
+                    setConflictStatus(`Kept local version: "${chosen}".`);
+                  }}
+                  onCancel={() => {
+                    const kept = conflictServerTitle ?? conflictDraft;
+                    setConflictDraft(kept);
+                    setConflictServerTitle(undefined);
+                    setConflictStatus(`Kept server version: "${kept}".`);
+                  }}
+                  busy={false}
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  {conflictStatus ? (
+                    <p role="status" className="text-xs font-medium text-success [overflow-wrap:anywhere]">
+                      {conflictStatus}
+                    </p>
+                  ) : (
+                    <span className="text-xs text-muted-foreground">
+                      Synthetic conflict preview.
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConflictServerTitle("Finalize synthetic release checklist for Friday");
+                      setConflictDraft("Finalize synthetic release checklist before noon");
+                      setConflictStatus(null);
+                    }}
+                    className="inline-flex min-h-11 sm:min-h-8 items-center rounded-md border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+                  >
+                    Reset conflict
+                  </button>
+                </div>
               </div>
             </div>
           </section>

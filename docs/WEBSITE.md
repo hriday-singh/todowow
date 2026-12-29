@@ -1,6 +1,6 @@
 # Local website setup
 
-Use Node 24 and pnpm. Work from apps/web. No migration runs on startup. The owner applies [001](../apps/web/migrations/001-private-inbox.sql), [002](../apps/web/migrations/002-auth.sql) and [003](../apps/web/migrations/003-private-links.sql) in order to a local SQLite file outside the checkout. Use a fresh disposable database for development. Never put an account database in a public directory.
+Use Node 24 and pnpm. Work from apps/web. No migration runs on startup. The owner applies [001](../apps/web/migrations/001-private-inbox.sql), [002](../apps/web/migrations/002-auth.sql) and [003](../apps/web/migrations/003-private-links.sql), then [004](../apps/web/migrations/004-projects.sql) to a local SQLite file outside the checkout. Use a fresh disposable database for development. Never put an account database in a public directory.
 
 Copy [.env.example](../apps/web/.env.example) to .env.local. Set the absolute database path, the exact site origin without a trailing slash and a unique random secret. Use HTTPS outside loopback. Run `pnpm dev` locally. The showcase remains at /design-system.
 
@@ -11,5 +11,18 @@ For a self-contained check run `pnpm build` followed by `pnpm test:website` from
 From the host terminal run `node --env-file=.env.local scripts/invite.mjs person@example.test` with the intended email. The command prints a private one-use URL. Deliver it privately to that person. A replacement invalidates the previous link for that email. The link expires after 24 hours. It carries the token in the fragment so normal HTTP requests do not put it in access logs. Never paste the URL into tickets, screenshots or Git. The invitee enters the invited address and chooses their own password. There is no public registration, mail service or automatic project grant.
 
 Authentication uses a fixed Better Auth session lifetime. Sign-out revokes the server session. The browser keeps pending changes and drafts on disk per account and restore generation. Use separate trusted browser profiles on a shared computer. Signing out does not erase the local database. A fresh page needs a server session check before showing private data.
+
+## Restricted projects
+
+Migration 004 adds projects, current grants, shared tasks and operation receipts. It leaves the personal Inbox untouched. Project setup runs on the host for this milestone. Both accounts need to have accepted their account invitations first. From apps/web with a disposable, migrated database configured, use synthetic addresses as below.
+
+```powershell
+$project = node --env-file=.env.local scripts/project.mjs create "Studio" owner@example.test
+node --env-file=.env.local scripts/project.mjs grant $project member@example.test
+```
+
+Select Studio in the project switcher. The selected project's members see saved titles and completions. Enter inserts a newline. Save with the button or Ctrl/Cmd+Enter. Link text stays in the local draft until removed. Use the personal Inbox for private link capture. A pending task must finish syncing before another rename. Conflicts show the server title alongside the local draft.
+
+To remove that member run `node --env-file=.env.local scripts/project.mjs revoke $project member@example.test`. Removal blocks server access immediately. The removed member loses local project data and unsent edits when access is checked again. A new grant starts fresh. This does not change the account or its other projects. The project owner cannot be removed with this command.
 
 See the [REST contract](openapi.yaml). The service uses database-backed per-minute limits shared across this small installation. It does not trust client forwarding headers. Before real users, test limits behind the home proxy and settle account recovery, retention, export, device cleanup, backups and restore reconciliation. Do not enable live use yet.

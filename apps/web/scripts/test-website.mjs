@@ -52,12 +52,174 @@ async function enroll(page, address) {
   assert.equal(page.url(), origin + "/");
 }
 
+async function checkProjects(owner, member) {
+  const other = "other@example.test";
+  const cli = (...args) => execFileSync(process.execPath, ["scripts/project.mjs", ...args], { env, encoding: "utf8" }).trim();
+  const projectId = cli("create", "Studio", email);
+  cli("create", "Planning", other);
+  const grantId = cli("grant", projectId, other);
+  const choose = async (page, name) => {
+    await button(page, "Switch project").click();
+    await page.getByRole("radio", { name: new RegExp(name) }).click();
+    await page.getByRole("heading", { name, exact: true }).waitFor();
+    await synced(page);
+  };
+  const newTask = page => page.getByLabel("New task", { exact: true });
+  const edit = async (page, before, after) => {
+    await button(page, "Edit " + before).click();
+    await page.getByLabel("Task title", { exact: true }).fill(after);
+    await button(page, "Save changes").click();
+    await button(page, "Edit " + after).waitFor();
+  };
+  const focus = page => page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  const outsider = await client(1280);
+  await enroll(outsider, "guest@example.test");
+  const call = (page, resource, data) => page.evaluate(async ({ resource, data }) => {
+    const response = await fetch("/api/projects/" + resource, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(data),
+    });
+    return { status: response.status, body: await response.json() };
+  }, { resource, data });
+  const account = page => page.evaluate(async () => (await fetch("/api/inbox/scope")).json());
+  const stranger = await account(outsider);
+  assert.deepEqual((await call(outsider, "grants", { scope: stranger, after: null })).body.projects, []);
+  assert.equal((await call(outsider, "tasks", { scope: { ...stranger, grantId, projectId }, after: null })).status, 403);
+  await owner.reload();
+  await choose(owner, "Studio");
+  await owner.getByText("No open tasks").waitFor();
+  await newTask(owner).fill("Reviewhttps://example.test/private?x=2");
+  await owner.getByText(/Links stay private/).waitFor();
+  assert(await button(owner, "Add task").isDisabled());
+  await newTask(owner).fill("");
+  await newTask(owner).pressSequentially("Outline", { delay: 5 });
+  assert.equal(await newTask(owner).inputValue(), "Outline");
+  assert.deepEqual((await owner.getByRole("alert").allTextContents()).filter(text => text.trim()), []);
+  await button(owner, "Add task").click();
+  await button(owner, "Edit Outline").waitFor();
+  await synced(owner);
+  assert.deepEqual((await owner.getByRole("alert").allTextContents()).filter(text => text.trim()), []);
+  await member.reload();
+  await submit(member, other, "Sign in");
+  await member.getByLabel("Task capture").fill("Personal notes");
+  await choose(member, "Planning");
+  await newTask(member).fill("Unrelated draft");
+  await choose(member, "Studio");
+  await button(member, "Edit Outline").waitFor();
+  assert.equal(await member.getByRole("link").count(), 0);
+  await fits(member);
+  const attempts = [];
+  const operations = "**/api/projects/operations";
+  await member.route(operations, async route => {
+    attempts.push(route.request().postDataJSON().operation.id);
+    if (attempts.length === 1) {
+      const committed = await route.fetch();
+      assert.equal(committed.status(), 200);
+      return route.abort("failed");
+    }
+    return route.continue();
+  });
+  await edit(member, "Outline", "Phone revision");
+  await synced(member);
+  await member.unroute(operations);
+  assert.equal(attempts.length, 2);
+  assert.equal(attempts[0], attempts[1]);
+  assert.equal(db.prepare("SELECT version FROM project_tasks WHERE project_id = ?").get(projectId).version, 2);
+  console.log("PASS lost acknowledgement retried with one title change");
+  await focus(owner);
+  await button(owner, "Edit Phone revision").waitFor();
+  await fits(owner);
+  console.log("PASS shared edit, audience restriction, link boundary and outsider isolation");
+
+  await member.context().setOffline(true);
+  await edit(member, "Phone revision", "Local title");
+  await member.getByText(/Saved on this device/).waitFor();
+  await edit(owner, "Phone revision", "Desktop title");
+  await synced(owner);
+  await member.context().setOffline(false);
+  await button(member, "Use my version").waitFor();
+  assert.equal(await member.getByLabel("Task title", { exact: true }).inputValue(), "Local title");
+  await member.getByText("Desktop title", { exact: true }).first().waitFor();
+  await fits(member);
+  await member.context().setOffline(true);
+  await edit(owner, "Desktop title", "Third title");
+  await synced(owner);
+  await button(member, "Use my version").click();
+  await member.context().setOffline(false);
+  await member.getByText("Third title", { exact: true }).first().waitFor();
+  await button(member, "Use my version").click();
+  await synced(member);
+  await focus(owner);
+  await button(owner, "Edit Local title").waitFor();
+  console.log("PASS local and server conflict, third edit and explicit resolution");
+
+  const oldScope = { ...await account(member), grantId, projectId };
+  const receipt = db.prepare("SELECT request FROM project_receipts WHERE grant_id = ? LIMIT 1").get(grantId);
+  await member.context().setOffline(true);
+  await edit(member, "Local title", "Discard this edit");
+  await newTask(member).fill("Private discarded draft");
+  const sent = [];
+  member.on("request", req => {
+    if (req.url().endsWith("/api/projects/operations")) sent.push(req.postData());
+  });
+  cli("revoke", projectId, other);
+  assert.notEqual(cli("grant", projectId, other), grantId);
+  await member.context().setOffline(false);
+  await member.getByRole("heading", { name: "Inbox", exact: true }).waitFor();
+  assert.equal(await member.getByLabel("Task capture").inputValue(), "Personal notes");
+  assert.deepEqual(sent, []);
+  assert.equal((await call(member, "operations", { scope: oldScope, operation: JSON.parse(receipt.request) })).status, 403);
+  await choose(member, "Planning");
+  assert.equal(await newTask(member).inputValue(), "Unrelated draft");
+  await choose(member, "Studio");
+  assert.equal(await newTask(member).inputValue(), "");
+  await button(member, "Edit Local title").waitFor();
+  assert.equal(await member.evaluate(async scope => {
+    const name = "todowow:projects:" + JSON.stringify([scope.ownerId, scope.generation]);
+    const db = await new Promise(resolve => {
+      const req = indexedDB.open(name);
+      req.onsuccess = () => resolve(req.result);
+    });
+    const req = db.transaction("projects").objectStore("projects").get(scope.grantId);
+    const removed = await new Promise(resolve => { req.onsuccess = () => resolve(!req.result); });
+    db.close();
+    return removed;
+  }, oldScope), true);
+  await member.getByRole("checkbox", { name: /Mark Local title/ }).click();
+  await synced(member);
+  await focus(owner);
+  await owner.getByText("No open tasks").waitFor();
+  // Remove access after page one is authorized, before the browser asks for page two.
+  const insert = db.prepare("INSERT INTO project_tasks (project_id,id,title) VALUES (?,?,?)");
+  for (let i = 0; i < 51; i++) insert.run(projectId, crypto.randomUUID(), "Page item " + i);
+  let removed = false;
+  await member.route("**/api/projects/tasks", async route => {
+    const request = route.request().postDataJSON();
+    if (request.scope.projectId !== projectId || removed) return route.continue();
+    const page = await route.fetch();
+    assert.equal((await page.json()).more, true);
+    cli("revoke", projectId, other);
+    removed = true;
+    await route.fulfill({ response: page });
+  });
+  await focus(member);
+  await member.getByRole("heading", { name: "Inbox", exact: true }).waitFor();
+  assert.equal(removed, true);
+  await member.unroute("**/api/projects/tasks");
+  assert.equal(await member.getByText(/Page item/).count(), 0);
+  await button(member, "Switch project").click();
+  await member.getByRole("radio", { name: /Planning/ }).waitFor();
+  assert.equal(await member.getByRole("radio", { name: /Studio/ }).count(), 0);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM project_receipts WHERE request LIKE '%Discard%'").get().n, 0);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM inbox_private_links").get().n, 1);
+  console.log("PASS revocation, fresh grant, stale receipt denial, project purge, unrelated data and completion");
+}
+
 async function fits(page) {
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 }
 
 try {
-  for (const migration of ["001-private-inbox", "002-auth", "003-private-links"]) {
+  for (const migration of ["001-private-inbox", "002-auth", "003-private-links", "004-projects"]) {
     db.exec(readFileSync("migrations/" + migration + ".sql", "utf8"));
   }
   server = spawn(process.execPath, ["node_modules/next/dist/bin/next", "start", "-H", "127.0.0.1", "-p", String(port)],
@@ -145,8 +307,9 @@ try {
   await button(desktop, "Sign in").waitFor();
   await submit(desktop, email, "Sign in");
   assert.equal(await editor.inputValue(), "Original owner draft");
-  assert.deepEqual(errors, []);
   console.log("PASS phone completion, desktop sync, sign-out, expiry and draft isolation");
+  await checkProjects(desktop, phone);
+  assert.deepEqual(errors, []);
 } finally {
   await browser?.close();
   if (server && server.exitCode === null) {

@@ -39,6 +39,7 @@ export interface TaskTreeProps {
   onToggleComplete: (taskId: string) => void;
   onMoveTask?: (taskId: string, direction: "up" | "down") => void;
   onStartFocus?: (task: ShowcaseTask) => void;
+  onEdit?: (task: ShowcaseTask) => void;
   onCreateFirstTask?: () => void;
   onRetry?: () => void;
   retrying?: boolean;
@@ -147,6 +148,7 @@ function TaskRowNode({
   onFocusBranch,
   onOpenActions,
   onStartFocus,
+  onEdit,
 }: {
   task: ShowcaseTask;
   depth: number;
@@ -162,6 +164,7 @@ function TaskRowNode({
   onFocusBranch: (id: string) => void;
   onOpenActions: (task: ShowcaseTask, index: number, siblingCount: number) => void;
   onStartFocus?: (task: ShowcaseTask) => void;
+  onEdit?: (task: ShowcaseTask) => void;
 }) {
   const reduced = useIconReducedMotion();
   const hasSubtasks = task.subtasks.length > 0;
@@ -320,7 +323,7 @@ function TaskRowNode({
                 </AnimatedNumberGroup>
               )}
               {task.shared && (
-                <span className="inline-flex items-center gap-1">
+                <span className="inline-flex min-w-0 items-center gap-1 [overflow-wrap:anywhere]">
                   <Users className="size-3 shrink-0" aria-hidden="true" />
                   {task.assigneeName ?? task.projectName}
                 </span>
@@ -386,6 +389,15 @@ function TaskRowNode({
             )}
           </div>
 
+          {onEdit && (
+            <button
+              type="button"
+              aria-label={`Edit ${task.title}`}
+              onClick={() => onEdit(task)}
+              className="min-h-11 self-center rounded-md px-3 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
+            >Edit</button>
+          )}
+
           {/* Row action menu trigger (non-drag reorder + focus timer) */}
           {hasRowActions && (
             <button
@@ -428,6 +440,7 @@ function TaskRowNode({
                 onFocusBranch={onFocusBranch}
                 onOpenActions={onOpenActions}
                 onStartFocus={onStartFocus}
+                onEdit={onEdit}
               />
             ))}
           </motion.ul>
@@ -449,6 +462,7 @@ export function TaskTree({
   onToggleComplete,
   onMoveTask,
   onStartFocus,
+  onEdit,
   onCreateFirstTask,
   onRetry,
   retrying = false,
@@ -634,6 +648,7 @@ export function TaskTree({
                     setActionTarget({ task: target, index: idx, siblingCount: count })
                   }
                   onStartFocus={onStartFocus}
+                  onEdit={onEdit}
                 />
               ))}
             </ul>

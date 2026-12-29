@@ -124,6 +124,106 @@ paths:
                         completed: { type: boolean }
                         privateUrls: { $ref: '#/components/schemas/PrivateLinks' }
         default: { $ref: '#/components/responses/Error' }
+  /api/projects/grants:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [scope, after]
+              properties:
+                scope: { $ref: '#/components/schemas/Scope' }
+                after: { type: [string, 'null'], format: uuid }
+      responses:
+        '200':
+          description: Ordered by project ID. Pass the last ID as after to fetch the next page.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [projects, more]
+                properties:
+                  more: { type: boolean }
+                  projects:
+                    type: array
+                    maxItems: 50
+                    items: { $ref: '#/components/schemas/ProjectGrant' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/projects/tasks:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [scope, after]
+              properties:
+                scope: { $ref: '#/components/schemas/ProjectScope' }
+                after: { type: [string, 'null'], format: uuid }
+      responses:
+        '200':
+          description: Ordered by task ID. Pass the last ID as after to fetch the next page.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tasks, more]
+                properties:
+                  more: { type: boolean }
+                  tasks:
+                    type: array
+                    maxItems: 50
+                    items: { $ref: '#/components/schemas/ProjectTask' }
+        '403': { $ref: '#/components/responses/Revoked' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/projects/operations:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [scope, operation]
+              properties:
+                scope: { $ref: '#/components/schemas/ProjectScope' }
+                operation:
+                  type: object
+                  additionalProperties: false
+                  required: [id, taskId, kind]
+                  properties:
+                    id: { type: string, format: uuid }
+                    taskId: { type: string, format: uuid }
+                    kind: { enum: [create, rename, complete] }
+                    title: { $ref: '#/components/schemas/SharedTitle' }
+                    baseVersion: { type: integer, minimum: 1 }
+                  oneOf:
+                    - properties: { kind: { const: create } }
+                      required: [title]
+                      maxProperties: 4
+                    - properties: { kind: { const: rename } }
+                      required: [title, baseVersion]
+                    - properties: { kind: { const: complete } }
+                      maxProperties: 3
+      responses:
+        '200':
+          description: A title conflict preserves the current server value. Resolve with a new operation against its version.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [receipt, outcome]
+                properties:
+                  receipt: { type: string, format: uuid }
+                  outcome: { enum: [applied, conflict] }
+        '403': { $ref: '#/components/responses/Revoked' }
+        default: { $ref: '#/components/responses/Error' }
 components:
   securitySchemes:
     session:
@@ -132,6 +232,35 @@ components:
       name: better-auth.session_token
       description: Better Auth adds the __Secure- prefix on HTTPS. Same-origin JSON POSTs require Origin.
   schemas:
+    ProjectScope:
+      type: object
+      additionalProperties: false
+      required: [ownerId, generation, projectId, grantId]
+      properties:
+        ownerId: { type: string }
+        generation: { type: string }
+        projectId: { type: string, format: uuid }
+        grantId: { type: string, format: uuid }
+    ProjectGrant:
+      type: object
+      required: [projectId, grantId, name]
+      properties:
+        projectId: { type: string, format: uuid }
+        grantId: { type: string, format: uuid }
+        name: { type: string, maxLength: 120 }
+    SharedTitle:
+      type: string
+      minLength: 1
+      maxLength: 4096
+      description: Nonblank shared text, no link publication. Length counted in UTF-16 code units.
+    ProjectTask:
+      type: object
+      required: [id, title, version, completed]
+      properties:
+        id: { type: string, format: uuid }
+        title: { $ref: '#/components/schemas/SharedTitle' }
+        version: { type: integer, minimum: 1 }
+        completed: { type: boolean }
     Scope:
       type: object
       additionalProperties: false
@@ -152,5 +281,15 @@ components:
         email: { type: string, format: email, maxLength: 254 }
         password: { type: string, minLength: 8, maxLength: 128, writeOnly: true }
   responses:
+    Revoked:
+      description: Only an explicit revoked response authorizes discarding this grant's local data.
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - type: 'null'
+              - type: object
+                required: [error]
+                properties: { error: { const: revoked } }
     Error:
       description: Invalid input (400/413/415), sign in again (401/403), reconcile (409), or retry later (429/5xx).

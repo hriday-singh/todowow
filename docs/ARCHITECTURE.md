@@ -18,6 +18,12 @@ The personal Inbox stores private URLs in a separate owner-bound table. They als
 
 The [browser journey](../apps/web/scripts/test-website.mjs) uses a production build with a temporary loopback server and database. It exercises the real sign-in and Inbox endpoints. The earlier bridge is confined to the storage test.
 
+## W01d restricted project boundary
+
+The [host command](../apps/web/scripts/project.mjs) provisions an explicit editor grant for each existing account, including the owner. Authorization relies on the session and current database grant, never the project ID alone. [Project reads and writes](../apps/web/src/server/projects.ts) check scope, restore generation and membership in the same transaction as each page, operation or replay. Receipts are private to the actor and bind the request to that specific membership period. Project tasks have no access path to Inbox receipts, links or Stash.
+
+The [browser](../apps/web/src/lib/projects.ts) keeps separate IndexedDB records by grant inside an account and generation. It refreshes all grant pages before replay, deletes obsolete records with their drafts and queued writes, and notifies other tabs. A grant revoked during sync also drops its cache. Network or session failures alone never authorize deletion. A new page needs a connection. Full snapshots use 50-row pages, not an incremental feed yet. The UI handles one-way completion independently from title versions. A conflicting rename leaves the server title unchanged, records the attempted operation and restores the local text in the originating browser for a fresh choice. Cross-device conflict history and project administration screens remain future work.
+
 ## One edit from capture to another device
 
 The website writes to IndexedDB. The PWA later shares the same application rules. A Windows client can implement the same protocol over local storage. One Node service owns the persistent home SQLite database and attachment store. The website and local MCP launchers go through the same authenticated REST operations. Use invite-only email and password with Better Auth. Keep user state on disk.
