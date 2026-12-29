@@ -29,7 +29,7 @@
 
 | Question | Owner decision | Effect |
 | --- | --- | --- |
-| What counts toward 90%? | Measure the whole active product, including extra platforms. I declined separate personal and team targets. | Include platform gaps even when I have no plans to use those devices. The Windows-only desktop plan still stands. |
+| What counts toward 90%? | Keep 90% as a long-term goal across the whole active product, including extra platforms. See how much we can deliver in the website first. I declined separate personal and team targets. | Include platform gaps even when I have no plans to use those devices. The Windows-only desktop plan still stands. |
 | Where will agents run first? | Local Codex, Antigravity and Claude clients. | Give all three a local launcher. Keep the previously approved actions and project permissions. |
 | When do team features ship? | I want the full team workspace in the first website release. I declined the smaller sharing-first release. | Include discovery, permissions, workload and reporting in the release checks. |
 | What happens after access is revoked? | Clear shared edits on reconnect. No export. | Discard unsent work for the revoked project and remove cached shared data. Protect unrelated work. |
@@ -48,5 +48,20 @@
 | Which stack should the proposal use? | I like Next.js, React, TypeScript, Node, REST with OpenAPI and IndexedDB. I prefer SQLite unless PostgreSQL is needed for performance. | Use SQLite on local persistent storage. Leave the existing host PostgreSQL service untouched. Measure contention before reconsidering. |
 | How much server work can I lose? | Up to one hour after disk failure. | Verify recovery from a separate device. Check the age of the data that can actually be restored. |
 | How should people sign in? | Invite-only email and password with Better Auth. | Keep Google Calendar access optional and independent from login. |
+
+## 2026-12-29 · First website priorities
+
+| Question | Owner decision | Effect |
+| --- | --- | --- |
+| What stays outside this private app? | No billing, subscriptions, commercial plans or public projects. | Retain invitation-based sharing, team-visible projects and the full team workspace. Keep excluded features in both parity totals. |
+| What about AI and screenshots? | I want to save screenshots. No built-in AI integrations. Consider OCR later for specific uses. | Save the image independently of text extraction. Keep existing external MCP clients and Wispr Flow text input. No OCR provider selected. |
+| When should we build a browser extension? | Revisit it after the main product works, if it proves useful. | No extension commitment for the initial website. |
+| How should repeats behave? | Advance a given occurrence once across devices. Keep the original month-end day and use the last valid day in shorter months. Move only this occurrence by default. | January 31 goes to February 28 in 2027, then March 31. Offer a separate action to change future dates. |
+| What if an offline edit meets a deletion? | Keep the edit recoverable for a user who still has access. Do not automatically restore the task. | A revoked user still loses the affected draft on reconnect without export. |
+| What if MCP cannot reach home? | Say the service is unavailable. Leave offline agent queuing for later. | Never claim the agent saved something it could not confirm. Ordinary local client edits still work offline. |
+| How large can an attachment be? | Start at 25 MB per file and keep the limit configurable. | Check both sides of the limit and preserve the rest of the draft on failure. |
+| What if I delete a linked Google block? | Unlink it and keep the task. | Avoid recreating the deleted block on the next sync. |
+| What appears on the lock screen? | Use generic text by default. Let me opt in to task titles. | Keep private details out of default TodoWow notifications. Other calendar apps have their own settings. |
+| Which additions do I want? | Include daily capacity, private Ideas in use, overdue review, project aliases and repository binding in first-web planning. | These five additions help with everyday use. Track them separately from the [reference product](PARITY.md). |
 
 TodoWow remains a private quick build with full design review. On 29 December the owner confirmed that implementation waits for the remaining decisions and approvals. The [research review](research/12-planning-review.md) separates proposals from approved scope. See the [release plan](RELEASE.md) for proposed tests and unresolved choices.

@@ -10,7 +10,7 @@ Google Calendar replaces Outlook in the first release. Use one account, the same
 
 - Proposed default for the first test is timed personal tasks with a duration and a generic event title. Avoid exporting private notes, links, participants or shared task details. Add assigned shared work only with an explicit sharing policy.
 - Link each occurrence to one event with a [stable Google-compatible ID](https://developers.google.com/workspace/calendar/api/guides/create-events). An ambiguous create failure must reconcile to the same block. Keep its latest synchronized values and revision. Ignore echoes of our writes. Only time and duration flow back. Preserve deadlines and ordinary meetings.
-- On concurrent changes to the same time, retain both and ask an authorized user to resolve. On removal of a linked event, propose unlinking and retaining the task. Never create tasks from unrelated events. On disconnect clean up only identified app-created blocks if requested. If access is already lost, warn about any remaining copies.
+- On concurrent changes to the same time, retain both and ask an authorized user to resolve. On removal of a linked event, unlink it and retain the task as approved. Do not recreate the block automatically. Never create tasks from unrelated events. On disconnect clean up only identified app-created blocks if requested. If access is already lost, warn about any remaining copies.
 - Follow [incremental sync](https://developers.google.com/workspace/calendar/api/guides/sync) per calendar. Finish all pages before advancing the token. On HTTP 410 rebuild the affected provider cache, preserving TodoWow tasks, unsent changes and event mappings for reconciliation. A partial fetch cannot establish deletion.
 
 ## Phone behavior

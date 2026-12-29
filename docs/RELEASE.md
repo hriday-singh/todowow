@@ -4,20 +4,20 @@
 
 ## How to measure 90%
 
-Count every active product area, including other platforms. Report both [coverage measures](PARITY.md) together. The targets are **225 of 249 outcomes** and **103 of 114 original rows**. The original proposal targeted or adapted 86, leaving at least 17 more to plan. No implementation has been scored. The website must include the full team workspace even if other features could raise the total faster.
+Count every active product area, including other platforms. Report both [coverage measures](PARITY.md) together. The long-term targets are **225 of 249 outcomes** and **103 of 114 original rows**. Report actual first-website coverage even if it falls short. The original proposal targeted or adapted 86, leaving at least 17 more to plan. No implementation has been scored. The website must include the full team workspace even if other features could raise the total faster.
 
-Keep the six retired rows for migration context. Preserve all 28 original gaps below. The grouping is a planning proposal. It grants no credit or permission to expand platforms, buy services or send data elsewhere.
+Keep the six retired rows for migration context. Preserve all 28 original gaps below. The table distinguishes owner exclusions from work still under consideration. It grants no credit or permission to expand platforms, buy services or send data elsewhere.
 
 | Original gaps | What to do with them |
 | --- | --- |
 | COL-16 | Include project health and workload in web release one. Show the local reasons and workload breakdown. |
-| CAP-07, CAP-08, PLT-10, EXP-01, EXP-03, EXT-02 | Evaluate email capture, importers, automation, separate windows and browser capture against actual habits. Google Calendar alone covers neither email workflow. |
-| PLT-05, PLT-06, EXP-04 | Assess assisted capture and filtering separately. Keep task data local unless the owner selects a provider. |
-| ADM-01, ADM-02, ADM-03, EXP-02, EXP-05, EXT-01, CMP-01, INT-01 | Keep billing, discovery by company domain, plan changes, public projects, experiments, extensions, chat and integration breadth visible. Workspace browsing does not provide domain discovery. |
+| CAP-07, CAP-08, PLT-10, EXP-01, EXP-03, EXT-02 | Revisit browser extensions later if useful. Track email forwarding separately from ordinary Quick Add. Importers, automation and extra windows remain candidates. |
+| PLT-05, PLT-06, EXP-04 | No built-in AI integration. Save screenshots independently and consider OCR later. Ordinary attachments earn no extraction credit. |
+| ADM-01, ADM-02, ADM-03, EXP-02, EXP-05, EXT-01, CMP-01, INT-01 | Exclude billing, commercial plans and public projects (ADM-01, ADM-03, EXP-02). Keep domain discovery, experiments, extensions, chat and integration coverage visible. |
 | REM-03, REM-04, NAT-04, NAT-05, NAT-07, NAT-08, NAT-09 | Require evidence on the named platform. Standard Web Push cannot stand in for an urgent alarm, geofencing, widgets or a watch client. |
 | PLT-03, PLT-04, NAT-03 | Recording and in-app voice capture remain outside the build by owner choice. Keep these misses in the total. |
 
-Only 11 misses fit in the original count. Leaving out the last two groups would use ten. Omitting billing and plan gating as well would cap the result at **102 of 114**, even with everything else passing. Those exclusions remain undecided except for recording and voice capture.
+Only 11 misses fit in the original count. Recording, built-in voice capture, billing, plan transitions and public projects already account for six rows and ten outcomes. If the seven native and reminder gaps also stay open, at most **101 of 114 rows and 222 of 249 outcomes** can pass, even before considering AI features, Outlook or other gaps. The [earlier scenarios](research/12-planning-review.md) document the assumptions used before this decision.
 
 Score the independent outcomes and the strict rows using the versioned coverage register. For example, test Outlook and Google separately (REM-06), MCP and CLI separately (PLT-12), and session revocation separately from independent compliance evidence (ADM-04). Record the build, platform, test and result for each pass. Partial, untested and deferred work earns no full-row credit. Keep TodoWow-specific requirements such as Stash out of the numerator.
 
@@ -42,6 +42,26 @@ Use synthetic accounts for an admin, member, project guest and outsider. Give th
 When two clients edit different independent fields, merge them. For competing values on one field preserve both and let an authorized user resolve them. Test a third edit during resolution and revocation before the choice is saved.
 
 A disconnected device cannot learn of a new revocation until it reconnects. The server must block access immediately. On reconnect verify current rights before replay or export. Preserve unrelated projects and personal edits. Test removal followed by re-invitation while still offline, so the old grant cannot revive.
+
+## Additional website checks
+
+The owner selected these five additions for the first website plan. Use synthetic examples and confirm milestone order after the walkthrough.
+
+| Addition | Proposed acceptance check |
+| --- | --- |
+| Daily capacity | Four estimated hours and three unestimated tasks appear separately. A hidden task cannot change the total. |
+| Ideas in use | Find five references with active tasks among fifty private saves. A teammate who sees a linked task learns nothing about the reference, its notes or duplicate status. |
+| Overdue review | Preview changes for one task, a selection or all eligible tasks. Keep deadlines fixed, default to one occurrence and skip items that lost access before saving. |
+| Project aliases | Resolve a personal nickname in dictated text. If two projects match, require a choice. Check current access before sharing any text. |
+| Repository binding | Explicitly bind a local checkout to a project. Test two projects with identical names, a rename and a revoked grant. Return a usable project link and keep the local path private. |
+
+## Behavior checks agreed on 29 December
+
+- Complete one occurrence on two offline devices. Advance the series once. Test January 31, February 28 and March 31 in 2027, and February 29 in 2028. Moving one occurrence must leave the rule intact unless the user edits the series.
+- Delete a task while another client edits it offline. Offer the still-authorized editor recovery without automatically restoring the task. Repeat after revocation and verify the draft is purged without export.
+- Start at a configurable 25 MB per file. Check at and over the limit, interrupted upload, retry and loss of access. Preserve the draft after failure. Save screenshots without requiring OCR.
+- Simulate the home service being unreachable during an MCP write. Report the failure or uncertain outcome clearly, keep local client edits working and avoid a second offline queue.
+- Delete a linked Google block. Retain the task, unlink the block and verify another sync does not recreate it. Verify generic lock-screen text by default and an explicit opt-in to titles for TodoWow notifications.
 
 ## Other required checks
 

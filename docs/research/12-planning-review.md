@@ -2,6 +2,8 @@
 
 29 December 2026 · Planning review of the saved [Codex research](README.md) and [Antigravity reports](07-comparison.md). The [owner decisions](../DECISIONS.md) take precedence. No account observations belong here.
 
+**Update after owner review, 29 December.** The [release plan](../RELEASE.md) now records the long-term target, exclusions, five first-web additions and accepted behavior. The scenarios and options below preserve the earlier comparison. The owner is handling R04 separately.
+
 ## The 90% target has very little room for platform gaps
 
 Codex wrote 108 checks. Antigravity grouped the product into 114 active rows and six retired rows. The [cross-reference](08-parity-review.md) maps the overlap. Its 82 targets and four adaptations describe intent. Neither study tested a TodoWow build. The [register](../PARITY.md) requires **103 rows and 225 independent outcomes**, allowing 11 row misses and 24 outcome misses. All 114 rows and 249 outcomes remain untested.
@@ -53,14 +55,14 @@ The [Codex options](04-options.md) and [Antigravity alternatives](antigravity/07
 4. **Design approvals.** After architecture review, compare about ten real product screens using the saved references. The owner chooses a direction, then a ready-made system from live previews using Stash, the local ready-made systems report and Better Design, then five or six finished components. Review the responsive light and dark showcase before pages. Existing reference lists provide candidates only. No implementation is authorized here.
 5. **Delivery.** Website first, including the complete restricted-by-default team workspace. Installed Chrome PWA second, with offline relaunch, sharing and S23 FE alert checks. Windows 11 Home Rust app third. Benchmark the shared UI and capture window before choosing whether to keep one warm. [Windows comparison](antigravity/08-rust.md) and [benchmark plan](04-options.md) contain targets only.
 
-### Open choices to bring to D01 and D02
+### Remaining choices for D01 and D02
 
 | Topic | Suggested starting point | Consequence to weigh |
 | --- | --- | --- |
-| Repeats and travel | Move one occurrence by default. Preserve month-end anchors, allow explicit zones, show clock corrections, and distinguish skip from completion. | A series edit changes future dates. The studies disagree on how to shift a nonexistent time. A 02:30 local time in a one-hour gap could become 03:00 or 03:30. Decide before saving the rule. |
-| Capture and Undo | Default to a private link capture with an optional task. Suggest explicit splits and guard Undo against changed children. | Cross-device Undo retains original text longer. Decide retention and whether aliases justify storing more private data. |
-| Calendar and alerts | Start with timed personal tasks with durations and generic titles. Unlink a deleted block and retain the task. Try a calendar alert ten minutes before and a PWA alert at start. | Including shared assignments copies details to another system. A stale block may still notify during an outage. Offsets and deletion behavior are proposals. |
-| Conflicting actions | Preserve intent when a deletion meets an edit or completion meets a reschedule. Require current access to recover or resolve. | Automatic resurrection can bring back deliberately removed work. Replaying completion against a new occurrence can skip work. |
-| Outages and files | Keep agent writes online initially and show failures clearly. Test ordinary local edits through restart and upgrade. Choose attachment limits, backup destination and transfer monitoring before installation. | Offline agent writes add another queue. Large files affect local storage and the time needed to produce a verified copy. |
+| Repeats and travel | Single-occurrence moves and month-end anchors are settled. Consider explicit zones, clock corrections and a separate skip action. | A series edit changes future dates. The studies disagree on how to shift a nonexistent time. A 02:30 local time in a one-hour gap could become 03:00 or 03:30. Decide before saving the rule. |
+| Capture and Undo | Default to a private link capture with an optional task. Suggest explicit splits and guard Undo against changed children. | Cross-device Undo retains original text longer. Decide retention. Personal project aliases are included. |
+| Calendar and alerts | Start with timed personal tasks with durations and generic titles. Unlinking on deletion is settled. Try a calendar alert ten minutes before and a PWA alert at start. | Including shared assignments copies details to another system. A stale block may still notify during an outage. Offsets and deletion behavior are proposals. |
+| Conflicting actions | Deletion keeps an authorized edit recoverable. Decide how to handle completion against rescheduling. Require current access to recover or resolve. | Automatic resurrection can bring back deliberately removed work. Replaying completion against a new occurrence can skip work. |
+| Outages and files | Online agent writes and a configurable 25 MB per file are settled. Test ordinary local edits through restart and upgrade. Choose the backup destination and transfer monitoring before installation. | Offline agent writes add another queue. Large files affect local storage and the time needed to produce a verified copy. |
 
 No account, host, phone, export, integration or performance tests were part of this review. The saved research documents describe what to test. The [tracker](../TRACKER.md) records the next approval.
