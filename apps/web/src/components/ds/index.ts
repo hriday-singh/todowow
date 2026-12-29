@@ -19,6 +19,13 @@ export { TaskDetailPanel, type TaskDetailPanelProps } from "./TaskDetailPanel";
 export { ProjectDialog, type ProjectDialogProps } from "./ProjectDialog";
 export { SignInForm, type SignInFormProps } from "./SignInForm";
 export { ViewControls, type ViewControlsProps } from "./ViewControls";
+export { WorkspaceViewBar, type WorkspaceViewBarProps } from "./WorkspaceViewBar";
+export { BoardView, type BoardCardNode, type BoardViewProps } from "./BoardView";
+export {
+  CalendarView,
+  type CalendarTaskItem,
+  type CalendarViewProps,
+} from "./CalendarView";
 export { FocusTimerStrip, type FocusTimerStripProps } from "./FocusTimerStrip";
 export {
   AnimatedClock,

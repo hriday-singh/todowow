@@ -6,6 +6,7 @@ import {
   applyWorkspaceOperation,
   listPersonalLabels,
   listProjectSnapshot,
+  listViewPreferences,
   listWorkspaceGrants,
 } from "./workspace";
 
@@ -81,6 +82,11 @@ export async function workspaceRequest(service: Service, request: Request) {
       const scope = parseAccountScope(rawScope);
       if (!scope || !hasExactKeys(body, ["scope"])) return reply(400);
       return reply(200, listPersonalLabels(db, user, scope));
+    }
+    if (path === "/api/workspace/preferences") {
+      const scope = parseAccountScope(rawScope);
+      if (!scope || !hasExactKeys(body, ["scope"])) return reply(400);
+      return reply(200, listViewPreferences(db, user, scope));
     }
     if (path === "/api/workspace/snapshot") {
       const scope = parseProjectScope(rawScope);

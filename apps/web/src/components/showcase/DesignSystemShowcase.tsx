@@ -175,6 +175,7 @@ const SHOWCASE_NORMAL_TASK: WorkspaceTask = {
   projectId: "ws-inbox",
   sectionId: "ws-sec-1",
   parentId: null,
+  parentVersion: 1,
   sortOrder: 0,
   title: "Review synthetic architecture notes",
   titleVersion: 1,
@@ -223,6 +224,7 @@ const SHOWCASE_LINK_MOVE_TASK: WorkspaceTask = {
   projectId: "ws-inbox",
   sectionId: null,
   parentId: null,
+  parentVersion: 1,
   sortOrder: 1,
   title: "Check https://example.test/notes before sharing",
   titleVersion: 1,
@@ -1350,6 +1352,7 @@ export function DesignSystemShowcase() {
               project={SHOWCASE_WORKSPACE_PROJECTS[0]}
               projects={SHOWCASE_WORKSPACE_PROJECTS}
               sections={SHOWCASE_WORKSPACE_SECTIONS}
+              tasksInProject={[detailTaskState]}
               personalLabels={detailLabels}
               sharedLabels={SHOWCASE_SHARED_LABELS}
               conflict={

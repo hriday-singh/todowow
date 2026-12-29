@@ -683,8 +683,397 @@ async function checkScheduling(owner, member) {
   console.log("PASS C34 completion vs reschedule pauses reminders and restores on resolve");
 }
 
+async function checkViewsAndSubtasks(owner, member) {
+  const other = "other@example.test";
+  const cli = (...args) => execFileSync(process.execPath, ["scripts/project.mjs", ...args], { env, encoding: "utf8" }).trim();
+  const call = (page, resource, data) => page.evaluate(async ({ resource, data }) => {
+    const response = await fetch("/api/workspace/" + resource, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(data),
+    });
+    return { status: response.status, body: await response.json() };
+  }, { resource, data });
+  const account = page => page.evaluate(async () => (await fetch("/api/inbox/scope")).json());
+  const selectDisplayGroup = async (page, labelPattern) => {
+    await button(page, "Display").click();
+    const displayDialog = page.getByRole("dialog", { name: "Display options" });
+    await displayDialog.waitFor();
+    await displayDialog.getByRole("radio", { name: labelPattern }).click();
+    await displayDialog.waitFor({ state: "detached" });
+    await synced(page);
+  };
+  const selectLayoutTab = async (page, name) => {
+    const tab = page.getByRole("tab", { name, exact: true });
+    await tab.click();
+    await page.waitForFunction(label => {
+      const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
+      const target = tabs.find(el => el.textContent?.trim() === label);
+      return target?.getAttribute("aria-selected") === "true";
+    }, name);
+    await synced(page);
+  };
+  const selectCalendarSpan = async (page, span) => {
+    const btn = page.getByRole("group", { name: "Calendar range" }).getByRole("button", { name: new RegExp("^" + span + "$", "i") });
+    await btn.click();
+    assert.equal(await btn.getAttribute("aria-pressed"), "true");
+    await synced(page);
+  };
+
+  const ownerId = db.prepare('SELECT id FROM "user" WHERE email = ?').get(email).id;
+  const ownerInboxId = db.prepare("SELECT id FROM projects WHERE owner_id = ? AND kind = 'inbox'").get(ownerId).id;
+  const today = localIsoDate(0);
+  const blockDeadline = localIsoDate(7);
+
+  const ownerPhone = await client(390);
+  try {
+    await ownerPhone.goto(origin);
+    await submit(ownerPhone, email, "Sign in");
+
+    // 1. Four-level collapsible subtasks + server invariants + 390/320 px phone focused branch.
+    await button(owner, "Add project").click();
+    let dialog = owner.getByRole("dialog", { name: "New project" });
+    await dialog.getByLabel("Project name", { exact: true }).fill("Hierarchy");
+    await dialog.getByRole("button", { name: "Create project", exact: true }).click();
+    await owner.getByRole("heading", { name: "Hierarchy", exact: true }).waitFor();
+    await synced(owner);
+
+    await owner.getByLabel("Task capture").fill("Root goal");
+    await button(owner, "Add task").click();
+    await button(owner, "Edit Root goal").waitFor();
+    await synced(owner);
+
+    await button(owner, "Edit Root goal").click();
+    dialog = owner.getByRole("dialog", { name: "Task details" });
+    await dialog.waitFor();
+    await dialog.getByText("Level 1 of 4", { exact: true }).waitFor();
+    await dialog.getByLabel("New subtask title", { exact: true }).fill("Phase two");
+    await dialog.getByRole("button", { name: "Add subtask", exact: true }).click();
+    await dialog.getByRole("button", { name: "Open subtask Phase two", exact: true }).click();
+
+    await dialog.getByText("Level 2 of 4", { exact: true }).waitFor();
+    await dialog.getByLabel("New subtask title", { exact: true }).fill("Step three");
+    await dialog.getByRole("button", { name: "Add subtask", exact: true }).click();
+    await dialog.getByRole("button", { name: "Open subtask Step three", exact: true }).click();
+
+    await dialog.getByText("Level 3 of 4", { exact: true }).waitFor();
+    await dialog.getByLabel("New subtask title", { exact: true }).fill("Leaf four");
+    await dialog.getByRole("button", { name: "Add subtask", exact: true }).click();
+    await dialog.getByRole("button", { name: "Open subtask Leaf four", exact: true }).click();
+
+    await dialog.getByText("Level 4 of 4", { exact: true }).waitFor();
+    await dialog.getByText("Maximum subtask depth reached (4 levels).", { exact: true }).waitFor();
+    assert.equal(await dialog.getByRole("button", { name: "Add subtask", exact: true }).count(), 0);
+    await dialog.getByRole("button", { name: "Close", exact: true }).click();
+    await dialog.waitFor({ state: "detached" });
+    await synced(owner);
+
+    const hierarchyProjectId = db.prepare("SELECT id FROM projects WHERE owner_id = ? AND name = 'Hierarchy'").get(ownerId).id;
+    const hierarchyGrantId = db.prepare("SELECT grant_id FROM project_grants WHERE project_id = ? AND user_id = ?").get(hierarchyProjectId, ownerId).grant_id;
+    const rootId = db.prepare("SELECT id FROM tasks WHERE project_id = ? AND title = 'Root goal'").get(hierarchyProjectId).id;
+    const stepThreeId = db.prepare("SELECT id FROM tasks WHERE project_id = ? AND title = 'Step three'").get(hierarchyProjectId).id;
+    const leafFourId = db.prepare("SELECT id FROM tasks WHERE project_id = ? AND title = 'Leaf four'").get(hierarchyProjectId).id;
+    const inboxTaskId = db.prepare("SELECT id FROM tasks WHERE project_id = ? AND deleted = 0 LIMIT 1").get(ownerInboxId).id;
+    const hierarchyScope = { ...(await account(owner)), projectId: hierarchyProjectId, grantId: hierarchyGrantId };
+
+    // Server invariants: reject Level 5 child, cross-project parent, and cycle.
+    const depth5Result = await call(owner, "operations", {
+      scope: hierarchyScope,
+      operation: {
+        id: crypto.randomUUID(),
+        kind: "task.create",
+        taskId: crypto.randomUUID(),
+        projectId: hierarchyProjectId,
+        parentId: leafFourId,
+        title: "Illegal level five",
+      },
+    });
+    assert.equal(depth5Result.status, 400);
+
+    const crossProjectResult = await call(owner, "operations", {
+      scope: hierarchyScope,
+      operation: {
+        id: crypto.randomUUID(),
+        kind: "task.update",
+        taskId: rootId,
+        projectId: hierarchyProjectId,
+        parentId: { value: inboxTaskId, baseVersion: 1 },
+      },
+    });
+    assert.equal(crossProjectResult.status, 400);
+
+    const cycleResult = await call(owner, "operations", {
+      scope: hierarchyScope,
+      operation: {
+        id: crypto.randomUUID(),
+        kind: "task.update",
+        taskId: rootId,
+        projectId: hierarchyProjectId,
+        parentId: { value: stepThreeId, baseVersion: 1 },
+      },
+    });
+    assert.equal(cycleResult.status, 400);
+
+    // Desktop List view collapse and expand.
+    await owner.getByRole("button", { name: "Collapse subtasks for Phase two", exact: true }).click();
+    await button(owner, "Edit Step three").waitFor({ state: "detached" });
+    await owner.getByRole("button", { name: "Expand subtasks for Phase two", exact: true }).click();
+    await button(owner, "Edit Step three").waitFor();
+
+    // Phone (390 px and 320 px) focused branch drill-in.
+    await ownerPhone.reload();
+    await selectProject(ownerPhone, "Hierarchy");
+    await fits(ownerPhone);
+    const phaseTwoRow = button(ownerPhone, "Edit Phase two").locator("..");
+    await phaseTwoRow.getByRole("button", { name: "Focus branch", exact: true }).click();
+    const branchNav = ownerPhone.getByRole("navigation", { name: "Focused branch path" });
+    await branchNav.waitFor();
+    await branchNav.getByRole("button", { name: "All tasks", exact: true }).waitFor();
+    await branchNav.getByRole("button", { name: "Phase two", exact: true }).waitFor();
+    await ownerPhone.locator("main").getByText("Level 2 of 4", { exact: true }).first().waitFor();
+    await fits(ownerPhone);
+    await ownerPhone.setViewportSize({ width: 320, height: 700 });
+    await fits(ownerPhone);
+    await ownerPhone.setViewportSize({ width: 390, height: 844 });
+    await branchNav.getByRole("button", { name: "All tasks", exact: true }).click();
+    await button(ownerPhone, "Edit Root goal").waitFor();
+    console.log("PASS 4-level subtasks, depth/cross-project/cycle invariants, collapse and phone focused branch");
+
+    // 2. Live Board + grouping without moving + label privacy + phone swipe & preserved group.
+    const boardTeamId = cli("create", "Board Team", email);
+    cli("grant", boardTeamId, other);
+
+    await owner.reload();
+    await selectProject(owner, "Board Team");
+
+    await owner.getByLabel("New task", { exact: true }).fill("Alpha board");
+    await button(owner, "Add task").click();
+    await button(owner, "Edit Alpha board").waitFor();
+    await synced(owner);
+
+    await button(owner, "Edit Alpha board").click();
+    dialog = owner.getByRole("dialog", { name: "Task details" });
+    await dialog.waitFor();
+    await dialog.getByRole("button", { name: "Priority 1 (highest)", exact: true }).click();
+    await dialog.getByRole("button", { name: "deep-work", exact: true }).click();
+    await dialog.getByLabel("New subtask title", { exact: true }).fill("Subtask card");
+    await dialog.getByRole("button", { name: "Add subtask", exact: true }).click();
+    await dialog.getByRole("button", { name: "Open subtask Subtask card", exact: true }).waitFor();
+    await dialog.getByRole("button", { name: "Save changes", exact: true }).click();
+    await dialog.waitFor({ state: "detached" });
+    await synced(owner);
+
+    await owner.getByLabel("New task", { exact: true }).fill("Beta board");
+    await button(owner, "Add task").click();
+    await button(owner, "Edit Beta board").waitFor();
+    await synced(owner);
+
+    await button(owner, "Add label").click();
+    dialog = owner.getByRole("dialog", { name: "New label" });
+    await dialog.getByLabel("Label name", { exact: true }).fill("board-shared");
+    await dialog.getByRole("radio", { name: /Shared with Board Team/ }).click();
+    await dialog.getByRole("button", { name: "Create label", exact: true }).click();
+    await owner.locator("aside").getByRole("button", { name: /board-shared/ }).waitFor();
+    await synced(owner);
+
+    await button(owner, "Edit Beta board").click();
+    dialog = owner.getByRole("dialog", { name: "Task details" });
+    await dialog.waitFor();
+    await dialog.getByRole("button", { name: "Priority 3 (medium)", exact: true }).click();
+    await dialog.getByRole("button", { name: "board-shared", exact: true }).click();
+    await dialog.getByRole("button", { name: "Save changes", exact: true }).click();
+    await dialog.waitFor({ state: "detached" });
+    await synced(owner);
+
+    const alphaBefore = db.prepare("SELECT project_id FROM tasks WHERE project_id = ? AND title = 'Alpha board'").get(boardTeamId).project_id;
+    const betaBefore = db.prepare("SELECT project_id FROM tasks WHERE project_id = ? AND title = 'Beta board'").get(boardTeamId).project_id;
+    assert.equal(alphaBefore, boardTeamId);
+    assert.equal(betaBefore, boardTeamId);
+
+    await selectLayoutTab(owner, "Board");
+    await selectDisplayGroup(owner, /^Domain label/);
+    await owner.getByRole("region", { name: "deep-work", exact: true }).waitFor();
+    await owner.getByRole("region", { name: "board-shared", exact: true }).waitFor();
+    assert.equal(db.prepare("SELECT project_id FROM tasks WHERE project_id = ? AND title = 'Alpha board'").get(boardTeamId).project_id, alphaBefore);
+    assert.equal(db.prepare("SELECT project_id FROM tasks WHERE project_id = ? AND title = 'Beta board'").get(boardTeamId).project_id, betaBefore);
+
+    // Collaborator sees shared label column but never owner's personal label column.
+    await member.reload();
+    await selectProject(member, "Board Team");
+    await selectLayoutTab(member, "Board");
+    await selectDisplayGroup(member, /^Domain label/);
+    await member.getByRole("region", { name: "board-shared", exact: true }).waitFor();
+    assert.equal(await member.getByText("deep-work").count(), 0);
+    await fits(member);
+
+    // Owner groups by Priority and checks collapsible subtask inside Alpha board card.
+    await selectDisplayGroup(owner, /^Priority/);
+    await owner.getByRole("region", { name: "Priority 1", exact: true }).waitFor();
+    await owner.getByRole("region", { name: "Priority 3", exact: true }).waitFor();
+    await owner.getByRole("button", { name: "Collapse subtasks for Alpha board", exact: true }).click();
+    await button(owner, "Edit Subtask card").waitFor({ state: "detached" });
+    await owner.getByRole("button", { name: "Expand subtasks for Alpha board", exact: true }).click();
+    await button(owner, "Edit Subtask card").waitFor();
+    await fits(owner);
+
+    // Phone (390 px, hasTouch: true) single group counter, horizontal swipe, jump pill persistence.
+    await ownerPhone.reload();
+    await selectProject(ownerPhone, "Board Team");
+    const swipeSurface = ownerPhone.locator(".touch-pan-y");
+    await swipeSurface.waitFor();
+    const waitCounterMatches = (pattern) => ownerPhone.waitForFunction((source) => {
+      const p = document.querySelector(".touch-pan-y p");
+      if (!p) return false;
+      const text = Array.from(p.childNodes).map(node => {
+        if (node.nodeType === Node.ELEMENT_NODE && node.shadowRoot) {
+          return Array.from(node.shadowRoot.querySelectorAll(".digit__num:not([inert])")).map(d => d.textContent).join("");
+        }
+        return node.textContent || "";
+      }).join(" ").replace(/\s+/g, " ").trim();
+      return new RegExp(source).test(text);
+    }, pattern);
+    await waitCounterMatches("^1 of \\d+$");
+    const boardGroupBar = ownerPhone.getByRole("group", { name: "Board groups" });
+    const box = await swipeSurface.boundingBox();
+    assert(box);
+    const cdp = await ownerPhone.context().newCDPSession(ownerPhone);
+    const startX = Math.round(box.x + box.width * 0.8);
+    const endX = Math.round(box.x + box.width * 0.2);
+    const touchY = Math.round(box.y + Math.min(box.height * 0.4, 140));
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [{ x: startX, y: touchY, id: 1 }],
+    });
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchMove",
+      touchPoints: [{ x: Math.round((startX + endX) / 2), y: touchY, id: 1 }],
+    });
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchMove",
+      touchPoints: [{ x: endX, y: touchY, id: 1 }],
+    });
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchEnd",
+      touchPoints: [],
+    });
+    await cdp.detach();
+    await boardGroupBar.getByRole("button").nth(1).and(ownerPhone.locator('[aria-pressed="true"]')).waitFor();
+    await waitCounterMatches("^2 of \\d+$");
+    const priority1Pill = boardGroupBar.getByRole("button", { name: /^Priority 1/ });
+    await priority1Pill.click();
+    assert.equal(await priority1Pill.getAttribute("aria-pressed"), "true");
+    await synced(ownerPhone);
+    await fits(ownerPhone);
+    await ownerPhone.setViewportSize({ width: 320, height: 700 });
+    await fits(ownerPhone);
+    await ownerPhone.setViewportSize({ width: 390, height: 844 });
+    await selectProject(ownerPhone, "Inbox");
+    await selectProject(ownerPhone, "Board Team");
+    await ownerPhone.getByRole("group", { name: "Board groups" }).getByRole("button", { name: /^Priority 1/, pressed: true }).waitFor();
+    console.log("PASS live Board grouping, label privacy, collapsible subtasks, phone swipe and preserved group");
+
+    // 3. Built-in Calendar (Day, Week, Month) + time-blocking over same task records.
+    await selectProject(ownerPhone, "Hierarchy");
+    await selectLayoutTab(ownerPhone, "Calendar");
+    assert.equal(await ownerPhone.getByRole("group", { name: "Calendar range" }).getByRole("button", { name: /^day$/i }).getAttribute("aria-pressed"), "true");
+    await fits(ownerPhone);
+    await ownerPhone.setViewportSize({ width: 320, height: 700 });
+    await fits(ownerPhone);
+    await ownerPhone.setViewportSize({ width: 390, height: 844 });
+    await selectCalendarSpan(ownerPhone, "week");
+    await fits(ownerPhone);
+    await selectCalendarSpan(ownerPhone, "month");
+    await fits(ownerPhone);
+    await selectCalendarSpan(ownerPhone, "day");
+    await fits(ownerPhone);
+
+    await owner.reload();
+    await selectProject(owner, "Hierarchy");
+    assert.equal(await owner.getByRole("tab", { name: "Calendar", exact: true }).getAttribute("aria-selected"), "true");
+    await selectCalendarSpan(owner, "day");
+    await fits(owner);
+    await selectCalendarSpan(owner, "week");
+    await fits(owner);
+    await selectCalendarSpan(owner, "month");
+    await fits(owner);
+    await selectCalendarSpan(owner, "day");
+    await fits(owner);
+
+    const blockMeId = crypto.randomUUID();
+    db.prepare(
+      "INSERT INTO tasks (id, project_id, created_by, title, deadline_date) VALUES (?,?,?,?,?)",
+    ).run(blockMeId, hierarchyProjectId, ownerId, "Block me", blockDeadline);
+    await focus(owner);
+
+    const unscheduledSection = owner.getByRole("region", { name: "Unscheduled tasks" });
+    const blockMeRow = unscheduledSection.locator("li").filter({ hasText: "Block me" });
+    await blockMeRow.waitFor();
+    await blockMeRow.getByRole("button", { name: "Time-block", exact: true }).click();
+    dialog = owner.getByRole("dialog", { name: "Time-block task" });
+    await dialog.waitFor();
+    await dialog.getByText(new RegExp("Existing deadline \\(" + escapeRe(blockDeadline) + "\\) stays unchanged\\.")).waitFor();
+    await dialog.getByRole("button", { name: "10:00", exact: true }).click();
+    await dialog.locator("#timeblock-duration-picker").click();
+    await owner.getByRole("button", { name: "45m", exact: true }).click();
+    await owner.getByRole("button", { name: "Done", exact: true }).click();
+    await dialog.getByRole("button", { name: "Save time block", exact: true }).click();
+    await dialog.waitFor({ state: "detached" });
+    await synced(owner);
+
+    const blockedRow = db.prepare("SELECT id, due_date, due_time, duration_minutes, deadline_date FROM tasks WHERE title = 'Block me' AND project_id = ?").get(hierarchyProjectId);
+    assert.equal(blockedRow.id, blockMeId);
+    assert.equal(blockedRow.due_date, today);
+    assert.equal(blockedRow.due_time, "10:00");
+    assert.equal(blockedRow.duration_minutes, 45);
+    assert.equal(blockedRow.deadline_date, blockDeadline);
+    await owner.getByText("10:00 to 10:45", { exact: true }).waitFor();
+
+    await selectLayoutTab(owner, "List");
+    await button(owner, "Edit Block me").waitFor();
+    await owner.locator("main").getByText(/10:00/).first().waitFor();
+    await owner.locator("main").getByText("45m", { exact: true }).first().waitFor();
+
+    await selectLayoutTab(owner, "Board");
+    const blockMeCard = button(owner, "Edit Block me").locator("..").locator("..");
+    await blockMeCard.waitFor();
+    await blockMeCard.getByText(/10:00/).waitFor();
+    await blockMeCard.getByText("45m", { exact: true }).waitFor();
+    console.log("PASS Calendar Day/Week/Month, phone default Day, time-blocking over same task and deadline preservation");
+
+    // 4. Remembered layout per view + reload persistence.
+    await selectProject(owner, "Board Team");
+    assert.equal(await owner.getByRole("tab", { name: "Board", exact: true }).getAttribute("aria-selected"), "true");
+    await selectDisplayGroup(owner, /^Priority/);
+
+    await selectView(owner, "Today");
+    await selectLayoutTab(owner, "Calendar");
+
+    await selectProject(owner, "Inbox");
+    await selectLayoutTab(owner, "List");
+    await selectDisplayGroup(owner, /^Section/);
+    await synced(owner);
+
+    await owner.reload();
+    await owner.getByRole("heading", { name: "Today", exact: true }).waitFor();
+    await synced(owner);
+    assert.equal(await owner.getByRole("tab", { name: "Calendar", exact: true }).getAttribute("aria-selected"), "true");
+
+    await selectProject(owner, "Board Team");
+    assert.equal(await owner.getByRole("tab", { name: "Board", exact: true }).getAttribute("aria-selected"), "true");
+    await owner.getByText("Grouped by priority", { exact: true }).waitFor();
+
+    await selectProject(owner, "Inbox");
+    assert.equal(await owner.getByRole("tab", { name: "List", exact: true }).getAttribute("aria-selected"), "true");
+    await fits(owner);
+    await noVisibleAlerts(owner);
+    console.log("PASS remembered layout and grouping per view across reload");
+  } finally {
+    await ownerPhone.context().close();
+  }
+}
+
 try {
-  for (const migration of ["001-private-inbox", "002-auth", "003-private-links", "004-projects", "005-workspace", "006-scheduling"]) {
+  for (const migration of ["001-private-inbox", "002-auth", "003-private-links", "004-projects", "005-workspace", "006-scheduling", "007-views-and-subtasks"]) {
     db.exec(readFileSync("migrations/" + migration + ".sql", "utf8"));
   }
   server = spawn(
@@ -796,6 +1185,7 @@ try {
   await checkPersonalWorkspace(desktop);
   await checkProjects(desktop, phone);
   await checkScheduling(desktop, phone);
+  await checkViewsAndSubtasks(desktop, phone);
   assert.deepEqual(errors, []);
 } finally {
   await browser?.close();

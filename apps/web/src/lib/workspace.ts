@@ -1,15 +1,20 @@
 import {
   advanceOccurrence,
+  validBoardGroupKey,
+  validCalendarSpan,
   validCivilDate,
   validDurationMinutes,
+  validGroupByOption,
   validInboxText,
   validLabelColor,
+  validLayoutView,
   validPriority,
   validPrivateUrls,
   validRecurrenceSpec,
   validSharedTitle,
   validTaskReminders,
   validTimeZone,
+  validViewKey,
   validWallTime,
   type InboxScope,
   type ProjectScope,
@@ -25,6 +30,7 @@ import {
   type WorkspaceReceipt,
   type WorkspaceSection,
   type WorkspaceTask,
+  type WorkspaceViewPreference,
 } from "@todowow/shared";
 import { read } from "./inbox";
 
@@ -59,6 +65,7 @@ export interface WorkspaceMetaState {
   personalLabels: WorkspaceLabel[];
   accountPending: WorkspaceOperation[];
   inboxDraft: string;
+  viewPreferences: Record<string, WorkspaceViewPreference>;
 }
 
 export type WorkspaceSyncErrorKind = "session" | "revoked" | "blocked" | "offline";
@@ -79,7 +86,8 @@ export type WorkspaceBroadcastMessage =
 type MetaRow =
   | { key: "personalLabels"; value: WorkspaceLabel[] }
   | { key: "accountPending"; value: WorkspaceOperation[] }
-  | { key: "inboxDraft"; value: string };
+  | { key: "inboxDraft"; value: string }
+  | { key: "viewPreferences"; value: Record<string, WorkspaceViewPreference> };
 
 const PROJECT_KINDS = new Set<WorkspaceProjectKind>(["inbox", "personal", "restricted", "team"]);
 const CONFLICT_FIELDS = new Set<WorkspaceConflictField>([
@@ -87,6 +95,7 @@ const CONFLICT_FIELDS = new Set<WorkspaceConflictField>([
   "description",
   "priority",
   "sectionId",
+  "parentId",
   "completed",
   "schedule",
   "durationMinutes",
@@ -165,6 +174,18 @@ function cloneRecurrence(spec: RecurrenceSpec | null): RecurrenceSpec | null {
   };
 }
 
+function validViewPreference(row: unknown): row is WorkspaceViewPreference {
+  if (!row || typeof row !== "object") return false;
+  const pref = row as Partial<WorkspaceViewPreference>;
+  return (
+    validViewKey(pref.viewKey) &&
+    validLayoutView(pref.layout) &&
+    validGroupByOption(pref.groupBy) &&
+    (pref.calendarSpan === null || validCalendarSpan(pref.calendarSpan)) &&
+    (pref.boardGroupKey === null || validBoardGroupKey(pref.boardGroupKey))
+  );
+}
+
 function validTask(row: unknown, kind: WorkspaceProjectKind): row is WorkspaceTask {
   if (!row || typeof row !== "object") return false;
   const task = row as Partial<WorkspaceTask>;
@@ -177,6 +198,7 @@ function validTask(row: unknown, kind: WorkspaceProjectKind): row is WorkspaceTa
     task.projectId.length > 0 &&
     (task.sectionId === null || typeof task.sectionId === "string") &&
     (task.parentId === null || typeof task.parentId === "string") &&
+    validVersion(task.parentVersion) &&
     typeof task.sortOrder === "number" &&
     Number.isFinite(task.sortOrder) &&
     titleValid &&
@@ -280,6 +302,17 @@ async function fetchPersonalLabels(scope: InboxScope): Promise<WorkspaceLabel[]>
     throw new WorkspaceSyncError("blocked");
   }
   return payload.labels;
+}
+
+async function fetchViewPreferences(scope: InboxScope): Promise<WorkspaceViewPreference[]> {
+  const payload = (await post("preferences", { scope })) as { preferences?: unknown };
+  if (
+    !Array.isArray(payload?.preferences) ||
+    !payload.preferences.every(validViewPreference)
+  ) {
+    throw new WorkspaceSyncError("blocked");
+  }
+  return payload.preferences;
 }
 
 async function fetchSnapshot(scope: ProjectScope, kind: WorkspaceProjectKind) {
@@ -415,6 +448,11 @@ export function mergeConflictDraft(
       draft.sectionBaseVersion = op.sectionId.baseVersion;
       if (rawFields.length === 0) fields.add("sectionId");
     }
+    if (op.parentId !== undefined && (keepAll || fields.has("parentId"))) {
+      draft.localParentId = op.parentId.value;
+      draft.parentBaseVersion = op.parentId.baseVersion;
+      if (rawFields.length === 0) fields.add("parentId");
+    }
     if (
       op.completed !== undefined &&
       (keepAll || fields.has("completed") || fields.has("completed-vs-reschedule"))
@@ -539,6 +577,14 @@ export function buildConflictResolutionOp(
             },
           }
         : {}),
+      ...(merged.localParentId !== undefined
+        ? {
+            parentId: {
+              value: merged.localParentId,
+              baseVersion: serverTask.parentVersion,
+            },
+          }
+        : {}),
       ...(merged.localCompleted !== undefined
         ? {
             completed: {
@@ -657,6 +703,33 @@ export function buildConflictResolutionOp(
   return undefined;
 }
 
+function collectLocalDescendantIds(
+  tasks: Map<string, WorkspaceTask>,
+  rootId: string,
+): Set<string> {
+  const ids = new Set<string>([rootId]);
+  const childrenByParent = new Map<string, string[]>();
+  for (const task of tasks.values()) {
+    if (task.deleted || task.parentId === null) continue;
+    const list = childrenByParent.get(task.parentId);
+    if (list) list.push(task.id);
+    else childrenByParent.set(task.parentId, [task.id]);
+  }
+  const queue = [rootId];
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    const children = childrenByParent.get(current);
+    if (!children) continue;
+    for (const childId of children) {
+      if (!ids.has(childId)) {
+        ids.add(childId);
+        queue.push(childId);
+      }
+    }
+  }
+  return ids;
+}
+
 function projectTaskMap(project: LocalWorkspaceProject): Map<string, WorkspaceTask> {
   const tasks = new Map<string, WorkspaceTask>(
     project.tasks.map(task => [
@@ -673,11 +746,19 @@ function projectTaskMap(project: LocalWorkspaceProject): Map<string, WorkspaceTa
   for (const op of project.pending) {
     if (op.kind === "task.create") {
       const dueDate = op.dueDate ?? null;
+      const parentId = op.parentId ?? null;
+      const sectionId =
+        op.sectionId !== undefined
+          ? op.sectionId
+          : parentId !== null
+            ? (tasks.get(parentId)?.sectionId ?? null)
+            : null;
       tasks.set(op.taskId, {
         id: op.taskId,
         projectId: op.projectId,
-        sectionId: op.sectionId ?? null,
-        parentId: null,
+        sectionId,
+        parentId,
+        parentVersion: 1,
         sortOrder: tasks.size + 1,
         title: op.title,
         titleVersion: 1,
@@ -713,6 +794,7 @@ function projectTaskMap(project: LocalWorkspaceProject): Map<string, WorkspaceTa
       if (op.description !== undefined) task.description = op.description.value;
       if (op.priority !== undefined) task.priority = op.priority.value;
       if (op.sectionId !== undefined) task.sectionId = op.sectionId.value;
+      if (op.parentId !== undefined) task.parentId = op.parentId.value;
       if (op.completed !== undefined) {
         task.completed = op.completed.value;
         task.completedAt = op.completed.value ? (task.completedAt ?? new Date().toISOString()) : null;
@@ -771,10 +853,16 @@ function projectTaskMap(project: LocalWorkspaceProject): Map<string, WorkspaceTa
       for (const id of op.addLabelIds ?? []) next.add(id);
       task.labelIds = [...next];
     } else if (op.kind === "task.move") {
-      if (op.fromProjectId === project.projectId) tasks.delete(op.taskId);
+      if (op.fromProjectId === project.projectId) {
+        for (const id of collectLocalDescendantIds(tasks, op.taskId)) {
+          tasks.delete(id);
+        }
+      }
     } else if (op.kind === "task.delete") {
-      const task = tasks.get(op.taskId);
-      if (task) task.deleted = true;
+      for (const id of collectLocalDescendantIds(tasks, op.taskId)) {
+        const task = tasks.get(id);
+        if (task) task.deleted = true;
+      }
     }
   }
   return tasks;
@@ -824,6 +912,46 @@ function getPendingPersonalLabelIds(ops: WorkspaceOperation[]): Set<string> {
   return ids;
 }
 
+function getPendingViewPreferenceKeys(ops: WorkspaceOperation[]): Set<string> {
+  const keys = new Set<string>();
+  for (const op of ops) {
+    if (op.kind === "view.setPreference") keys.add(op.viewKey);
+  }
+  return keys;
+}
+
+function purgeProjectViewPreferences(
+  meta: WorkspaceMetaState,
+  project: LocalWorkspaceProject,
+): boolean {
+  const keysToRemove = new Set<string>([`project:${project.projectId}`]);
+  for (const label of project.labels) {
+    if (label.projectId === project.projectId) {
+      keysToRemove.add(`label:${label.id}`);
+    }
+  }
+  let changed = false;
+  let nextPrefs = meta.viewPreferences;
+  for (const viewKey of keysToRemove) {
+    if (viewKey in nextPrefs) {
+      if (nextPrefs === meta.viewPreferences) nextPrefs = { ...meta.viewPreferences };
+      delete nextPrefs[viewKey];
+      changed = true;
+    }
+  }
+  if (changed) {
+    meta.viewPreferences = nextPrefs;
+  }
+  const nextPending = meta.accountPending.filter(
+    op => !(op.kind === "view.setPreference" && keysToRemove.has(op.viewKey)),
+  );
+  if (nextPending.length !== meta.accountPending.length) {
+    meta.accountPending = nextPending;
+    changed = true;
+  }
+  return changed;
+}
+
 function referencesAnyLabel(op: WorkspaceOperation, labelIds: Set<string>): boolean {
   if (labelIds.size === 0) return false;
   if (op.kind === "task.create" && op.labelIds?.some(id => labelIds.has(id))) return true;
@@ -859,6 +987,7 @@ function projectOpMatchesProject(op: WorkspaceOperation, projectId: string): boo
   if (op.kind === "task.move") return op.fromProjectId === projectId;
   if (op.kind === "label.update") return true;
   if (op.kind === "label.create") return op.projectId === projectId;
+  if (op.kind === "view.setPreference") return false;
   return op.projectId === projectId;
 }
 
@@ -928,6 +1057,7 @@ export async function openWorkspace(scope: InboxScope) {
       personalLabels: [],
       accountPending: [],
       inboxDraft: "",
+      viewPreferences: {},
     };
     for (const row of rows) {
       if (row.key === "personalLabels" && Array.isArray(row.value)) {
@@ -936,6 +1066,13 @@ export async function openWorkspace(scope: InboxScope) {
         state.accountPending = row.value;
       } else if (row.key === "inboxDraft" && typeof row.value === "string") {
         state.inboxDraft = row.value;
+      } else if (
+        row.key === "viewPreferences" &&
+        row.value &&
+        typeof row.value === "object" &&
+        !Array.isArray(row.value)
+      ) {
+        state.viewPreferences = row.value;
       }
     }
     return state;
@@ -945,6 +1082,7 @@ export async function openWorkspace(scope: InboxScope) {
     await read(metaStore.put({ key: "personalLabels", value: state.personalLabels } satisfies MetaRow));
     await read(metaStore.put({ key: "accountPending", value: state.accountPending } satisfies MetaRow));
     await read(metaStore.put({ key: "inboxDraft", value: state.inboxDraft } satisfies MetaRow));
+    await read(metaStore.put({ key: "viewPreferences", value: state.viewPreferences } satisfies MetaRow));
   }
 
   async function getState(): Promise<{ projects: LocalWorkspaceProject[]; meta: WorkspaceMetaState }> {
@@ -1013,6 +1151,39 @@ export async function openWorkspace(scope: InboxScope) {
     return result;
   }
 
+  async function enqueueViewPreference(
+    pref: WorkspaceViewPreference,
+  ): Promise<WorkspaceMetaState> {
+    if (!validViewPreference(pref)) {
+      throw new Error("Invalid view preference.");
+    }
+    const op: WorkspaceOperation = {
+      id: crypto.randomUUID(),
+      kind: "view.setPreference",
+      viewKey: pref.viewKey,
+      layout: pref.layout,
+      groupBy: pref.groupBy,
+      calendarSpan: pref.calendarSpan,
+      boardGroupKey: pref.boardGroupKey,
+    };
+    const nextMeta = await transaction(["meta"], "readwrite", async tx => {
+      const metaStore = tx.objectStore("meta");
+      const meta = await readMetaFromTx(metaStore);
+      const filtered = meta.accountPending.filter(
+        existing => !(existing.kind === "view.setPreference" && existing.viewKey === pref.viewKey),
+      );
+      meta.accountPending = [...filtered, op];
+      meta.viewPreferences = {
+        ...meta.viewPreferences,
+        [pref.viewKey]: { ...pref },
+      };
+      await writeMetaToTx(metaStore, meta);
+      return meta;
+    });
+    broadcast({ type: "changed" });
+    return nextMeta;
+  }
+
   async function enqueueProjectOp(
     grantId: string,
     op: WorkspaceOperation,
@@ -1025,30 +1196,38 @@ export async function openWorkspace(scope: InboxScope) {
       let destination: LocalWorkspaceProject | undefined;
       if (op.kind === "task.move") {
         const currentTasks = projectTaskMap(source);
-        const movingTask = currentTasks.get(op.taskId);
+        const movingIds = collectLocalDescendantIds(currentTasks, op.taskId);
+        const movingTasks = [...movingIds]
+          .map(id => currentTasks.get(id))
+          .filter((task): task is WorkspaceTask => task !== undefined && !task.deleted);
+        const movingOpenCount = movingTasks.filter(task => !task.completed).length;
         source.pending = [...source.pending, op];
-        if (movingTask && !movingTask.completed && !movingTask.deleted && source.openTaskCount > 0) {
-          source.openTaskCount -= 1;
-        }
+        source.openTaskCount = Math.max(0, source.openTaskCount - movingOpenCount);
         if (op.toGrantId !== grantId) {
           const target = (await read(projectsStore.get(op.toGrantId))) as
             | LocalWorkspaceProject
             | undefined;
-          if (target && movingTask) {
-            const movedTask: WorkspaceTask = {
-              ...movingTask,
-              projectId: op.toProjectId,
-              sectionId: op.toSectionId ?? null,
-            };
-            const existingIdx = target.tasks.findIndex(task => task.id === movingTask.id);
-            if (existingIdx >= 0) {
-              target.tasks = target.tasks.map((task, idx) => (idx === existingIdx ? movedTask : task));
-            } else {
-              target.tasks = [...target.tasks, movedTask];
+          if (target && movingTasks.length > 0) {
+            const targetSectionId = op.toSectionId ?? null;
+            const nextTargetTasks = [...target.tasks];
+            const indexById = new Map(nextTargetTasks.map((task, idx) => [task.id, idx]));
+            for (const movingTask of movingTasks) {
+              const movedTask: WorkspaceTask = {
+                ...movingTask,
+                projectId: op.toProjectId,
+                sectionId: targetSectionId,
+                parentId: movingTask.id === op.taskId ? null : movingTask.parentId,
+              };
+              const existingIdx = indexById.get(movingTask.id);
+              if (existingIdx !== undefined) {
+                nextTargetTasks[existingIdx] = movedTask;
+              } else {
+                indexById.set(movingTask.id, nextTargetTasks.length);
+                nextTargetTasks.push(movedTask);
+              }
             }
-            if (!movingTask.completed && !movingTask.deleted) {
-              target.openTaskCount += 1;
-            }
+            target.tasks = nextTargetTasks;
+            target.openTaskCount += movingOpenCount;
             await read(projectsStore.put(target));
             destination = target;
           }
@@ -1225,22 +1404,34 @@ export async function openWorkspace(scope: InboxScope) {
   async function reconcileGrants(): Promise<{
     projects: LocalWorkspaceProject[];
     personalLabels: WorkspaceLabel[];
+    viewPreferences: Record<string, WorkspaceViewPreference>;
     removed: string[];
   }> {
     const grants = await fetchGrants(scope);
     return transaction(["projects", "meta"], "readwrite", async tx => {
       const projectsStore = tx.objectStore("projects");
-      const meta = await readMetaFromTx(tx.objectStore("meta"));
+      const metaStore = tx.objectStore("meta");
+      const meta = await readMetaFromTx(metaStore);
       const pendingCreateGrantIds = getPendingCreateGrantIds(meta.accountPending);
       const allowed = new Set(grants.map(grant => grant.grantId));
       const removed: string[] = [];
+      let metaChanged = false;
       const keys = await read(projectsStore.getAllKeys());
       for (const rawKey of keys) {
         const key = String(rawKey);
         if (!allowed.has(key) && !pendingCreateGrantIds.has(key)) {
+          const revoked = (await read(projectsStore.get(rawKey))) as
+            | LocalWorkspaceProject
+            | undefined;
+          if (revoked && purgeProjectViewPreferences(meta, revoked)) {
+            metaChanged = true;
+          }
           await read(projectsStore.delete(rawKey));
           removed.push(key);
         }
+      }
+      if (metaChanged) {
+        await writeMetaToTx(metaStore, meta);
       }
       for (const grant of grants) {
         const existing = (await read(projectsStore.get(grant.grantId))) as
@@ -1264,16 +1455,30 @@ export async function openWorkspace(scope: InboxScope) {
       return {
         projects: sortWorkspaceProjects(allProjects),
         personalLabels: meta.personalLabels,
+        viewPreferences: meta.viewPreferences,
         removed,
       };
     });
   }
 
-  async function removeRevokedGrant(grantId: string) {
-    await transaction(["projects"], "readwrite", async tx => {
-      await read(tx.objectStore("projects").delete(grantId));
+  async function removeRevokedGrant(
+    grantId: string,
+  ): Promise<Record<string, WorkspaceViewPreference>> {
+    const nextViewPreferences = await transaction(["projects", "meta"], "readwrite", async tx => {
+      const projectsStore = tx.objectStore("projects");
+      const metaStore = tx.objectStore("meta");
+      const revoked = (await read(projectsStore.get(grantId))) as
+        | LocalWorkspaceProject
+        | undefined;
+      const meta = await readMetaFromTx(metaStore);
+      if (revoked && purgeProjectViewPreferences(meta, revoked)) {
+        await writeMetaToTx(metaStore, meta);
+      }
+      await read(projectsStore.delete(grantId));
+      return meta.viewPreferences;
     });
     broadcast({ type: "revoked", grantIds: [grantId] });
+    return nextViewPreferences;
   }
 
   async function refreshProject(
@@ -1346,7 +1551,11 @@ export async function openWorkspace(scope: InboxScope) {
 
   async function sync(
     selectedView: WorkspaceView,
-    display: (projects: LocalWorkspaceProject[], personalLabels: WorkspaceLabel[]) => void,
+    display: (
+      projects: LocalWorkspaceProject[],
+      personalLabels: WorkspaceLabel[],
+      viewPreferences: Record<string, WorkspaceViewPreference>,
+    ) => void,
     active: () => boolean,
   ): Promise<void> {
     await withLock(async () => {
@@ -1362,7 +1571,8 @@ export async function openWorkspace(scope: InboxScope) {
 
       let currentProjects = reconciled.projects;
       let currentLabels = reconciled.personalLabels;
-      display(currentProjects, currentLabels);
+      let currentViewPreferences = reconciled.viewPreferences;
+      display(currentProjects, currentLabels, currentViewPreferences);
 
       let failure: unknown;
 
@@ -1424,6 +1634,31 @@ export async function openWorkspace(scope: InboxScope) {
 
       if (!active()) return;
 
+      try {
+        const freshPreferences = await fetchViewPreferences(scope);
+        const savedMeta = await updateMeta(meta => {
+          const pendingViewKeys = getPendingViewPreferenceKeys(meta.accountPending);
+          const next: Record<string, WorkspaceViewPreference> = {};
+          for (const pref of freshPreferences) {
+            if (!pendingViewKeys.has(pref.viewKey)) {
+              next[pref.viewKey] = pref;
+            }
+          }
+          for (const viewKey of pendingViewKeys) {
+            if (meta.viewPreferences[viewKey]) {
+              next[viewKey] = meta.viewPreferences[viewKey];
+            }
+          }
+          meta.viewPreferences = next;
+        });
+        currentViewPreferences = savedMeta.viewPreferences;
+      } catch (error) {
+        if (error instanceof WorkspaceSyncError && error.message === "session") throw error;
+        failure ??= error;
+      }
+
+      if (!active()) return;
+
       // 4. Refresh relevant projects and flush pending project operations.
       const latestState = await getState();
       currentProjects = latestState.projects;
@@ -1464,10 +1699,10 @@ export async function openWorkspace(scope: InboxScope) {
             }
           } catch (error) {
             if (error instanceof WorkspaceSyncError && error.message === "revoked") {
-              await removeRevokedGrant(project.grantId);
+              currentViewPreferences = await removeRevokedGrant(project.grantId);
               removedSet.add(project.grantId);
               currentProjects = currentProjects.filter(row => !removedSet.has(row.grantId));
-              if (active()) display(currentProjects, currentLabels);
+              if (active()) display(currentProjects, currentLabels, currentViewPreferences);
             } else if (error instanceof WorkspaceSyncError && error.message === "session") {
               throw error;
             } else {
@@ -1487,7 +1722,13 @@ export async function openWorkspace(scope: InboxScope) {
 
       if (active()) {
         const finalState = await getState();
-        if (active()) display(finalState.projects, finalState.meta.personalLabels);
+        if (active()) {
+          display(
+            finalState.projects,
+            finalState.meta.personalLabels,
+            finalState.meta.viewPreferences,
+          );
+        }
       }
 
       if (failure) throw failure;
@@ -1500,6 +1741,7 @@ export async function openWorkspace(scope: InboxScope) {
     updateProject,
     updateMeta,
     enqueueAccountOp,
+    enqueueViewPreference,
     enqueueProjectOp,
     captureInbox,
     sync,

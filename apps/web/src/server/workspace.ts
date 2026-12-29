@@ -5,13 +5,18 @@ import {
   MAX_PROJECT_DEPTH,
   MAX_PROJECT_NAME_LENGTH,
   MAX_SECTION_NAME_LENGTH,
+  MAX_TASK_DEPTH,
   advanceOccurrence,
   computeReminderFireTimes,
+  validBoardGroupKey,
+  validCalendarSpan,
   validCivilDate,
   validDescription,
   validDurationMinutes,
+  validGroupByOption,
   validInboxText,
   validLabelColor,
+  validLayoutView,
   validPlainName,
   validPriority,
   validPrivateUrls,
@@ -19,6 +24,7 @@ import {
   validSharedTitle,
   validTaskReminders,
   validTimeZone,
+  validViewKey,
   validWallTime,
   type InboxScope,
   type LabelColor,
@@ -37,6 +43,7 @@ import {
   type WorkspaceSection,
   type WorkspaceSnapshotPage,
   type WorkspaceTask,
+  type WorkspaceViewPreference,
 } from "@todowow/shared";
 
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
@@ -463,7 +470,7 @@ function parseOperation(input: unknown): WorkspaceOperation {
 
     case "task.create": {
       if (!hasOnlyKeys(input, [
-        "id", "kind", "taskId", "projectId", "sectionId",
+        "id", "kind", "taskId", "projectId", "sectionId", "parentId",
         "title", "description", "priority", "labelIds", "privateUrls",
         "dueDate", "dueTime", "dueTz", "durationMinutes", "deadlineDate",
         "recurrence", "reminders",
@@ -487,6 +494,10 @@ function parseOperation(input: unknown): WorkspaceOperation {
       if (Object.hasOwn(input, "sectionId")) {
         if (input.sectionId !== null && !isUuid(input.sectionId)) throw new Error("Invalid");
         op.sectionId = input.sectionId;
+      }
+      if (Object.hasOwn(input, "parentId")) {
+        if (input.parentId !== null && !isUuid(input.parentId)) throw new Error("Invalid");
+        op.parentId = input.parentId;
       }
       if (Object.hasOwn(input, "description")) {
         if (!validDescription(input.description, true)) throw new Error("Invalid");
@@ -545,7 +556,7 @@ function parseOperation(input: unknown): WorkspaceOperation {
     case "task.update": {
       if (!hasOnlyKeys(input, [
         "id", "kind", "taskId", "projectId",
-        "title", "description", "priority", "sectionId", "completed",
+        "title", "description", "priority", "sectionId", "parentId", "completed",
         "schedule", "durationMinutes", "deadlineDate", "reminders",
         "expectedScheduleVersion", "expectedCompletedVersion", "clearRemindersPaused",
       ])) {
@@ -581,6 +592,13 @@ function parseOperation(input: unknown): WorkspaceOperation {
       if (Object.hasOwn(input, "sectionId")) {
         op.sectionId = parseVersionedField(
           input.sectionId,
+          (value): value is string | null => value === null || isUuid(value),
+        );
+        changed = true;
+      }
+      if (Object.hasOwn(input, "parentId")) {
+        op.parentId = parseVersionedField(
+          input.parentId,
           (value): value is string | null => value === null || isUuid(value),
         );
         changed = true;
@@ -728,6 +746,30 @@ function parseOperation(input: unknown): WorkspaceOperation {
       }
       if (!isUuid(input.taskId) || !isUuid(input.projectId)) throw new Error("Invalid");
       return { id, kind, taskId: input.taskId, projectId: input.projectId };
+    }
+
+    case "view.setPreference": {
+      if (!hasExactKeys(input, ["id", "kind", "viewKey", "layout", "groupBy", "calendarSpan", "boardGroupKey"])) {
+        throw new Error("Invalid");
+      }
+      if (
+        !validViewKey(input.viewKey) ||
+        !validLayoutView(input.layout) ||
+        !validGroupByOption(input.groupBy) ||
+        !(input.calendarSpan === null || validCalendarSpan(input.calendarSpan)) ||
+        !(input.boardGroupKey === null || validBoardGroupKey(input.boardGroupKey))
+      ) {
+        throw new Error("Invalid");
+      }
+      return {
+        id,
+        kind,
+        viewKey: input.viewKey,
+        layout: input.layout,
+        groupBy: input.groupBy,
+        calendarSpan: input.calendarSpan,
+        boardGroupKey: input.boardGroupKey,
+      };
     }
 
     default:
@@ -921,6 +963,83 @@ export function listPersonalLabels(
   }
 }
 
+function hasViewKeyAccess(db: DatabaseSync, actor: string, viewKey: string): boolean {
+  if (viewKey === "today" || viewKey === "upcoming" || viewKey === "inbox") {
+    return true;
+  }
+  if (viewKey.startsWith("project:")) {
+    const projectId = viewKey.slice("project:".length);
+    const row = db.prepare(
+      "SELECT 1 FROM project_grants WHERE user_id = ? AND project_id = ?"
+    ).get(actor, projectId);
+    return !!row;
+  }
+  if (viewKey.startsWith("label:")) {
+    const labelId = viewKey.slice("label:".length);
+    const row = db.prepare(`
+      SELECT 1
+      FROM labels l
+      WHERE l.id = ?
+        AND (
+          (l.project_id IS NULL AND l.owner_id = ?)
+          OR (
+            l.project_id IS NOT NULL
+            AND EXISTS (
+              SELECT 1 FROM project_grants g
+              WHERE g.user_id = ? AND g.project_id = l.project_id
+            )
+          )
+        )
+    `).get(labelId, actor, actor);
+    return !!row;
+  }
+  return false;
+}
+
+function checkViewKeyAccess(db: DatabaseSync, actor: string, viewKey: string) {
+  if (!hasViewKeyAccess(db, actor, viewKey)) {
+    throw new Error("Forbidden");
+  }
+}
+
+export function listViewPreferences(
+  db: DatabaseSync,
+  actor: string,
+  scope: InboxScope,
+): { preferences: WorkspaceViewPreference[] } {
+  db.exec("BEGIN");
+  try {
+    checkInboxScope(db, actor, scope);
+    const rows = db.prepare(`
+      SELECT view_key, layout, group_by, calendar_span, board_group_key
+      FROM user_view_preferences
+      WHERE user_id = ?
+      ORDER BY view_key ASC
+    `).all(actor) as Array<Record<string, unknown>>;
+
+    const preferences: WorkspaceViewPreference[] = [];
+    for (const row of rows) {
+      const viewKey = String(row.view_key);
+      if (!hasViewKeyAccess(db, actor, viewKey)) continue;
+      preferences.push({
+        viewKey,
+        layout: String(row.layout) as WorkspaceViewPreference["layout"],
+        groupBy: String(row.group_by) as WorkspaceViewPreference["groupBy"],
+        calendarSpan: row.calendar_span === null
+          ? null
+          : (String(row.calendar_span) as WorkspaceViewPreference["calendarSpan"]),
+        boardGroupKey: row.board_group_key === null ? null : String(row.board_group_key),
+      });
+    }
+
+    db.exec("COMMIT");
+    return { preferences };
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
 export function listProjectSnapshot(
   db: DatabaseSync,
   actor: string,
@@ -932,7 +1051,7 @@ export function listProjectSnapshot(
     checkProjectScope(db, actor, scope);
     const taskRows = db.prepare(`
       SELECT
-        id, project_id, section_id, parent_id, sort_order,
+        id, project_id, section_id, parent_id, parent_version, sort_order,
         title, title_version, description, description_version,
         priority, priority_version, section_version,
         completed, completed_version, completed_at,
@@ -988,6 +1107,7 @@ export function listProjectSnapshot(
         projectId: String(row.project_id),
         sectionId: row.section_id === null ? null : String(row.section_id),
         parentId: row.parent_id === null ? null : String(row.parent_id),
+        parentVersion: Number(row.parent_version),
         sortOrder: Number(row.sort_order),
         title: String(row.title),
         titleVersion: Number(row.title_version),
@@ -1094,6 +1214,77 @@ function getSubtreeHeight(db: DatabaseSync, projectId: string): number {
   return Number(row?.max_height ?? 0);
 }
 
+function getTaskAncestorDepth(
+  db: DatabaseSync,
+  projectId: string,
+  parentId: string,
+  movingTaskId: string | null,
+): number {
+  let currentId: string | null = parentId;
+  let depth = 0;
+  const visited = new Set<string>();
+  const lookup = db.prepare("SELECT project_id, parent_id, deleted FROM tasks WHERE id = ?");
+  while (currentId !== null) {
+    if (currentId === movingTaskId || visited.has(currentId)) {
+      throw new Error("Invalid");
+    }
+    visited.add(currentId);
+    const row = lookup.get(currentId) as
+      | { project_id: unknown; parent_id: unknown; deleted: unknown }
+      | undefined;
+    if (!row || String(row.project_id) !== projectId) {
+      throw new Error("Invalid");
+    }
+    if (Number(row.deleted) === 1) {
+      throw new Error("Conflict");
+    }
+    depth += 1;
+    if (depth > MAX_TASK_DEPTH) {
+      throw new Error("Invalid");
+    }
+    currentId = row.parent_id === null ? null : String(row.parent_id);
+  }
+  return depth;
+}
+
+function getTaskSubtreeHeight(db: DatabaseSync, projectId: string, taskId: string): number {
+  const row = db.prepare(`
+    WITH RECURSIVE tree(id, height, path) AS (
+      SELECT id, 0, '/' || id || '/' FROM tasks WHERE id = ? AND project_id = ? AND deleted = 0
+      UNION ALL
+      SELECT t.id, tree.height + 1, tree.path || t.id || '/'
+      FROM tasks t
+      JOIN tree ON t.parent_id = tree.id
+      WHERE t.project_id = ? AND t.deleted = 0
+        AND tree.height < 16
+        AND instr(tree.path, '/' || t.id || '/') = 0
+    )
+    SELECT MAX(height) AS max_height FROM tree
+  `).get(taskId, projectId, projectId);
+  return Number(row?.max_height ?? 0);
+}
+
+function getTaskSubtreeIdsBfs(db: DatabaseSync, projectId: string, rootTaskId: string): string[] {
+  const result: string[] = [rootTaskId];
+  const visited = new Set<string>([rootTaskId]);
+  const query = db.prepare(
+    "SELECT id FROM tasks WHERE project_id = ? AND parent_id = ? AND deleted = 0 ORDER BY sort_order, id"
+  );
+  let index = 0;
+  while (index < result.length) {
+    const currentId = result[index++];
+    const children = query.all(projectId, currentId);
+    for (const row of children) {
+      const childId = String(row.id);
+      if (!visited.has(childId)) {
+        visited.add(childId);
+        result.push(childId);
+      }
+    }
+  }
+  return result;
+}
+
 function checkVisibleLabels(db: DatabaseSync, actor: string, projectId: string, labelIds: string[]) {
   const check = db.prepare("SELECT owner_id, project_id FROM labels WHERE id = ?");
   for (const labelId of labelIds) {
@@ -1171,12 +1362,19 @@ export function applyWorkspaceOperation(
     let receiptGrantId: string;
     let labelRow: Record<string, unknown> | undefined;
 
-    if (op.kind === "project.create" || (op.kind === "label.create" && op.projectId === null)) {
+    if (
+      op.kind === "project.create" ||
+      op.kind === "view.setPreference" ||
+      (op.kind === "label.create" && op.projectId === null)
+    ) {
       if (isProjectScope(scope)) {
         checkGrant(db, actor, scope.projectId, scope.grantId);
         receiptGrantId = scope.grantId;
       } else {
         receiptGrantId = ensureInboxProjectInternal(db, actor).grantId;
+      }
+      if (op.kind === "view.setPreference") {
+        checkViewKeyAccess(db, actor, op.viewKey);
       }
     } else if (op.kind === "label.update") {
       if (isProjectScope(scope)) {
@@ -1405,6 +1603,21 @@ export function applyWorkspaceOperation(
         if (op.sectionId !== undefined && op.sectionId !== null) {
           checkSectionInProject(db, op.sectionId, op.projectId);
         }
+        let effectiveSectionId: string | null = op.sectionId ?? null;
+        const parentId: string | null = op.parentId ?? null;
+        if (parentId !== null) {
+          if (parentId === op.taskId) throw new Error("Invalid");
+          const parentDepth = getTaskAncestorDepth(db, op.projectId, parentId, op.taskId);
+          if (parentDepth + 1 > MAX_TASK_DEPTH) throw new Error("Invalid");
+          if (op.sectionId === undefined) {
+            const parentRow = db.prepare(
+              "SELECT section_id FROM tasks WHERE id = ? AND project_id = ?"
+            ).get(parentId, op.projectId);
+            if (parentRow && parentRow.section_id !== null) {
+              effectiveSectionId = String(parentRow.section_id);
+            }
+          }
+        }
         const labelIds = op.labelIds ? dedupe(op.labelIds) : [];
         if (labelIds.length > 0) checkVisibleLabels(db, actor, op.projectId, labelIds);
 
@@ -1421,15 +1634,16 @@ export function applyWorkspaceOperation(
 
         db.prepare(`
           INSERT INTO tasks (
-            id, project_id, section_id, created_by, title, description, priority,
+            id, project_id, section_id, parent_id, created_by, title, description, priority,
             due_date, due_time, due_tz, duration_minutes, deadline_date,
             recurrence_json, occurrence_id, reminders_json,
             created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `).run(
           op.taskId,
           op.projectId,
-          op.sectionId ?? null,
+          effectiveSectionId,
+          parentId,
           actor,
           op.title,
           op.description ?? "",
@@ -1484,6 +1698,7 @@ export function applyWorkspaceOperation(
           SELECT
             title, title_version, description, description_version,
             priority, priority_version, section_id, section_version,
+            parent_id, parent_version,
             completed, completed_version, completed_at,
             due_date, due_time, due_tz, duration_minutes, deadline_date,
             recurrence_json, occurrence_id,
@@ -1549,6 +1764,22 @@ export function applyWorkspaceOperation(
             params.push(op.sectionId.value);
           } else if (currentSectionId !== op.sectionId.value) {
             fieldConflicts.push("sectionId");
+          }
+        }
+
+        if (op.parentId !== undefined) {
+          const currentParentId = task.parent_id === null ? null : String(task.parent_id);
+          if (op.parentId.value !== null) {
+            if (op.parentId.value === op.taskId) throw new Error("Invalid");
+            const parentDepth = getTaskAncestorDepth(db, op.projectId, op.parentId.value, op.taskId);
+            const subtreeHeight = getTaskSubtreeHeight(db, op.projectId, op.taskId);
+            if (parentDepth + 1 + subtreeHeight > MAX_TASK_DEPTH) throw new Error("Invalid");
+          }
+          if (Number(task.parent_version) === op.parentId.baseVersion) {
+            updates.push("parent_id = ?", "parent_version = parent_version + 1");
+            params.push(op.parentId.value);
+          } else if (currentParentId !== op.parentId.value) {
+            fieldConflicts.push("parentId");
           }
         }
 
@@ -1912,21 +2143,49 @@ export function applyWorkspaceOperation(
         if (op.toSectionId !== undefined && op.toSectionId !== null) {
           checkSectionInProject(db, op.toSectionId, op.toProjectId);
         }
+        const subtreeIds = getTaskSubtreeIdsBfs(db, op.fromProjectId, op.taskId);
         if (isSharedProjectKind(String(targetProject.kind))) {
-          if (!validSharedTitle(String(task.title))) throw new Error("Invalid");
-          if (!validDescription(String(task.description), false)) throw new Error("Invalid");
+          const checkContent = db.prepare("SELECT title, description FROM tasks WHERE id = ? AND project_id = ?");
+          for (const id of subtreeIds) {
+            const row = checkContent.get(id, op.fromProjectId);
+            if (!row) throw new Error("Conflict");
+            if (!validSharedTitle(String(row.title))) throw new Error("Invalid");
+            if (!validDescription(String(row.description), false)) throw new Error("Invalid");
+          }
         }
-        db.prepare(`
-          UPDATE tasks
-          SET project_id = ?, section_id = ?, section_version = section_version + 1, updated_at = ?
-          WHERE id = ? AND project_id = ?
-        `).run(op.toProjectId, op.toSectionId ?? null, now, op.taskId, op.fromProjectId);
         if (op.fromProjectId !== op.toProjectId) {
           db.prepare(`
+            UPDATE tasks
+            SET parent_id = NULL, parent_version = parent_version + 1,
+                project_id = ?, section_id = ?, section_version = section_version + 1, updated_at = ?
+            WHERE id = ? AND project_id = ?
+          `).run(op.toProjectId, op.toSectionId ?? null, now, op.taskId, op.fromProjectId);
+
+          if (subtreeIds.length > 1) {
+            const moveDescendant = db.prepare(`
+              UPDATE tasks
+              SET project_id = ?, section_id = ?, section_version = section_version + 1, updated_at = ?
+              WHERE id = ? AND project_id = ?
+            `);
+            for (let i = 1; i < subtreeIds.length; i += 1) {
+              moveDescendant.run(op.toProjectId, op.toSectionId ?? null, now, subtreeIds[i], op.fromProjectId);
+            }
+          }
+
+          const deleteSharedLabels = db.prepare(`
             DELETE FROM task_labels
             WHERE task_id = ?
               AND label_id IN (SELECT id FROM labels WHERE project_id IS NOT NULL)
-          `).run(op.taskId);
+          `);
+          for (const id of subtreeIds) {
+            deleteSharedLabels.run(id);
+          }
+        } else {
+          db.prepare(`
+            UPDATE tasks
+            SET section_id = ?, section_version = section_version + 1, updated_at = ?
+            WHERE id = ? AND project_id = ?
+          `).run(op.toSectionId ?? null, now, op.taskId, op.fromProjectId);
         }
         break;
       }
@@ -1937,11 +2196,38 @@ export function applyWorkspaceOperation(
         ).get(op.taskId, op.projectId);
         if (!task) throw new Error("Conflict");
         if (Number(task.deleted) === 0) {
-          db.prepare(
+          const subtreeIds = getTaskSubtreeIdsBfs(db, op.projectId, op.taskId);
+          const softDelete = db.prepare(
             "UPDATE tasks SET deleted = 1, deleted_at = ?, updated_at = ? WHERE id = ? AND project_id = ?"
-          ).run(now, now, op.taskId, op.projectId);
-          cancelActiveReminderInstances(db, op.taskId, now);
+          );
+          for (const id of subtreeIds) {
+            softDelete.run(now, now, id, op.projectId);
+            cancelActiveReminderInstances(db, id, now);
+          }
         }
+        break;
+      }
+
+      case "view.setPreference": {
+        db.prepare(`
+          INSERT INTO user_view_preferences (
+            user_id, view_key, layout, group_by, calendar_span, board_group_key, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(user_id, view_key) DO UPDATE SET
+            layout = excluded.layout,
+            group_by = excluded.group_by,
+            calendar_span = excluded.calendar_span,
+            board_group_key = excluded.board_group_key,
+            updated_at = excluded.updated_at
+        `).run(
+          actor,
+          op.viewKey,
+          op.layout,
+          op.groupBy,
+          op.calendarSpan,
+          op.boardGroupKey,
+          now,
+        );
         break;
       }
     }

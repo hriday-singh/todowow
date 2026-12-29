@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AlertTriangle,
   CalendarCheck,
@@ -17,24 +17,41 @@ import {
 } from "lucide-react";
 import {
   addCivilDays,
+  buildTaskTree,
   formatDurationMinutes,
   formatRecurrenceSummary,
   formatTimeInViewerZone,
+  getWorkspaceViewKey,
+  groupRootItemsForBoard,
   localTodayDate,
   MAX_PROJECT_DEPTH,
+  type BoardTaskGroup,
+  type CalendarSpan,
+  type GroupByOption,
   type InboxScope,
   type LabelColor,
+  type LiveLayoutView,
   type ProjectTreeNode,
   type ShowcaseTask,
+  type TaskTreeNode,
   type WorkspaceConflictDraft,
   type WorkspaceLabel,
   type WorkspaceProjectGrant,
   type WorkspaceSection,
   type WorkspaceTask,
+  type WorkspaceViewPreference,
 } from "@todowow/shared";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { useWorkspace } from "@/hooks/use-workspace";
 import { visibleWorkspaceTasks, type LocalWorkspaceProject } from "@/lib/workspace";
 import { ReactiveIcon } from "./icons";
+import {
+  BoardView,
+  CalendarView,
+  WorkspaceViewBar,
+  type BoardCardNode,
+  type CalendarTaskItem,
+} from "./ds";
 import { BrandMark } from "./ds/BrandMark";
 import { EmptyState } from "./ds/EmptyState";
 import { ProjectDialog, type ProjectDialogProps } from "./ds/ProjectDialog";
@@ -247,6 +264,102 @@ function toShowcaseTask(
     hasPrivateLink: Boolean(task.privateUrls?.length),
     subtasks: [],
   };
+}
+
+function collectTreeTasks(nodes: TaskTreeNode[]): WorkspaceTask[] {
+  const collected: WorkspaceTask[] = [];
+  const walk = (list: TaskTreeNode[]) => {
+    for (const node of list) {
+      collected.push(node.task);
+      if (node.children.length > 0) walk(node.children);
+    }
+  };
+  walk(nodes);
+  return collected;
+}
+
+function collectParentHints(nodes: TaskTreeNode[]): Record<string, string> {
+  const hints: Record<string, string> = {};
+  const walk = (list: TaskTreeNode[]) => {
+    for (const node of list) {
+      if (node.orphanedParentTitle) {
+        hints[node.task.id] = node.orphanedParentTitle;
+      }
+      if (node.children.length > 0) walk(node.children);
+    }
+  };
+  walk(nodes);
+  return hints;
+}
+
+function toShowcaseTaskNode(
+  node: TaskTreeNode,
+  projectById: Map<string, LocalWorkspaceProject>,
+  labelNameById: Map<string, string>,
+  sectionNameForTask: (task: WorkspaceTask) => string,
+  todayStr: string,
+  tomorrowStr: string,
+  viewerTz: string,
+): ShowcaseTask | null {
+  const project = projectById.get(node.task.projectId);
+  if (!project) return null;
+  const base = toShowcaseTask(
+    node.task,
+    project,
+    labelNameById,
+    sectionNameForTask(node.task),
+    todayStr,
+    tomorrowStr,
+    viewerTz,
+  );
+  return {
+    ...base,
+    subtasks: node.children
+      .map(child =>
+        toShowcaseTaskNode(
+          child,
+          projectById,
+          labelNameById,
+          sectionNameForTask,
+          todayStr,
+          tomorrowStr,
+          viewerTz,
+        ),
+      )
+      .filter((child): child is ShowcaseTask => child !== null),
+  };
+}
+
+function toBoardCardNode(
+  node: TaskTreeNode,
+  projectById: Map<string, LocalWorkspaceProject>,
+): BoardCardNode | null {
+  const project = projectById.get(node.task.projectId);
+  if (!project) return null;
+  return {
+    task: node.task,
+    grantId: project.grantId,
+    projectName: project.name,
+    isShared: isSharedProject(project),
+    depth: node.depth,
+    children: node.children
+      .map(child => toBoardCardNode(child, projectById))
+      .filter((child): child is BoardCardNode => child !== null),
+    ...(node.orphanedParentTitle ? { orphanedParentTitle: node.orphanedParentTitle } : {}),
+  };
+}
+
+function dedupeTasksById(
+  items: Array<{ project: LocalWorkspaceProject; task: WorkspaceTask }>,
+): WorkspaceTask[] {
+  const seen = new Set<string>();
+  const tasks: WorkspaceTask[] = [];
+  for (const { task } of items) {
+    if (seen.has(task.id)) continue;
+    seen.add(task.id);
+    tasks.push(task);
+  }
+  return tasks;
 }
 
 function SharedComposer({
@@ -523,10 +636,13 @@ function ConflictCard({
 }
 
 export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
+  const isMobile = useIsMobile();
   const {
     projects,
     inboxProject,
     personalLabels,
+    viewPreferences,
+    setViewPreference,
     selectedView,
     selectView,
     status,
@@ -559,6 +675,7 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
   const [actionError, setActionError] = useState("");
   const [detailTarget, setDetailTarget] = useState<{ grantId: string; taskId: string } | null>(null);
   const [dialogMode, setDialogMode] = useState<ProjectDialogProps["mode"] | null>(null);
+  const [anchorDateByView, setAnchorDateByView] = useState<Record<string, string>>({});
 
   const todayStr = localTodayDate();
   const tomorrowStr = addCivilDays(todayStr, 1);
@@ -582,6 +699,82 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
     }
     return undefined;
   }, [inboxProject, projects, selectedView]);
+
+  const currentViewKey = useMemo(() => {
+    if (selectedView.kind === "today") return getWorkspaceViewKey({ kind: "today" });
+    if (selectedView.kind === "upcoming") return getWorkspaceViewKey({ kind: "upcoming" });
+    if (selectedView.kind === "inbox") return getWorkspaceViewKey({ kind: "inbox" });
+    if (selectedView.kind === "label") {
+      return getWorkspaceViewKey({ kind: "label", labelId: selectedView.labelId });
+    }
+    return selectedProject
+      ? getWorkspaceViewKey({ kind: "project", projectId: selectedProject.projectId })
+      : null;
+  }, [selectedProject, selectedView]);
+
+  const savedPref = currentViewKey ? viewPreferences[currentViewKey] : undefined;
+  const effectiveLayout: LiveLayoutView =
+    savedPref?.layout === "board" || savedPref?.layout === "calendar" ? savedPref.layout : "list";
+  const effectiveGroupBy: GroupByOption = savedPref?.groupBy ?? "section";
+  const effectiveCalendarSpan: CalendarSpan =
+    savedPref?.calendarSpan ?? (isMobile ? "day" : "week");
+  const activeBoardGroupKey = savedPref?.boardGroupKey ?? null;
+
+  const updateViewPreference = (
+    patch: Partial<
+      Pick<WorkspaceViewPreference, "layout" | "groupBy" | "calendarSpan" | "boardGroupKey">
+    >,
+  ) => {
+    if (!currentViewKey) return;
+    setActionError("");
+    void setViewPreference({
+      viewKey: currentViewKey,
+      layout: effectiveLayout,
+      groupBy: effectiveGroupBy,
+      calendarSpan: savedPref?.calendarSpan ?? null,
+      boardGroupKey: activeBoardGroupKey,
+      ...patch,
+    }).catch(() => {
+      setActionError("Could not save view preference on this device. Try again.");
+    });
+  };
+
+  const showViewBar =
+    currentViewKey !== null &&
+    ((selectedView.kind !== "inbox" && selectedView.kind !== "project") ||
+      Boolean(selectedProject));
+
+  const projectById = useMemo(() => {
+    const map = new Map<string, LocalWorkspaceProject>();
+    for (const project of projects) map.set(project.projectId, project);
+    return map;
+  }, [projects]);
+
+  const projectNamesById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const project of projects) map.set(project.projectId, project.name);
+    return map;
+  }, [projects]);
+
+  const allActiveSections = useMemo(() => {
+    const list: WorkspaceSection[] = [];
+    for (const project of activeProjects) {
+      for (const section of project.sections) {
+        if (!section.archived) list.push(section);
+      }
+    }
+    return list;
+  }, [activeProjects]);
+
+  const sectionNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const project of projects) {
+      for (const section of project.sections) {
+        map.set(section.id, section.name);
+      }
+    }
+    return map;
+  }, [projects]);
 
   const selectedSharedLabels = useMemo(() => {
     if (!selectedProject || !isSharedProject(selectedProject)) return [];
@@ -808,6 +1001,16 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
     return visibleWorkspaceTasks(selectedProject, showCompleted);
   }, [selectedProject, showCompleted]);
 
+  const projectReferenceTasks = useMemo(() => {
+    if (!selectedProject) return [];
+    return visibleWorkspaceTasks(selectedProject, true);
+  }, [selectedProject]);
+
+  const projectTreeRoots = useMemo(() => {
+    if (!selectedProject) return [];
+    return buildTaskTree(projectVisibleTasks, projectReferenceTasks);
+  }, [selectedProject, projectVisibleTasks, projectReferenceTasks]);
+
   const activeSections = useMemo(() => {
     if (!selectedProject) return [];
     return [...selectedProject.sections]
@@ -815,12 +1018,36 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
       .sort((a, b) => a.sortOrder - b.sortOrder || a.id.localeCompare(b.id));
   }, [selectedProject]);
 
-  const unsectionedTasks = useMemo(() => {
-    const activeSectionIds = new Set(activeSections.map(section => section.id));
-    return projectVisibleTasks.filter(
-      task => task.sectionId === null || !activeSectionIds.has(task.sectionId),
-    );
-  }, [activeSections, projectVisibleTasks]);
+  const activeSectionIds = useMemo(
+    () => new Set(activeSections.map(section => section.id)),
+    [activeSections],
+  );
+
+  const unsectionedRoots = useMemo(
+    () =>
+      projectTreeRoots.filter(
+        node => node.task.sectionId === null || !activeSectionIds.has(node.task.sectionId),
+      ),
+    [activeSectionIds, projectTreeRoots],
+  );
+
+  const allReferenceTasks = useMemo(() => {
+    const list: WorkspaceTask[] = [];
+    for (const project of activeProjects) {
+      list.push(...visibleWorkspaceTasks(project, true));
+    }
+    return list;
+  }, [activeProjects]);
+
+  const itemLookupById = useMemo(() => {
+    const map = new Map<string, { project: LocalWorkspaceProject; task: WorkspaceTask }>();
+    for (const project of projects) {
+      for (const task of visibleWorkspaceTasks(project, true)) {
+        map.set(task.id, { project, task });
+      }
+    }
+    return map;
+  }, [projects]);
 
   const allActiveItems = useMemo(() => {
     const items: Array<{ project: LocalWorkspaceProject; task: WorkspaceTask }> = [];
@@ -831,6 +1058,20 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
     }
     return items;
   }, [activeProjects, showCompleted]);
+
+  const upcomingViewItems = useMemo(() => {
+    const seen = new Set<string>();
+    const items: Array<{ project: LocalWorkspaceProject; task: WorkspaceTask }> = [];
+    for (const entry of allActiveItems) {
+      const { task } = entry;
+      const include =
+        task.dueDate !== null || (!task.completed && (task.durationMinutes ?? 0) > 0);
+      if (!include || seen.has(task.id)) continue;
+      seen.add(task.id);
+      items.push(entry);
+    }
+    return items;
+  }, [allActiveItems]);
 
   const openOverdueItems = useMemo(() => {
     const items: Array<{ project: LocalWorkspaceProject; task: WorkspaceTask }> = [];
@@ -966,6 +1207,251 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
     return items;
   }, [activeProjects, selectedView, showCompleted]);
 
+  const todayTreeRoots = useMemo(
+    () => buildTaskTree(dedupeTasksById(todayItems), allReferenceTasks),
+    [allReferenceTasks, todayItems],
+  );
+
+  const upcomingTreeRoots = useMemo(
+    () => buildTaskTree(dedupeTasksById(upcomingViewItems), allReferenceTasks),
+    [allReferenceTasks, upcomingViewItems],
+  );
+
+  const labelTreeRoots = useMemo(
+    () => buildTaskTree(dedupeTasksById(labelViewItems), allReferenceTasks),
+    [allReferenceTasks, labelViewItems],
+  );
+
+  const projectGroupedRoots = useMemo(
+    () =>
+      groupRootItemsForBoard(projectTreeRoots, {
+        groupBy: effectiveGroupBy,
+        sections: activeSections,
+        labelsById: allLabelMap,
+        singleProject: true,
+        projectNamesById,
+      }),
+    [activeSections, allLabelMap, effectiveGroupBy, projectNamesById, projectTreeRoots],
+  );
+
+  const todayGroupedRoots = useMemo(
+    () =>
+      groupRootItemsForBoard(todayTreeRoots, {
+        groupBy: effectiveGroupBy,
+        sections: allActiveSections,
+        labelsById: allLabelMap,
+        singleProject: false,
+        projectNamesById,
+      }),
+    [allActiveSections, allLabelMap, effectiveGroupBy, projectNamesById, todayTreeRoots],
+  );
+
+  const upcomingGroupedRoots = useMemo(
+    () =>
+      groupRootItemsForBoard(upcomingTreeRoots, {
+        groupBy: effectiveGroupBy,
+        sections: allActiveSections,
+        labelsById: allLabelMap,
+        singleProject: false,
+        projectNamesById,
+      }),
+    [allActiveSections, allLabelMap, effectiveGroupBy, projectNamesById, upcomingTreeRoots],
+  );
+
+  const labelGroupedRoots = useMemo(
+    () =>
+      groupRootItemsForBoard(labelTreeRoots, {
+        groupBy: effectiveGroupBy,
+        sections: allActiveSections,
+        labelsById: allLabelMap,
+        singleProject: false,
+        projectNamesById,
+      }),
+    [allActiveSections, allLabelMap, effectiveGroupBy, labelTreeRoots, projectNamesById],
+  );
+
+  const boardGroups = useMemo<BoardTaskGroup<BoardCardNode>[]>(() => {
+    if (effectiveLayout !== "board") return [];
+
+    if (selectedView.kind === "today") {
+      const tasks = dedupeTasksById([...openOverdueItems, ...todayItems]);
+      const cards = buildTaskTree(tasks, allReferenceTasks)
+        .map(node => toBoardCardNode(node, projectById))
+        .filter((node): node is BoardCardNode => node !== null);
+      return groupRootItemsForBoard(cards, {
+        groupBy: effectiveGroupBy,
+        sections: allActiveSections,
+        labelsById: allLabelMap,
+        singleProject: false,
+        projectNamesById,
+      });
+    }
+
+    if (selectedView.kind === "upcoming") {
+      const cards = upcomingTreeRoots
+        .map(node => toBoardCardNode(node, projectById))
+        .filter((node): node is BoardCardNode => node !== null);
+      return groupRootItemsForBoard(cards, {
+        groupBy: effectiveGroupBy,
+        sections: allActiveSections,
+        labelsById: allLabelMap,
+        singleProject: false,
+        projectNamesById,
+      });
+    }
+
+    if (selectedView.kind === "label") {
+      const cards = labelTreeRoots
+        .map(node => toBoardCardNode(node, projectById))
+        .filter((node): node is BoardCardNode => node !== null);
+      return groupRootItemsForBoard(cards, {
+        groupBy: effectiveGroupBy,
+        sections: allActiveSections,
+        labelsById: allLabelMap,
+        singleProject: false,
+        projectNamesById,
+      });
+    }
+
+    if (!selectedProject) return [];
+    if (projectVisibleTasks.length === 0 && activeSections.length === 0) return [];
+    const cards = projectTreeRoots
+      .map(node => toBoardCardNode(node, projectById))
+      .filter((node): node is BoardCardNode => node !== null);
+    return groupRootItemsForBoard(cards, {
+      groupBy: effectiveGroupBy,
+      sections: activeSections,
+      labelsById: allLabelMap,
+      singleProject: true,
+      projectNamesById,
+    });
+  }, [
+    activeSections,
+    allActiveSections,
+    allLabelMap,
+    allReferenceTasks,
+    effectiveGroupBy,
+    effectiveLayout,
+    labelTreeRoots,
+    openOverdueItems,
+    projectById,
+    projectNamesById,
+    projectTreeRoots,
+    projectVisibleTasks.length,
+    selectedProject,
+    selectedView.kind,
+    todayItems,
+    upcomingTreeRoots,
+  ]);
+
+  const calendarScopeData = useMemo<{
+    items: CalendarTaskItem[];
+    unscheduledItems: CalendarTaskItem[];
+  }>(() => {
+    const toItem = (project: LocalWorkspaceProject, task: WorkspaceTask): CalendarTaskItem => ({
+      task,
+      grantId: project.grantId,
+      projectName: project.name,
+      isShared: isSharedProject(project),
+      labelNames: task.labelIds
+        .map(id => labelNameById.get(id))
+        .filter((name): name is string => Boolean(name)),
+    });
+
+    if (selectedView.kind === "today" || selectedView.kind === "upcoming") {
+      const items = allActiveItems.map(({ project, task }) => toItem(project, task));
+      const unscheduledItems: CalendarTaskItem[] = [];
+      for (const project of activeProjects) {
+        for (const task of visibleWorkspaceTasks(project, false)) {
+          if (task.dueDate === null) unscheduledItems.push(toItem(project, task));
+        }
+      }
+      return { items, unscheduledItems };
+    }
+
+    if (selectedView.kind === "label") {
+      const items = labelViewItems.map(({ project, task }) => toItem(project, task));
+      const unscheduledItems = items.filter(
+        entry => !entry.task.completed && entry.task.dueDate === null,
+      );
+      return { items, unscheduledItems };
+    }
+
+    if (!selectedProject) return { items: [], unscheduledItems: [] };
+    const items = projectVisibleTasks.map(task => toItem(selectedProject, task));
+    const unscheduledItems = items.filter(
+      entry => !entry.task.completed && entry.task.dueDate === null,
+    );
+    return { items, unscheduledItems };
+  }, [
+    activeProjects,
+    allActiveItems,
+    labelNameById,
+    labelViewItems,
+    projectVisibleTasks,
+    selectedProject,
+    selectedView.kind,
+  ]);
+
+  const calendarAnchorDate =
+    (currentViewKey ? anchorDateByView[currentViewKey] : undefined) ?? todayStr;
+
+  const handleCalendarAnchorDateChange = (date: string) => {
+    if (!currentViewKey) return;
+    setAnchorDateByView(prev => ({ ...prev, [currentViewKey]: date }));
+  };
+
+  const handleTimeBlock = async (
+    grantId: string,
+    task: WorkspaceTask,
+    schedule: { dueDate: string; dueTime: string | null; durationMinutes: number | null },
+  ) => {
+    await updateTask(grantId, {
+      taskId: task.id,
+      schedule: {
+        value: {
+          dueDate: schedule.dueDate,
+          dueTime: schedule.dueTime,
+          dueTz: task.dueTz,
+          recurrence: task.recurrence,
+          ...(task.recurrence ? { moveMode: "occurrence" as const } : {}),
+        },
+        baseVersion: task.scheduleVersion,
+      },
+      expectedCompletedVersion: task.completedVersion,
+      ...(schedule.durationMinutes !== task.durationMinutes
+        ? {
+            durationMinutes: {
+              value: schedule.durationMinutes,
+              baseVersion: task.durationVersion,
+            },
+          }
+        : {}),
+    });
+  };
+
+  const quickCreateTargetProject =
+    selectedView.kind === "inbox" || selectedView.kind === "project"
+      ? selectedProject
+      : inboxProject;
+
+  const handleQuickCreateBlock = quickCreateTargetProject
+    ? async (input: {
+        title: string;
+        dueDate: string;
+        dueTime: string;
+        durationMinutes: number;
+      }) => {
+        await createTask(quickCreateTargetProject.grantId, {
+          title: input.title,
+          dueDate: input.dueDate,
+          dueTime: input.dueTime,
+          dueTz: viewerTz,
+          durationMinutes: input.durationMinutes,
+        });
+      }
+    : undefined;
+
   const rescheduleOverdue = async (
     items: Array<{ project: LocalWorkspaceProject; task: WorkspaceTask }>,
   ) => {
@@ -1016,34 +1502,149 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
         .map(task => [task.id, task.privateUrls!]),
     );
 
-  const renderItemList = (
-    items: Array<{ project: LocalWorkspaceProject; task: WorkspaceTask }>,
-    showProjectName = true,
-  ) => (
-    <TaskTree
-      tasks={items.map(({ project, task }) =>
-        toShowcaseTask(
-          task,
-          project,
+  const renderTreeNodes = (
+    roots: TaskTreeNode[],
+    opts?: {
+      showProjectName?: boolean;
+      defaultExpandAll?: boolean;
+      dataState?: "loaded" | "loading";
+      onRetry?: () => void;
+      sectionNameForTask?: (task: WorkspaceTask) => string;
+    },
+  ) => {
+    const sectionNameForTask =
+      opts?.sectionNameForTask ??
+      ((task: WorkspaceTask) =>
+        (task.sectionId ? sectionNameById.get(task.sectionId) : undefined) ??
+        projectById.get(task.projectId)?.name ??
+        "");
+    const showcaseTasks = roots
+      .map(node =>
+        toShowcaseTaskNode(
+          node,
+          projectById,
           labelNameById,
-          project.name,
+          sectionNameForTask,
           todayStr,
           tomorrowStr,
           viewerTz,
         ),
-      )}
-      privateLinks={renderPrivateLinks(items.map(item => item.task))}
-      dataState="loaded"
-      showProjectName={showProjectName}
-      onEdit={row => {
-        const hit = items.find(item => item.task.id === row.id);
-        if (hit) setDetailTarget({ grantId: hit.project.grantId, taskId: hit.task.id });
+      )
+      .filter((task): task is ShowcaseTask => task !== null);
+    const treeTasks = collectTreeTasks(roots);
+    const parentHints = collectParentHints(roots);
+    return (
+      <TaskTree
+        tasks={showcaseTasks}
+        privateLinks={renderPrivateLinks(treeTasks)}
+        parentHints={parentHints}
+        defaultExpandAll={opts?.defaultExpandAll ?? true}
+        dataState={opts?.dataState ?? "loaded"}
+        showProjectName={opts?.showProjectName ?? true}
+        {...(opts?.onRetry ? { onRetry: opts.onRetry } : {})}
+        onEdit={row => {
+          const hit = itemLookupById.get(row.id);
+          if (hit) setDetailTarget({ grantId: hit.project.grantId, taskId: hit.task.id });
+        }}
+        onToggleComplete={id => {
+          const hit = itemLookupById.get(id);
+          if (hit) void toggleComplete(hit.project, hit.task);
+        }}
+      />
+    );
+  };
+
+  const renderItemList = (
+    items: Array<{ project: LocalWorkspaceProject; task: WorkspaceTask }>,
+    showProjectName = true,
+    refTasks: WorkspaceTask[] = allReferenceTasks,
+  ) => {
+    const roots = buildTaskTree(dedupeTasksById(items), refTasks);
+    return renderTreeNodes(roots, { showProjectName, defaultExpandAll: true });
+  };
+
+  const renderGroupedList = (
+    groups: BoardTaskGroup<TaskTreeNode>[],
+    showProjectName = true,
+  ) => (
+    <div className="space-y-6">
+      {groups.map(group => (
+        <section key={group.key} className="space-y-2">
+          <div className="flex items-center justify-between gap-2 border-b border-border pb-1.5">
+            <h2 className="text-sm font-semibold text-foreground">{group.label}</h2>
+            <span className="text-xs tabular-nums text-muted-foreground">
+              {group.taskCount}
+            </span>
+          </div>
+          {group.items.length > 0 ? (
+            renderTreeNodes(group.items, { showProjectName, defaultExpandAll: true })
+          ) : (
+            <p className="px-1 text-xs text-muted-foreground">No tasks in this group.</p>
+          )}
+        </section>
+      ))}
+    </div>
+  );
+
+  const renderBoardView = (emptyState?: ReactNode) => (
+    <BoardView
+      groups={boardGroups}
+      activeGroupKey={activeBoardGroupKey}
+      onActiveGroupChange={key => updateViewPreference({ boardGroupKey: key })}
+      groupBy={effectiveGroupBy}
+      showProjectName={isGlobalView}
+      todayStr={todayStr}
+      tomorrowStr={tomorrowStr}
+      viewerTz={viewerTz}
+      labelNameById={labelNameById}
+      onToggleComplete={(grantId, task) => {
+        const proj = projects.find(p => p.grantId === grantId);
+        if (proj) void toggleComplete(proj, task);
       }}
-      onToggleComplete={id => {
-        const hit = items.find(item => item.task.id === id);
-        if (hit) void toggleComplete(hit.project, hit.task);
-      }}
+      onEdit={(grantId, task) => setDetailTarget({ grantId, taskId: task.id })}
+      emptyState={emptyState}
     />
+  );
+
+  const renderCalendarView = () => (
+    <CalendarView
+      items={calendarScopeData.items}
+      unscheduledItems={calendarScopeData.unscheduledItems}
+      span={effectiveCalendarSpan}
+      onSpanChange={span => updateViewPreference({ calendarSpan: span })}
+      anchorDate={calendarAnchorDate}
+      onAnchorDateChange={handleCalendarAnchorDateChange}
+      todayStr={todayStr}
+      viewerTz={viewerTz}
+      onToggleComplete={(grantId, task) => {
+        const proj = projects.find(p => p.grantId === grantId);
+        if (proj) void toggleComplete(proj, task);
+      }}
+      onEdit={(grantId, task) => setDetailTarget({ grantId, taskId: task.id })}
+      onTimeBlock={handleTimeBlock}
+      onQuickCreateBlock={handleQuickCreateBlock}
+    />
+  );
+
+  const renderDailyCapacity = () => (
+    <div
+      aria-label="Daily capacity"
+      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-4 py-3 text-sm"
+    >
+      <span className="inline-flex items-center gap-2 font-medium text-foreground">
+        <Clock className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+        Daily capacity
+      </span>
+      <div className="flex flex-wrap items-center gap-3 text-xs tabular-nums text-muted-foreground">
+        <span className="text-foreground">
+          Estimated: {formatDurationMinutes(dailyCapacity.estimatedMinutes)}
+        </span>
+        <span>
+          Unestimated: {dailyCapacity.unestimatedCount}{" "}
+          {dailyCapacity.unestimatedCount === 1 ? "task" : "tasks"}
+        </span>
+      </div>
+    </div>
   );
 
   const renderOverdueSection = () =>
@@ -1287,7 +1888,12 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
           </Button>
         </header>
 
-        <main className="mx-auto w-full max-w-3xl space-y-5 px-4 py-6 sm:px-8 sm:py-10">
+        <main
+          className={cn(
+            "mx-auto w-full min-w-0 space-y-5 px-4 py-6 sm:px-8 sm:py-10",
+            effectiveLayout === "list" ? "max-w-3xl" : "max-w-6xl",
+          )}
+        >
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0 space-y-1">
               <div className="flex flex-wrap items-center gap-2">
@@ -1355,6 +1961,16 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
             </div>
           </div>
 
+          {showViewBar && (
+            <WorkspaceViewBar
+              layout={effectiveLayout}
+              groupBy={effectiveGroupBy}
+              showGroupBy={effectiveLayout !== "calendar"}
+              onLayoutChange={layout => updateViewPreference({ layout })}
+              onGroupByChange={groupBy => updateViewPreference({ groupBy })}
+            />
+          )}
+
           {actionError && (
             <p role="alert" className="text-sm text-destructive">
               {actionError}
@@ -1376,26 +1992,9 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
           {/* Today view */}
           {selectedView.kind === "today" && (
             <>
-              <div
-                aria-label="Daily capacity"
-                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-4 py-3 text-sm"
-              >
-                <span className="inline-flex items-center gap-2 font-medium text-foreground">
-                  <Clock className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                  Daily capacity
-                </span>
-                <div className="flex flex-wrap items-center gap-3 text-xs tabular-nums text-muted-foreground">
-                  <span className="text-foreground">
-                    Estimated: {formatDurationMinutes(dailyCapacity.estimatedMinutes)}
-                  </span>
-                  <span>
-                    Unestimated: {dailyCapacity.unestimatedCount}{" "}
-                    {dailyCapacity.unestimatedCount === 1 ? "task" : "tasks"}
-                  </span>
-                </div>
-              </div>
+              {renderDailyCapacity()}
 
-              {inboxProject && (
+              {effectiveLayout !== "calendar" && inboxProject && (
                 <QuickAddBar
                   key="today-capture"
                   inbox={{
@@ -1414,112 +2013,179 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
                 />
               )}
 
-              {renderOverdueSection()}
+              {effectiveLayout === "calendar" ? (
+                renderCalendarView()
+              ) : effectiveLayout === "board" ? (
+                renderBoardView(
+                  !anyActiveLoaded && failed ? (
+                    <EmptyState
+                      variant="sync-error"
+                      title="Tasks are unavailable"
+                      description="Reconnect to load your schedule. You can still add a task on this device."
+                    />
+                  ) : (
+                    <EmptyState
+                      variant="inbox-clear"
+                      title="All clear for today"
+                      description="Nothing scheduled for today. Add a task above or check Upcoming."
+                    />
+                  ),
+                )
+              ) : (
+                <>
+                  {renderOverdueSection()}
 
-              {!anyActiveLoaded && failed && openOverdueItems.length === 0 && todayItems.length === 0 ? (
-                <EmptyState
-                  variant="sync-error"
-                  title="Tasks are unavailable"
-                  description="Reconnect to load your schedule. You can still add a task on this device."
-                />
-              ) : allActiveLoaded && openOverdueItems.length === 0 && todayItems.length === 0 ? (
-                <EmptyState
-                  variant="inbox-clear"
-                  title="All clear for today"
-                  description="Nothing scheduled for today. Add a task above or check Upcoming."
-                />
-              ) : todayItems.length > 0 ? (
-                renderItemList(todayItems)
-              ) : null}
+                  {!anyActiveLoaded && failed && openOverdueItems.length === 0 && todayItems.length === 0 ? (
+                    <EmptyState
+                      variant="sync-error"
+                      title="Tasks are unavailable"
+                      description="Reconnect to load your schedule. You can still add a task on this device."
+                    />
+                  ) : allActiveLoaded && openOverdueItems.length === 0 && todayItems.length === 0 ? (
+                    <EmptyState
+                      variant="inbox-clear"
+                      title="All clear for today"
+                      description="Nothing scheduled for today. Add a task above or check Upcoming."
+                    />
+                  ) : todayItems.length > 0 ? (
+                    effectiveGroupBy === "section" ? (
+                      renderTreeNodes(todayTreeRoots, {
+                        showProjectName: true,
+                        defaultExpandAll: true,
+                      })
+                    ) : (
+                      renderGroupedList(todayGroupedRoots, true)
+                    )
+                  ) : null}
+                </>
+              )}
             </>
           )}
 
           {/* Upcoming view */}
           {selectedView.kind === "upcoming" && (
             <>
-              {renderOverdueSection()}
-
-              {!anyActiveLoaded &&
-              failed &&
-              openOverdueItems.length === 0 &&
-              upcomingDayGroups.every(g => g.items.length === 0) &&
-              laterItems.length === 0 &&
-              unscheduledEstimateItems.length === 0 ? (
-                <EmptyState
-                  variant="sync-error"
-                  title="Schedule unavailable"
-                  description="Reconnect to load your upcoming tasks."
-                />
-              ) : allActiveLoaded &&
-                openOverdueItems.length === 0 &&
-                upcomingDayGroups.every(g => g.items.length === 0) &&
-                laterItems.length === 0 &&
-                unscheduledEstimateItems.length === 0 ? (
-                <EmptyState
-                  variant="project-empty"
-                  title="Nothing scheduled yet"
-                  description="Schedule a task or add a duration estimate to plan upcoming work."
-                />
+              {effectiveLayout === "calendar" ? (
+                renderCalendarView()
+              ) : effectiveLayout === "board" ? (
+                renderBoardView(
+                  !anyActiveLoaded && failed ? (
+                    <EmptyState
+                      variant="sync-error"
+                      title="Schedule unavailable"
+                      description="Reconnect to load your upcoming tasks."
+                    />
+                  ) : (
+                    <EmptyState
+                      variant="project-empty"
+                      title="Nothing scheduled yet"
+                      description="Schedule a task or add a duration estimate to plan upcoming work."
+                    />
+                  ),
+                )
+              ) : effectiveGroupBy !== "section" ? (
+                !anyActiveLoaded && failed && upcomingViewItems.length === 0 ? (
+                  <EmptyState
+                    variant="sync-error"
+                    title="Schedule unavailable"
+                    description="Reconnect to load your upcoming tasks."
+                  />
+                ) : upcomingGroupedRoots.length === 0 ? (
+                  <EmptyState
+                    variant="project-empty"
+                    title="Nothing scheduled yet"
+                    description="Schedule a task or add a duration estimate to plan upcoming work."
+                  />
+                ) : (
+                  renderGroupedList(upcomingGroupedRoots, true)
+                )
               ) : (
-                <div className="space-y-6">
-                  {upcomingDayGroups.map(group => {
-                    if (group.offset > 1 && group.items.length === 0) return null;
-                    return (
-                      <section key={group.date} className="space-y-2">
-                        <div className="flex items-center justify-between gap-2 border-b border-border pb-1.5">
-                          <h2 className="text-sm font-semibold text-foreground">{group.heading}</h2>
-                          <span className="text-xs tabular-nums text-muted-foreground">
-                            {group.items.length}
-                          </span>
-                        </div>
-                        {group.items.length > 0 ? (
-                          renderItemList(group.items)
-                        ) : (
-                          <p className="px-1 text-xs text-muted-foreground">No tasks planned.</p>
-                        )}
-                      </section>
-                    );
-                  })}
+                <>
+                  {renderOverdueSection()}
 
-                  {laterItems.length > 0 && (
-                    <section className="space-y-2">
-                      <div className="flex items-center justify-between gap-2 border-b border-border pb-1.5">
-                        <h2 className="text-sm font-semibold text-foreground">Later</h2>
-                        <span className="text-xs tabular-nums text-muted-foreground">
-                          {laterItems.length}
-                        </span>
-                      </div>
-                      {renderItemList(laterItems)}
-                    </section>
-                  )}
+                  {!anyActiveLoaded &&
+                  failed &&
+                  openOverdueItems.length === 0 &&
+                  upcomingDayGroups.every(g => g.items.length === 0) &&
+                  laterItems.length === 0 &&
+                  unscheduledEstimateItems.length === 0 ? (
+                    <EmptyState
+                      variant="sync-error"
+                      title="Schedule unavailable"
+                      description="Reconnect to load your upcoming tasks."
+                    />
+                  ) : allActiveLoaded &&
+                    openOverdueItems.length === 0 &&
+                    upcomingDayGroups.every(g => g.items.length === 0) &&
+                    laterItems.length === 0 &&
+                    unscheduledEstimateItems.length === 0 ? (
+                    <EmptyState
+                      variant="project-empty"
+                      title="Nothing scheduled yet"
+                      description="Schedule a task or add a duration estimate to plan upcoming work."
+                    />
+                  ) : (
+                    <div className="space-y-6">
+                      {upcomingDayGroups.map(group => {
+                        if (group.offset > 1 && group.items.length === 0) return null;
+                        return (
+                          <section key={group.date} className="space-y-2">
+                            <div className="flex items-center justify-between gap-2 border-b border-border pb-1.5">
+                              <h2 className="text-sm font-semibold text-foreground">{group.heading}</h2>
+                              <span className="text-xs tabular-nums text-muted-foreground">
+                                {group.items.length}
+                              </span>
+                            </div>
+                            {group.items.length > 0 ? (
+                              renderItemList(group.items)
+                            ) : (
+                              <p className="px-1 text-xs text-muted-foreground">No tasks planned.</p>
+                            )}
+                          </section>
+                        );
+                      })}
 
-                  {unscheduledEstimateItems.length > 0 && (
-                    <section className="space-y-2" aria-label="Unscheduled estimates">
-                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-1.5">
-                        <button
-                          type="button"
-                          aria-expanded={!unscheduledCollapsed}
-                          onClick={() => setUnscheduledCollapsed(value => !value)}
-                          className="flex min-h-11 min-w-0 flex-1 items-center gap-1.5 rounded-md px-1 text-left text-sm font-semibold text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring sm:min-h-9"
-                        >
-                          {unscheduledCollapsed ? (
-                            <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                          ) : (
-                            <ChevronDown className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                          )}
-                          <span>Unscheduled estimates</span>
-                          <span className="text-xs font-normal tabular-nums text-muted-foreground">
-                            {unscheduledEstimateItems.length}
-                          </span>
-                        </button>
-                        <Badge variant="outline" radius="full" className="tabular-nums">
-                          {formatDurationMinutes(unscheduledTotalMinutes)}
-                        </Badge>
-                      </div>
-                      {!unscheduledCollapsed && renderItemList(unscheduledEstimateItems)}
-                    </section>
+                      {laterItems.length > 0 && (
+                        <section className="space-y-2">
+                          <div className="flex items-center justify-between gap-2 border-b border-border pb-1.5">
+                            <h2 className="text-sm font-semibold text-foreground">Later</h2>
+                            <span className="text-xs tabular-nums text-muted-foreground">
+                              {laterItems.length}
+                            </span>
+                          </div>
+                          {renderItemList(laterItems)}
+                        </section>
+                      )}
+
+                      {unscheduledEstimateItems.length > 0 && (
+                        <section className="space-y-2" aria-label="Unscheduled estimates">
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-1.5">
+                            <button
+                              type="button"
+                              aria-expanded={!unscheduledCollapsed}
+                              onClick={() => setUnscheduledCollapsed(value => !value)}
+                              className="flex min-h-11 min-w-0 flex-1 items-center gap-1.5 rounded-md px-1 text-left text-sm font-semibold text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring sm:min-h-9"
+                            >
+                              {unscheduledCollapsed ? (
+                                <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                              ) : (
+                                <ChevronDown className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                              )}
+                              <span>Unscheduled estimates</span>
+                              <span className="text-xs font-normal tabular-nums text-muted-foreground">
+                                {unscheduledEstimateItems.length}
+                              </span>
+                            </button>
+                            <Badge variant="outline" radius="full" className="tabular-nums">
+                              {formatDurationMinutes(unscheduledTotalMinutes)}
+                            </Badge>
+                          </div>
+                          {!unscheduledCollapsed && renderItemList(unscheduledEstimateItems)}
+                        </section>
+                      )}
+                    </div>
                   )}
-                </div>
+                </>
               )}
             </>
           )}
@@ -1527,14 +2193,30 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
           {/* Label filter view */}
           {selectedView.kind === "label" && (
             <>
-              {labelViewItems.length === 0 ? (
+              {effectiveLayout === "calendar" ? (
+                renderCalendarView()
+              ) : effectiveLayout === "board" ? (
+                renderBoardView(
+                  <EmptyState
+                    variant="no-search-results"
+                    title="No matching tasks"
+                    description="No open tasks have this label yet."
+                  />,
+                )
+              ) : labelViewItems.length === 0 ? (
                 <EmptyState
                   variant="no-search-results"
                   title="No matching tasks"
                   description="No open tasks have this label yet."
                 />
+              ) : effectiveGroupBy === "section" &&
+                labelTreeRoots.every(node => !node.task.sectionId) ? (
+                renderTreeNodes(labelTreeRoots, {
+                  showProjectName: true,
+                  defaultExpandAll: true,
+                })
               ) : (
-                renderItemList(labelViewItems)
+                renderGroupedList(labelGroupedRoots, true)
               )}
             </>
           )}
@@ -1542,50 +2224,79 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
           {/* Inbox or Project view */}
           {(selectedView.kind === "inbox" || selectedView.kind === "project") && selectedProject && (
             <>
-              {selectedProject.kind === "inbox" ? (
-                inboxDraftLoaded ? (
+              {effectiveLayout !== "calendar" &&
+                (selectedProject.kind === "inbox" ? (
+                  inboxDraftLoaded ? (
+                    <QuickAddBar
+                      inbox={{ initialDraft: inboxDraft, saveDraft: saveInboxDraft }}
+                      onAdd={async ({ titles, privateUrls }) => {
+                        try {
+                          await captureInbox(titles, privateUrls);
+                        } catch (error) {
+                          if (error instanceof Error && !(error instanceof DOMException)) throw error;
+                          throw new Error("Could not save on this device. Your draft is still here.");
+                        }
+                      }}
+                    />
+                  ) : (
+                    <p role="status" className="text-sm text-muted-foreground">
+                      Opening draft…
+                    </p>
+                  )
+                ) : selectedProject.kind === "personal" ? (
                   <QuickAddBar
-                    inbox={{ initialDraft: inboxDraft, saveDraft: saveInboxDraft }}
+                    key={selectedProject.grantId}
+                    inbox={{ initialDraft: "", saveDraft: async () => {}, audienceLabel: "Private project" }}
                     onAdd={async ({ titles, privateUrls }) => {
-                      try {
-                        await captureInbox(titles, privateUrls);
-                      } catch (error) {
-                        if (error instanceof Error && !(error instanceof DOMException)) throw error;
-                        throw new Error("Could not save on this device. Your draft is still here.");
+                      for (const title of titles) {
+                        await createTask(selectedProject.grantId, {
+                          title,
+                          ...(titles.length === 1 && privateUrls.length ? { privateUrls } : {}),
+                        });
                       }
                     }}
                   />
                 ) : (
-                  <p role="status" className="text-sm text-muted-foreground">
-                    Opening draft…
-                  </p>
-                )
-              ) : selectedProject.kind === "personal" ? (
-                <QuickAddBar
-                  key={selectedProject.grantId}
-                  inbox={{ initialDraft: "", saveDraft: async () => {}, audienceLabel: "Private project" }}
-                  onAdd={async ({ titles, privateUrls }) => {
-                    for (const title of titles) {
-                      await createTask(selectedProject.grantId, {
-                        title,
-                        ...(titles.length === 1 && privateUrls.length ? { privateUrls } : {}),
-                      });
-                    }
-                  }}
-                />
-              ) : (
-                <SharedComposer
-                  key={selectedProject.grantId}
-                  project={selectedProject}
-                  onCreate={async title => {
-                    await createTask(selectedProject.grantId, { title });
-                  }}
-                  onSaveDraft={draft => saveSharedDraft(selectedProject.grantId, "new", draft)}
-                  onClearDraft={() => clearSharedDraft(selectedProject.grantId, "new")}
-                />
-              )}
+                  <SharedComposer
+                    key={selectedProject.grantId}
+                    project={selectedProject}
+                    onCreate={async title => {
+                      await createTask(selectedProject.grantId, { title });
+                    }}
+                    onSaveDraft={draft => saveSharedDraft(selectedProject.grantId, "new", draft)}
+                    onClearDraft={() => clearSharedDraft(selectedProject.grantId, "new")}
+                  />
+                ))}
 
-              {!selectedProject.loaded && failed && projectVisibleTasks.length === 0 ? (
+              {effectiveLayout === "calendar" ? (
+                renderCalendarView()
+              ) : effectiveLayout === "board" ? (
+                renderBoardView(
+                  !selectedProject.loaded && failed ? (
+                    <EmptyState
+                      variant="sync-error"
+                      title="Tasks are unavailable"
+                      description="Reconnect to load this project. You can still add a task on this device."
+                    />
+                  ) : selectedProject.kind === "inbox" ? (
+                    <EmptyState
+                      variant="inbox-clear"
+                      title="All clear for today"
+                      description="Nothing left in your inbox. Add a task when something new comes up."
+                    />
+                  ) : (
+                    <EmptyState
+                      variant="project-empty"
+                      title="No open tasks"
+                      description={
+                        isSharedProject(selectedProject)
+                          ? "Add a task above to share it with project members."
+                          : "Add a task above to plan your work."
+                      }
+                    />
+                  ),
+                )
+              ) : !selectedProject.loaded && failed && projectVisibleTasks.length === 0 ? (
                 <EmptyState
                   variant="sync-error"
                   title="Tasks are unavailable"
@@ -1611,42 +2322,27 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
                     }
                   />
                 )
+              ) : effectiveGroupBy !== "section" ? (
+                renderGroupedList(projectGroupedRoots, false)
               ) : (
                 <div className="space-y-6">
-                  {(unsectionedTasks.length > 0 || !selectedProject.loaded) && (
-                    <TaskTree
-                      tasks={unsectionedTasks.map(task =>
-                        toShowcaseTask(
-                          task,
-                          selectedProject,
-                          labelNameById,
-                          "",
-                          todayStr,
-                          tomorrowStr,
-                          viewerTz,
-                        ),
-                      )}
-                      privateLinks={renderPrivateLinks(unsectionedTasks)}
-                      dataState={
-                        !selectedProject.loaded && unsectionedTasks.length === 0
+                  {(unsectionedRoots.length > 0 || !selectedProject.loaded) &&
+                    renderTreeNodes(unsectionedRoots, {
+                      showProjectName: false,
+                      defaultExpandAll: true,
+                      dataState:
+                        !selectedProject.loaded && unsectionedRoots.length === 0
                           ? "loading"
-                          : "loaded"
-                      }
-                      onRetry={retry}
-                      onEdit={row =>
-                        setDetailTarget({ grantId: selectedProject.grantId, taskId: row.id })
-                      }
-                      onToggleComplete={id => {
-                        const task = unsectionedTasks.find(item => item.id === id);
-                        if (task) void toggleComplete(selectedProject, task);
-                      }}
-                    />
-                  )}
+                          : "loaded",
+                      onRetry: retry,
+                      sectionNameForTask: () => "",
+                    })}
 
                   {activeSections.map(section => {
-                    const sectionTasks = projectVisibleTasks.filter(
-                      task => task.sectionId === section.id,
+                    const sectionRoots = projectTreeRoots.filter(
+                      node => node.task.sectionId === section.id,
                     );
+                    const sectionTaskCount = collectTreeTasks(sectionRoots).length;
                     return (
                       <section key={section.id} className="space-y-2">
                         <div className="flex items-center justify-between gap-2 border-b border-border pb-1.5">
@@ -1669,7 +2365,7 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
                             )}
                             <span className="truncate [overflow-wrap:anywhere]">{section.name}</span>
                             <span className="text-xs font-normal tabular-nums text-muted-foreground">
-                              {sectionTasks.length}
+                              {sectionTaskCount}
                             </span>
                           </button>
                           <Button
@@ -1683,30 +2379,13 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
                           </Button>
                         </div>
 
-                        {!section.collapsed && sectionTasks.length > 0 && (
-                          <TaskTree
-                            tasks={sectionTasks.map(task =>
-                              toShowcaseTask(
-                                task,
-                                selectedProject,
-                                labelNameById,
-                                section.name,
-                                todayStr,
-                                tomorrowStr,
-                                viewerTz,
-                              ),
-                            )}
-                            privateLinks={renderPrivateLinks(sectionTasks)}
-                            dataState="loaded"
-                            onEdit={row =>
-                              setDetailTarget({ grantId: selectedProject.grantId, taskId: row.id })
-                            }
-                            onToggleComplete={id => {
-                              const task = sectionTasks.find(item => item.id === id);
-                              if (task) void toggleComplete(selectedProject, task);
-                            }}
-                          />
-                        )}
+                        {!section.collapsed &&
+                          sectionRoots.length > 0 &&
+                          renderTreeNodes(sectionRoots, {
+                            showProjectName: false,
+                            defaultExpandAll: true,
+                            sectionNameForTask: () => section.name,
+                          })}
                       </section>
                     );
                   })}
@@ -1751,6 +2430,7 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
           task={detailTask}
           project={detailProject}
           projects={activeProjects}
+          tasksInProject={visibleWorkspaceTasks(detailProject, true)}
           sections={detailProject.sections.filter(section => !section.archived)}
           personalLabels={activePersonalLabels}
           sharedLabels={
@@ -1759,6 +2439,12 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
               : []
           }
           conflict={detailProject.conflicts[detailTask.id]}
+          onCreateSubtask={async ({ parentId, title }) => {
+            await createTask(detailProject.grantId, { title, parentId });
+          }}
+          onOpenSubtask={taskId =>
+            setDetailTarget({ grantId: detailProject.grantId, taskId })
+          }
           onSaveDetails={async patch => {
             const payload: Parameters<typeof updateTask>[1] = {
               taskId: detailTask.id,
@@ -1778,6 +2464,9 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
                 : {}),
               ...(patch.sectionId !== undefined
                 ? { sectionId: { value: patch.sectionId, baseVersion: detailTask.sectionVersion } }
+                : {}),
+              ...(patch.parentId !== undefined
+                ? { parentId: { value: patch.parentId, baseVersion: detailTask.parentVersion } }
                 : {}),
               ...(patch.schedule !== undefined
                 ? {

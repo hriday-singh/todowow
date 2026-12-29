@@ -57,6 +57,7 @@ it("enforces HTTP origin, session, shape, isolation, revocation, conflicts, and 
       "004-projects",
       "005-workspace",
       "006-scheduling",
+      "007-views-and-subtasks",
     ]) {
       db.exec(readFileSync(`migrations/${migration}.sql`, "utf8"));
     }
@@ -252,6 +253,7 @@ it("supports scheduling fields, task.completeOccurrence, validation, C24/C34, an
       "004-projects",
       "005-workspace",
       "006-scheduling",
+      "007-views-and-subtasks",
     ]) {
       db.exec(readFileSync(`migrations/${migration}.sql`, "utf8"));
     }
@@ -424,6 +426,297 @@ it("supports scheduling fields, task.completeOccurrence, validation, C24/C34, an
     }, memberCookie);
     expect(revokedComplete.status).toBe(403);
     expect(await revokedComplete.json()).toEqual({ error: "revoked" });
+  } finally {
+    service.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30000);
+
+it("supports view.setPreference, POST /api/workspace/preferences, validation, shared labels, and revocation over HTTP", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tw-workspace-prefs-http-"));
+  const file = join(dir, "test.sqlite");
+  const origin = "http://localhost:3000";
+  const password = randomBytes(20).toString("hex");
+  const env = { ...process.env, BETTER_AUTH_URL: origin, TODOWOW_DB: file };
+
+  const post = (path: string, body: unknown, cookie = "", source = origin) =>
+    new Request(origin + "/api/" + path, {
+      method: "POST",
+      body: JSON.stringify(body),
+      headers: { "content-type": "application/json", origin: source, cookie },
+    });
+
+  const inviteFor = (address: string) => {
+    const link = execFileSync(process.execPath, ["scripts/invite.mjs", address], { env, encoding: "utf8" });
+    return new URL(link.trim()).hash.slice("#invite=".length);
+  };
+
+  const projectCli = (...args: string[]) =>
+    execFileSync(process.execPath, ["scripts/project.mjs", ...args], { env, encoding: "utf8" }).trim();
+
+  writeFileSync(file, "");
+  const service = createService(file, origin, randomBytes(32).toString("hex"));
+  const { db } = service;
+
+  const enroll = async (email: string) => {
+    const res = await authenticate(service, post("auth/accept-invite", {
+      email,
+      password,
+      invite: inviteFor(email),
+    }));
+    expect(res.status).toBe(200);
+    return res.headers.getSetCookie()[0].split(";")[0];
+  };
+
+  const call = (resource: string, body: unknown, cookie = "", source = origin) =>
+    workspaceRequest(service, post("workspace/" + resource, body, cookie, source));
+
+  try {
+    for (const migration of [
+      "001-private-inbox",
+      "002-auth",
+      "003-private-links",
+      "004-projects",
+      "005-workspace",
+      "006-scheduling",
+      "007-views-and-subtasks",
+    ]) {
+      db.exec(readFileSync(`migrations/${migration}.sql`, "utf8"));
+    }
+
+    const ownerEmail = "prefs-owner@example.test";
+    const memberEmail = "prefs-member@example.test";
+    const ownerCookie = await enroll(ownerEmail);
+    const memberCookie = await enroll(memberEmail);
+
+    const scopeFor = async (cookie: string) => {
+      const res = await inboxRequest(service, new Request(origin + "/api/inbox/scope", { headers: { cookie } }));
+      expect(res.status).toBe(200);
+      return await res.json() as { ownerId: string; generation: string };
+    };
+
+    const ownerInbox = await scopeFor(ownerCookie);
+    const memberInbox = await scopeFor(memberCookie);
+    const sharedProjectId = projectCli("create", "Views Team", ownerEmail);
+    const memberGrant = projectCli("grant", sharedProjectId, memberEmail);
+    const memberScope = { ...memberInbox, projectId: sharedProjectId, grantId: memberGrant };
+
+    const ownerGrants = await (await call("grants", { scope: ownerInbox, after: null }, ownerCookie)).json() as {
+      projects: Array<{ projectId: string; grantId: string }>;
+    };
+    const ownerSharedGrant = ownerGrants.projects.find(p => p.projectId === sharedProjectId)!;
+    const ownerScope = { ...ownerInbox, projectId: sharedProjectId, grantId: ownerSharedGrant.grantId };
+
+    // Create owner personal label and shared label.
+    const ownerPersonalLabelId = randomUUID();
+    const sharedLabelId = randomUUID();
+    expect((await call("operations", {
+      scope: ownerInbox,
+      operation: {
+        id: randomUUID(),
+        kind: "label.create",
+        labelId: ownerPersonalLabelId,
+        projectId: null,
+        name: "OwnerOnly",
+      },
+    }, ownerCookie)).status).toBe(200);
+    expect((await call("operations", {
+      scope: ownerScope,
+      operation: {
+        id: randomUUID(),
+        kind: "label.create",
+        labelId: sharedLabelId,
+        projectId: sharedProjectId,
+        name: "TeamTag",
+      },
+    }, ownerCookie)).status).toBe(200);
+
+    // Shape validation returns 400 on /api/workspace/preferences and view.setPreference.
+    expect((await call("preferences", { scope: ownerInbox, extra: true }, ownerCookie)).status).toBe(400);
+    expect((await call("preferences", { scope: memberScope }, memberCookie)).status).toBe(400);
+    for (const badOp of [
+      {
+        id: randomUUID(),
+        kind: "view.setPreference",
+        viewKey: "invalid-key",
+        layout: "list",
+        groupBy: "section",
+        calendarSpan: null,
+        boardGroupKey: null,
+      },
+      {
+        id: randomUUID(),
+        kind: "view.setPreference",
+        viewKey: "today",
+        layout: "grid",
+        groupBy: "section",
+        calendarSpan: null,
+        boardGroupKey: null,
+      },
+      {
+        id: randomUUID(),
+        kind: "view.setPreference",
+        viewKey: "today",
+        layout: "calendar",
+        groupBy: "section",
+        calendarSpan: "year",
+        boardGroupKey: null,
+      },
+      {
+        id: randomUUID(),
+        kind: "view.setPreference",
+        viewKey: "today",
+        layout: "board",
+        groupBy: "priority",
+        calendarSpan: null,
+        boardGroupKey: "",
+      },
+      {
+        id: randomUUID(),
+        kind: "view.setPreference",
+        viewKey: "today",
+        layout: "list",
+        groupBy: "section",
+        calendarSpan: null,
+        boardGroupKey: null,
+        extra: 1,
+      },
+    ]) {
+      expect((await call("operations", { scope: memberInbox, operation: badOp }, memberCookie)).status).toBe(400);
+    }
+
+    // Member saves preferences for today, shared project, and shared label.
+    expect((await call("operations", {
+      scope: memberInbox,
+      operation: {
+        id: randomUUID(),
+        kind: "view.setPreference",
+        viewKey: "today",
+        layout: "calendar",
+        groupBy: "priority",
+        calendarSpan: "month",
+        boardGroupKey: null,
+      },
+    }, memberCookie)).status).toBe(200);
+    expect((await call("operations", {
+      scope: memberInbox,
+      operation: {
+        id: randomUUID(),
+        kind: "view.setPreference",
+        viewKey: `project:${sharedProjectId}`,
+        layout: "board",
+        groupBy: "section",
+        calendarSpan: null,
+        boardGroupKey: "section:none",
+      },
+    }, memberCookie)).status).toBe(200);
+    expect((await call("operations", {
+      scope: memberInbox,
+      operation: {
+        id: randomUUID(),
+        kind: "view.setPreference",
+        viewKey: `label:${sharedLabelId}`,
+        layout: "list",
+        groupBy: "label",
+        calendarSpan: null,
+        boardGroupKey: null,
+      },
+    }, memberCookie)).status).toBe(200);
+
+    // Member cannot save preference for owner's personal label.
+    const deniedLabel = await call("operations", {
+      scope: memberInbox,
+      operation: {
+        id: randomUUID(),
+        kind: "view.setPreference",
+        viewKey: `label:${ownerPersonalLabelId}`,
+        layout: "list",
+        groupBy: "section",
+        calendarSpan: null,
+        boardGroupKey: null,
+      },
+    }, memberCookie);
+    expect(deniedLabel.status).toBe(403);
+    expect(await deniedLabel.json()).toEqual({ error: "revoked" });
+
+    const memberPrefsRes = await call("preferences", { scope: memberInbox }, memberCookie);
+    expect(memberPrefsRes.status).toBe(200);
+    expect(await memberPrefsRes.json()).toEqual({
+      preferences: [
+        {
+          viewKey: `label:${sharedLabelId}`,
+          layout: "list",
+          groupBy: "label",
+          calendarSpan: null,
+          boardGroupKey: null,
+        },
+        {
+          viewKey: `project:${sharedProjectId}`,
+          layout: "board",
+          groupBy: "section",
+          calendarSpan: null,
+          boardGroupKey: "section:none",
+        },
+        {
+          viewKey: "today",
+          layout: "calendar",
+          groupBy: "priority",
+          calendarSpan: "month",
+          boardGroupKey: null,
+        },
+      ],
+    });
+
+    // Revoking member hides project and shared label preferences and blocks writes with 403.
+    projectCli("revoke", sharedProjectId, memberEmail);
+    const revokedWrite = await call("operations", {
+      scope: memberInbox,
+      operation: {
+        id: randomUUID(),
+        kind: "view.setPreference",
+        viewKey: `project:${sharedProjectId}`,
+        layout: "list",
+        groupBy: "section",
+        calendarSpan: null,
+        boardGroupKey: null,
+      },
+    }, memberCookie);
+    expect(revokedWrite.status).toBe(403);
+    expect(await revokedWrite.json()).toEqual({ error: "revoked" });
+
+    const afterRevokeRes = await call("preferences", { scope: memberInbox }, memberCookie);
+    expect(afterRevokeRes.status).toBe(200);
+    expect(await afterRevokeRes.json()).toEqual({
+      preferences: [
+        {
+          viewKey: "today",
+          layout: "calendar",
+          groupBy: "priority",
+          calendarSpan: "month",
+          boardGroupKey: null,
+        },
+      ],
+    });
+
+    // Snapshot includes parentVersion on tasks.
+    const parentTaskId = randomUUID();
+    expect((await call("operations", {
+      scope: ownerScope,
+      operation: {
+        id: randomUUID(),
+        kind: "task.create",
+        taskId: parentTaskId,
+        projectId: sharedProjectId,
+        title: "Root task",
+      },
+    }, ownerCookie)).status).toBe(200);
+    const snap = await (await call("snapshot", { scope: ownerScope, after: null }, ownerCookie)).json() as {
+      tasks: Array<{ id: string; parentId: string | null; parentVersion: number }>;
+    };
+    expect(snap.tasks.find(t => t.id === parentTaskId)).toMatchObject({
+      parentId: null,
+      parentVersion: 1,
+    });
   } finally {
     service.close();
     rmSync(dir, { recursive: true, force: true });

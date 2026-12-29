@@ -13,6 +13,7 @@ import {
   type WorkspaceOperation,
   type WorkspaceProjectGrant,
   type WorkspaceTask,
+  type WorkspaceViewPreference,
 } from "@todowow/shared";
 import {
   buildConflictResolutionOp,
@@ -32,6 +33,7 @@ export function useWorkspace(scope: InboxScope, onSignedOut: () => void) {
   const { ownerId, generation } = scope;
   const [projects, setProjects] = useState<LocalWorkspaceProject[]>([]);
   const [personalLabels, setPersonalLabels] = useState<WorkspaceLabel[]>([]);
+  const [viewPreferences, setViewPreferences] = useState<Record<string, WorkspaceViewPreference>>({});
   const [inboxDraft, setInboxDraft] = useState("");
   const [inboxDraftLoaded, setInboxDraftLoaded] = useState(false);
   const [selectedView, setSelectedView] = useState<WorkspaceView>({ kind: "today" });
@@ -63,11 +65,16 @@ export function useWorkspace(scope: InboxScope, onSignedOut: () => void) {
       }
     }
 
-    function display(rows: LocalWorkspaceProject[], labels: WorkspaceLabel[]) {
+    function display(
+      rows: LocalWorkspaceProject[],
+      labels: WorkspaceLabel[],
+      preferences: Record<string, WorkspaceViewPreference>,
+    ) {
       if (closed) return;
       const sorted = sortWorkspaceProjects(rows);
       setProjects(sorted);
       setPersonalLabels(labels);
+      setViewPreferences(preferences);
       fallbackIfRevoked(sorted);
     }
 
@@ -78,6 +85,7 @@ export function useWorkspace(scope: InboxScope, onSignedOut: () => void) {
         if (closed) return;
         setProjects(snapshot.projects);
         setPersonalLabels(snapshot.meta.personalLabels);
+        setViewPreferences(snapshot.meta.viewPreferences);
         setInboxDraft(snapshot.meta.inboxDraft);
         setInboxDraftLoaded(true);
         fallbackIfRevoked(snapshot.projects);
@@ -214,8 +222,20 @@ export function useWorkspace(scope: InboxScope, onSignedOut: () => void) {
     if (active !== controller.current) return;
     setProjects(snapshot.projects);
     setPersonalLabels(snapshot.meta.personalLabels);
+    setViewPreferences(snapshot.meta.viewPreferences);
     setInboxDraft(snapshot.meta.inboxDraft);
   }, []);
+
+  const setViewPreference = useCallback(
+    async (pref: WorkspaceViewPreference) => {
+      const active = requireActive();
+      const nextMeta = await active.store.enqueueViewPreference(pref);
+      if (active !== controller.current) return;
+      setViewPreferences(nextMeta.viewPreferences);
+      active.sync();
+    },
+    [requireActive],
+  );
 
   const selectView = useCallback((view: WorkspaceView) => {
     currentView.current = view;
@@ -481,6 +501,7 @@ export function useWorkspace(scope: InboxScope, onSignedOut: () => void) {
       input: {
         title: string;
         sectionId?: string | null;
+        parentId?: string | null;
         description?: string;
         priority?: Priority;
         labelIds?: string[];
@@ -506,6 +527,7 @@ export function useWorkspace(scope: InboxScope, onSignedOut: () => void) {
         projectId: project.projectId,
         title: input.title,
         ...(input.sectionId !== undefined ? { sectionId: input.sectionId } : {}),
+        ...(input.parentId !== undefined ? { parentId: input.parentId } : {}),
         ...(input.description !== undefined ? { description: input.description } : {}),
         ...(input.priority !== undefined ? { priority: input.priority } : {}),
         ...(input.labelIds !== undefined ? { labelIds: input.labelIds } : {}),
@@ -712,6 +734,8 @@ export function useWorkspace(scope: InboxScope, onSignedOut: () => void) {
     projects,
     inboxProject: projects.find(project => project.kind === "inbox"),
     personalLabels,
+    viewPreferences,
+    setViewPreference,
     selectedView,
     selectView,
     status,

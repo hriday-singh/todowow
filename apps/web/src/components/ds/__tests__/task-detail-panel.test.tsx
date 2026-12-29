@@ -96,6 +96,7 @@ function makeTask(overrides: Partial<WorkspaceTask> = {}): WorkspaceTask {
     projectId: "p-inbox",
     sectionId: "sec-1",
     parentId: null,
+    parentVersion: 1,
     sortOrder: 0,
     title: "Draft synthetic quarterly note",
     titleVersion: 1,
@@ -842,5 +843,262 @@ describe("TaskDetailPanel", () => {
       title: "Draft synthetic quarterly note",
       description: "Review checklist items",
     });
+  });
+
+  it("renders subtasks section with level badge, opens subtask and parent, and adds a subtask without saving parent form", async () => {
+    const user = userEvent.setup();
+    const handlers = makeHandlers();
+    const onCreateSubtask = vi.fn();
+    const onOpenSubtask = vi.fn();
+
+    const rootTask = makeTask({ id: "t-root", title: "Root task", parentId: null });
+    const childOne = makeTask({
+      id: "t-child-1",
+      title: "First subtask",
+      parentId: "t-root",
+      completed: false,
+    });
+    const childTwo = makeTask({
+      id: "t-child-2",
+      title: "Second subtask",
+      parentId: "t-root",
+      completed: true,
+    });
+    const grandChild = makeTask({
+      id: "t-grandchild",
+      title: "Nested grandchild",
+      parentId: "t-child-1",
+    });
+    const tasksInProject = [rootTask, childOne, childTwo, grandChild];
+
+    const { rerender } = render(
+      <TaskDetailPanel
+        open
+        task={rootTask}
+        project={INBOX_PROJECT}
+        projects={ALL_PROJECTS}
+        sections={INBOX_SECTIONS}
+        tasksInProject={tasksInProject}
+        personalLabels={PERSONAL_LABELS}
+        sharedLabels={SHARED_LABELS}
+        onCreateSubtask={onCreateSubtask}
+        onOpenSubtask={onOpenSubtask}
+        {...handlers}
+      />,
+    );
+
+    const subtasksSection = await screen.findByRole("region", { name: "Subtasks" });
+    expect(within(subtasksSection).getByText("Level 1 of 4")).toBeInTheDocument();
+    const firstRow = within(subtasksSection).getByText("First subtask").closest("li");
+    const secondRow = within(subtasksSection).getByText("Second subtask").closest("li");
+    expect(firstRow).not.toBeNull();
+    expect(secondRow).not.toBeNull();
+    expect(within(firstRow!).getByText("Open", { selector: "span" })).toBeInTheDocument();
+    expect(within(firstRow!).getByText("1 subtask")).toBeInTheDocument();
+    expect(within(secondRow!).getByText("Completed", { selector: "span" })).toBeInTheDocument();
+
+    await user.click(
+      within(subtasksSection).getByRole("button", { name: "Open subtask First subtask" }),
+    );
+    expect(onOpenSubtask).toHaveBeenCalledWith("t-child-1");
+
+    // Edit parent title to verify adding a subtask does not submit the main form
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Edited root title" } });
+
+    const subtaskInput = within(subtasksSection).getByLabelText("New subtask title");
+    fireEvent.change(subtaskInput, { target: { value: "  Third subtask  " } });
+    await user.click(within(subtasksSection).getByRole("button", { name: "Add subtask" }));
+
+    await waitFor(() => {
+      expect(onCreateSubtask).toHaveBeenCalledWith({
+        parentId: "t-root",
+        title: "Third subtask",
+      });
+    });
+    expect(handlers.onSaveDetails).not.toHaveBeenCalled();
+    expect(subtaskInput).toHaveValue("");
+
+    // Opening a child task renders the Parent jump button
+    rerender(
+      <TaskDetailPanel
+        open
+        task={childOne}
+        project={INBOX_PROJECT}
+        projects={ALL_PROJECTS}
+        sections={INBOX_SECTIONS}
+        tasksInProject={tasksInProject}
+        personalLabels={PERSONAL_LABELS}
+        sharedLabels={SHARED_LABELS}
+        onCreateSubtask={onCreateSubtask}
+        onOpenSubtask={onOpenSubtask}
+        {...handlers}
+      />,
+    );
+
+    const parentBtn = await screen.findByRole("button", { name: "Parent: Root task" });
+    await user.click(parentBtn);
+    expect(onOpenSubtask).toHaveBeenCalledWith("t-root");
+  });
+
+  it("hides add subtask controls and shows depth message on a level 4 task", async () => {
+    const handlers = makeHandlers();
+    const onCreateSubtask = vi.fn();
+
+    const l1 = makeTask({ id: "l-1", title: "Level one", parentId: null });
+    const l2 = makeTask({ id: "l-2", title: "Level two", parentId: "l-1" });
+    const l3 = makeTask({ id: "l-3", title: "Level three", parentId: "l-2" });
+    const l4 = makeTask({ id: "l-4", title: "Level four", parentId: "l-3" });
+
+    render(
+      <TaskDetailPanel
+        open
+        task={l4}
+        project={INBOX_PROJECT}
+        projects={ALL_PROJECTS}
+        sections={INBOX_SECTIONS}
+        tasksInProject={[l1, l2, l3, l4]}
+        personalLabels={PERSONAL_LABELS}
+        sharedLabels={SHARED_LABELS}
+        onCreateSubtask={onCreateSubtask}
+        {...handlers}
+      />,
+    );
+
+    const subtasksSection = await screen.findByRole("region", { name: "Subtasks" });
+    expect(within(subtasksSection).getByText("Level 4 of 4")).toBeInTheDocument();
+    expect(within(subtasksSection).getByText("No subtasks yet.")).toBeInTheDocument();
+    expect(
+      within(subtasksSection).getByText("Maximum subtask depth reached (4 levels)."),
+    ).toBeInTheDocument();
+    expect(within(subtasksSection).queryByLabelText("New subtask title")).not.toBeInTheDocument();
+    expect(
+      within(subtasksSection).queryByRole("button", { name: "Add subtask" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("blocks link text when adding a subtask in a shared project", async () => {
+    const user = userEvent.setup();
+    const handlers = makeHandlers();
+    const onCreateSubtask = vi.fn();
+
+    const sharedTask = makeTask({
+      id: "t-shared-parent",
+      projectId: "p-shared",
+      sectionId: null,
+      title: "Shared parent task",
+    });
+
+    render(
+      <TaskDetailPanel
+        open
+        task={sharedTask}
+        project={SHARED_PROJECT}
+        projects={ALL_PROJECTS}
+        sections={[]}
+        tasksInProject={[sharedTask]}
+        personalLabels={PERSONAL_LABELS}
+        sharedLabels={SHARED_LABELS}
+        onCreateSubtask={onCreateSubtask}
+        {...handlers}
+      />,
+    );
+
+    const subtasksSection = await screen.findByRole("region", { name: "Subtasks" });
+    const subtaskInput = within(subtasksSection).getByLabelText("New subtask title");
+    fireEvent.change(subtaskInput, { target: { value: "Check https://example.test/private" } });
+    await user.click(within(subtasksSection).getByRole("button", { name: "Add subtask" }));
+
+    expect(within(subtasksSection).getByRole("alert")).toHaveTextContent(
+      "Links stay private. Remove any link text before saving.",
+    );
+    expect(onCreateSubtask).not.toHaveBeenCalled();
+  });
+
+  it("filters invalid parent candidates and saves updated parentId", async () => {
+    const user = userEvent.setup();
+    const handlers = makeHandlers();
+
+    const target = makeTask({ id: "t-target", title: "Target branch", parentId: null });
+    const targetChild = makeTask({
+      id: "t-target-child",
+      title: "Target descendant",
+      parentId: "t-target",
+    });
+    const depth1 = makeTask({ id: "d-1", title: "Chain 1", parentId: null });
+    const depth2 = makeTask({ id: "d-2", title: "Chain 2", parentId: "d-1" });
+    const depth3 = makeTask({ id: "d-3", title: "Chain 3 (too deep)", parentId: "d-2" });
+    const depth4 = makeTask({ id: "d-4", title: "Chain 4 (too deep)", parentId: "d-3" });
+
+    render(
+      <TaskDetailPanel
+        open
+        task={target}
+        project={INBOX_PROJECT}
+        projects={ALL_PROJECTS}
+        sections={INBOX_SECTIONS}
+        tasksInProject={[target, targetChild, depth1, depth2, depth3, depth4]}
+        personalLabels={PERSONAL_LABELS}
+        sharedLabels={SHARED_LABELS}
+        {...handlers}
+      />,
+    );
+
+    await user.click(await screen.findByLabelText("Parent task"));
+
+    expect(await screen.findByRole("radio", { name: "None (top-level)" })).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "Chain 1" })).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "Chain 2" })).toBeInTheDocument();
+
+    expect(screen.queryByRole("radio", { name: "Target branch" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("radio", { name: "Target descendant" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("radio", { name: "Chain 3 (too deep)" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("radio", { name: "Chain 4 (too deep)" })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("radio", { name: "Chain 2" }));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() => {
+      expect(handlers.onSaveDetails).toHaveBeenCalledWith({
+        parentId: "d-2",
+      });
+    });
+  });
+
+  it("renders parentId conflict comparison inside Version conflict alert", async () => {
+    const handlers = makeHandlers();
+
+    const serverParent = makeTask({ id: "p-server", title: "Server parent task" });
+    const localParent = makeTask({ id: "p-local", title: "Local parent task" });
+    const task = makeTask({ id: "t-conflict", title: "Moved task", parentId: "p-server" });
+
+    const parentConflict: WorkspaceConflictDraft = {
+      fields: ["parentId"],
+      deleted: false,
+      localParentId: "p-local",
+      parentBaseVersion: 1,
+    };
+
+    render(
+      <TaskDetailPanel
+        open
+        task={task}
+        project={INBOX_PROJECT}
+        projects={ALL_PROJECTS}
+        sections={INBOX_SECTIONS}
+        tasksInProject={[serverParent, localParent, task]}
+        personalLabels={PERSONAL_LABELS}
+        sharedLabels={SHARED_LABELS}
+        conflict={parentConflict}
+        {...handlers}
+      />,
+    );
+
+    expect(await screen.findByText("Version conflict")).toBeInTheDocument();
+    const serverBox = screen.getByText("Current server parent").parentElement;
+    const localBox = screen.getByText("Your local draft").parentElement;
+    expect(serverBox).not.toBeNull();
+    expect(localBox).not.toBeNull();
+    expect(within(serverBox!).getByText("Server parent task")).toBeInTheDocument();
+    expect(within(localBox!).getByText("Local parent task")).toBeInTheDocument();
   });
 });

@@ -1,6 +1,6 @@
 # Local website setup
 
-Use Node 24 and pnpm. Work from apps/web. No migration runs on startup. The owner applies [001](../apps/web/migrations/001-private-inbox.sql), [002](../apps/web/migrations/002-auth.sql), [003](../apps/web/migrations/003-private-links.sql), [004](../apps/web/migrations/004-projects.sql), [005](../apps/web/migrations/005-workspace.sql), and [006](../apps/web/migrations/006-scheduling.sql) in order to a local SQLite file outside the checkout. Use a fresh disposable database for development. Never put an account database in a public directory.
+Use Node 24 and pnpm. Work from apps/web. No migration runs on startup. The owner applies [001](../apps/web/migrations/001-private-inbox.sql), [002](../apps/web/migrations/002-auth.sql), [003](../apps/web/migrations/003-private-links.sql), [004](../apps/web/migrations/004-projects.sql), [005](../apps/web/migrations/005-workspace.sql), [006](../apps/web/migrations/006-scheduling.sql), and [007](../apps/web/migrations/007-views-and-subtasks.sql) in order to a local SQLite file outside the checkout. Use a fresh disposable database for development. Never put an account database in a public directory.
 
 Copy [.env.example](../apps/web/.env.example) to .env.local. Set the absolute database path, the exact site origin without a trailing slash and a unique random secret. Use HTTPS outside loopback. Run `pnpm dev` locally. The showcase remains at /design-system.
 
@@ -38,5 +38,15 @@ Migration 006 adds planned dates, optional wall times, floating or fixed IANA ti
 Today shows a daily capacity summary built only from currently visible open tasks, listing total estimated duration separately from the count of unestimated tasks. Overdue items appear in a collapsible section with a bulk reschedule button that moves planned dates to today without changing any deadline. Capturing a task from Today saves it to your Inbox scheduled for today. Upcoming groups tasks across overdue, today, tomorrow, the next 14 days, later dates, and a collapsible section for tasks that have a duration estimate without a planned date.
 
 Task details provide non-native pickers for planned date, time, repeat rule, hard deadline, duration estimate, and relative or fixed reminders, plus a time zone policy selector. Selecting a skipped spring DST time shows a confirmation action preserving the minutes after the shift; a repeated fall DST time displays both offsets and uses the first occurrence once. Recurring tasks offer moving one occurrence without changing the repeat anchor or editing the full rule, and completing a series forever.
+
+## List, Board, Calendar and subtasks
+
+Migration 007 adds subtask parent version tracking, database triggers for same-project nesting, and saved per-view layout preferences. Today, Upcoming, Inbox, project views, and label views switch live between **List**, **Board**, and the built-in **Calendar** over the same task records. Each view remembers its layout, grouping, calendar span, and selected phone board group on the server and locally.
+
+**Board** groups tasks by section, domain label, or priority without moving tasks between projects. On phones, Board displays one group at a time with horizontal swipe gestures and direct jump pills, and returns to the selected group when you come back to that view.
+
+**Calendar** provides Day, Week, and Month views and built-in time-blocking over the same tasks without requiring an external calendar account. On phones, Calendar opens on Day with an unclipped date heading and keeps Week and Month readable without sideways clipping. Time-blocking a task updates its planned date and time while keeping any fixed deadline unchanged.
+
+**Subtasks** support up to four collapsible levels in List and Board. The server enforces same-project parenting and rejects cycles, depth above four levels, and cross-project moves that would expose a descendant containing restricted link text. On phones, subtasks offer focused branch navigation with a visible path back to parent levels.
 
 See the [REST contract](openapi.yaml). The service uses database-backed per-minute limits shared across this small installation. It does not trust client forwarding headers. Before real users, test limits behind the home proxy and settle account recovery, retention, export, device cleanup, backups and restore reconciliation. Do not enable live use yet.

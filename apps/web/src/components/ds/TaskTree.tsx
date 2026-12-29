@@ -36,6 +36,8 @@ export interface TaskTreeProps {
   tasks: ShowcaseTask[];
   dataState?: ShowcaseDataState;
   privateLinks?: Record<string, string[]>;
+  defaultExpandAll?: boolean;
+  parentHints?: Record<string, string>;
   onToggleComplete: (taskId: string) => void;
   onMoveTask?: (taskId: string, direction: "up" | "down") => void;
   onStartFocus?: (task: ShowcaseTask) => void;
@@ -134,15 +136,30 @@ function getRowPrivateLinks(
   return { provided: true, urls };
 }
 
+function getRowParentHint(
+  parentHints: Record<string, string> | undefined,
+  taskId: string,
+): string | null {
+  if (!parentHints || !Object.prototype.hasOwnProperty.call(parentHints, taskId)) {
+    return null;
+  }
+  const value = parentHints[taskId];
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
 function TaskRowNode({
   task,
   depth,
+  baseDepth,
   index,
   siblingCount,
   isLast,
   ancestorHasMore,
+  defaultExpandAll,
   expandedIds,
+  collapsedIds,
   privateLinks,
+  parentHints,
   hasRowActions,
   onToggleExpand,
   onToggleComplete,
@@ -154,12 +171,16 @@ function TaskRowNode({
 }: {
   task: ShowcaseTask;
   depth: number;
+  baseDepth: number;
   index: number;
   siblingCount: number;
   isLast: boolean;
   ancestorHasMore: boolean[];
+  defaultExpandAll: boolean;
   expandedIds: Set<string>;
+  collapsedIds: Set<string>;
   privateLinks?: Record<string, string[]>;
+  parentHints?: Record<string, string>;
   hasRowActions: boolean;
   onToggleExpand: (id: string) => void;
   onToggleComplete: (id: string) => void;
@@ -171,9 +192,10 @@ function TaskRowNode({
 }) {
   const reduced = useIconReducedMotion();
   const hasSubtasks = task.subtasks.length > 0;
-  const isExpanded = expandedIds.has(task.id);
+  const isExpanded = defaultExpandAll ? !collapsedIds.has(task.id) : expandedIds.has(task.id);
   const subCounts = countSubtasks(task);
   const rowPrivateLinks = getRowPrivateLinks(privateLinks, task.id);
+  const parentHint = getRowParentHint(parentHints, task.id);
 
   return (
     <motion.li
@@ -336,6 +358,12 @@ function TaskRowNode({
                   {task.projectName}
                 </span>
               )}
+              {parentHint && (
+                <span className="inline-flex min-w-0 items-start gap-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">
+                  <FolderTree className="my-[1px] size-3 shrink-0" aria-hidden="true" />
+                  <span>{`Subtask of ${parentHint}`}</span>
+                </span>
+              )}
               {task.hasPrivateLink && !rowPrivateLinks.provided && (
                 <span className="inline-flex items-center gap-1 text-muted-foreground">
                   <Lock className="size-3 shrink-0" aria-hidden="true" />
@@ -391,7 +419,7 @@ function TaskRowNode({
                   Focus branch
                 </button>
                 <span className="text-xs tabular-nums text-muted-foreground">
-                  Level {depth + 1} of 4
+                  Level {baseDepth + depth + 1} of 4
                 </span>
               </div>
             )}
@@ -422,7 +450,7 @@ function TaskRowNode({
 
       {/* Expand/collapse nested children with crisp height reveal */}
       <AnimatePresence initial={false}>
-        {hasSubtasks && isExpanded && depth < 3 && (
+        {hasSubtasks && isExpanded && baseDepth + depth < 3 && (
           <motion.ul
             key="subtasks"
             initial={reduced ? { opacity: 1 } : { height: 0, opacity: 0 }}
@@ -436,12 +464,16 @@ function TaskRowNode({
                 key={child.id}
                 task={child}
                 depth={depth + 1}
+                baseDepth={baseDepth}
                 index={childIndex}
                 siblingCount={task.subtasks.length}
                 isLast={childIndex === task.subtasks.length - 1}
                 ancestorHasMore={depth === 0 ? [] : [...ancestorHasMore, !isLast]}
+                defaultExpandAll={defaultExpandAll}
                 expandedIds={expandedIds}
+                collapsedIds={collapsedIds}
                 privateLinks={privateLinks}
+                parentHints={parentHints}
                 hasRowActions={hasRowActions}
                 onToggleExpand={onToggleExpand}
                 onToggleComplete={onToggleComplete}
@@ -468,6 +500,8 @@ export function TaskTree({
   tasks,
   dataState = "loaded",
   privateLinks,
+  defaultExpandAll = false,
+  parentHints,
   onToggleComplete,
   onMoveTask,
   onStartFocus,
@@ -483,6 +517,7 @@ export function TaskTree({
   const [expandedIds, setExpandedIds] = useState<Set<string>>(
     () => new Set(["t-1", "t-1-1", "t-1-1-1"]),
   );
+  const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set());
   const [focusedTaskId, setFocusedTaskId] = useState<string | null>(null);
   const [branchDirection, setBranchDirection] = useState(1);
   const [actionTarget, setActionTarget] = useState<{
@@ -496,6 +531,8 @@ export function TaskTree({
     return findTaskPath(tasks, focusedTaskId);
   }, [tasks, focusedTaskId]);
 
+  const baseDepth = focusedPath ? focusedPath.length - 1 : 0;
+
   const activeList = useMemo(() => {
     if (focusedPath && focusedPath.length > 0) {
       return [focusedPath[focusedPath.length - 1]];
@@ -504,6 +541,15 @@ export function TaskTree({
   }, [focusedPath, tasks]);
 
   const toggleExpand = (id: string) => {
+    if (defaultExpandAll) {
+      setCollapsedIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        return next;
+      });
+      return;
+    }
     setExpandedIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
@@ -514,7 +560,16 @@ export function TaskTree({
 
   const handleEnterBranch = (id: string) => {
     setBranchDirection(1);
-    setExpandedIds((prev) => new Set(prev).add(id));
+    if (defaultExpandAll) {
+      setCollapsedIds((prev) => {
+        if (!prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+    } else {
+      setExpandedIds((prev) => new Set(prev).add(id));
+    }
     setFocusedTaskId(id);
   };
 
@@ -644,12 +699,16 @@ export function TaskTree({
                   key={task.id}
                   task={task}
                   depth={0}
+                  baseDepth={baseDepth}
                   index={index}
                   siblingCount={arr.length}
                   isLast={index === arr.length - 1}
                   ancestorHasMore={[]}
+                  defaultExpandAll={defaultExpandAll}
                   expandedIds={expandedIds}
+                  collapsedIds={collapsedIds}
                   privateLinks={privateLinks}
+                  parentHints={parentHints}
                   hasRowActions={hasRowActions}
                   onToggleExpand={toggleExpand}
                   onToggleComplete={onToggleComplete}

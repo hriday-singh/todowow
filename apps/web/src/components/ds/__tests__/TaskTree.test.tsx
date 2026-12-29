@@ -225,4 +225,91 @@ describe("TaskTree W01-list adaptations", () => {
     const link = screen.getByRole("link", { name: /https:\/\/example\.test\/item\?x=1/i });
     expect(link).toHaveFocus();
   });
+
+  it("expands arbitrary UUID four-level trees when defaultExpandAll is true, toggles collapse, and keeps focused branch levels accurate", async () => {
+    const user = userEvent.setup();
+    const uuidTree: ShowcaseTask[] = [
+      makeTask({
+        id: "11111111-1111-4111-8111-111111111111",
+        title: "UUID Level 1 root",
+        subtasks: [
+          makeTask({
+            id: "22222222-2222-4222-8222-222222222222",
+            title: "UUID Level 2 branch",
+            subtasks: [
+              makeTask({
+                id: "33333333-3333-4333-8333-333333333333",
+                title: "UUID Level 3 branch",
+                subtasks: [
+                  makeTask({
+                    id: "44444444-4444-4444-8444-444444444444",
+                    title: "UUID Level 4 leaf",
+                  }),
+                ],
+              }),
+            ],
+          }),
+        ],
+      }),
+    ];
+
+    render(
+      <TaskTree
+        tasks={uuidTree}
+        defaultExpandAll
+        onToggleComplete={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("UUID Level 1 root")).toBeInTheDocument();
+    expect(screen.getByText("UUID Level 2 branch")).toBeInTheDocument();
+    expect(screen.getByText("UUID Level 3 branch")).toBeInTheDocument();
+    expect(screen.getByText("UUID Level 4 leaf")).toBeInTheDocument();
+
+    expect(screen.getByText("Level 1 of 4")).toBeInTheDocument();
+    expect(screen.getByText("Level 2 of 4")).toBeInTheDocument();
+    expect(screen.getByText("Level 3 of 4")).toBeInTheDocument();
+
+    // Collapse level 2 branch via chevron
+    const collapseL2 = screen.getByRole("button", {
+      name: "Collapse subtasks for UUID Level 2 branch",
+    });
+    await user.click(collapseL2);
+    await waitFor(() => {
+      expect(screen.queryByText("UUID Level 3 branch")).not.toBeInTheDocument();
+    });
+    expect(
+      screen.getByRole("button", { name: "Expand subtasks for UUID Level 2 branch" }),
+    ).toBeInTheDocument();
+
+    // Focus branch on the collapsed level 2 task expands it and shifts labels to start at Level 2 of 4
+    const focusButtons = screen.getAllByRole("button", { name: "Focus branch" });
+    await user.click(focusButtons[1]);
+
+    await waitFor(() => {
+      expect(screen.getByText("UUID Level 3 branch")).toBeInTheDocument();
+    });
+    expect(screen.getByText("UUID Level 4 leaf")).toBeInTheDocument();
+    expect(screen.getByText("Level 2 of 4")).toBeInTheDocument();
+    expect(screen.getByText("Level 3 of 4")).toBeInTheDocument();
+    expect(screen.queryByText("Level 1 of 4")).not.toBeInTheDocument();
+  });
+
+  it("renders orphaned parent hints from parentHints and ignores prototype property names", () => {
+    render(
+      <TaskTree
+        tasks={[
+          makeTask({ id: "orphan-1", title: "Orphaned subtask row" }),
+          makeTask({ id: "toString", title: "Prototype key task" }),
+        ]}
+        parentHints={{
+          "orphan-1": "Quarterly planning root",
+        }}
+        onToggleComplete={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Subtask of Quarterly planning root")).toBeInTheDocument();
+    expect(screen.queryByText(/Subtask of function/i)).not.toBeInTheDocument();
+  });
 });

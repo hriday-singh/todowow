@@ -25,9 +25,12 @@ import {
   MAX_DESCRIPTION_LENGTH,
   MAX_LABEL_NAME_LENGTH,
   MAX_SHARED_TITLE_LENGTH,
+  MAX_TASK_DEPTH,
   SHARED_LINK_PATTERN,
   formatRecurrenceSummary,
   formatTimeInViewerZone,
+  getTaskDepth,
+  getValidParentCandidates,
   localTodayDate,
   resolveZonedDateTime,
   validCivilDate,
@@ -75,6 +78,7 @@ export interface TaskDetailPanelProps {
   project: WorkspaceProjectGrant;
   projects: WorkspaceProjectGrant[];
   sections: WorkspaceSection[];
+  tasksInProject?: WorkspaceTask[];
   personalLabels: WorkspaceLabel[];
   sharedLabels: WorkspaceLabel[];
   conflict?: WorkspaceConflictDraft;
@@ -85,6 +89,7 @@ export interface TaskDetailPanelProps {
     description?: string;
     priority?: Priority;
     sectionId?: string | null;
+    parentId?: string | null;
     schedule?: TaskScheduleInput;
     durationMinutes?: number | null;
     deadlineDate?: string | null;
@@ -95,6 +100,8 @@ export interface TaskDetailPanelProps {
   onSetLabels: (addLabelIds: string[], removeLabelIds: string[]) => void | Promise<void>;
   onMoveProject: (toGrantId: string, toSectionId: string | null) => void | Promise<void>;
   onDelete: () => void | Promise<void>;
+  onCreateSubtask?: (input: { parentId: string; title: string }) => void | Promise<void>;
+  onOpenSubtask?: (taskId: string) => void;
   onQuickCreateLabel?: (input: {
     name: string;
     color: LabelColor;
@@ -107,6 +114,7 @@ export interface TaskDetailPanelProps {
 }
 
 const NO_SECTION_VALUE = "__none__";
+const NO_PARENT_VALUE = "__no_parent__";
 const FLOATING_TZ_VALUE = "__floating__";
 const DEFAULT_FIXED_TIME_ZONES = [
   "Asia/Kolkata",
@@ -502,6 +510,7 @@ interface TaskDetailPanelBodyProps {
   project: WorkspaceProjectGrant;
   projects: WorkspaceProjectGrant[];
   sections: WorkspaceSection[];
+  tasksInProject?: WorkspaceTask[];
   personalLabels: WorkspaceLabel[];
   sharedLabels: WorkspaceLabel[];
   conflict?: WorkspaceConflictDraft;
@@ -513,6 +522,8 @@ interface TaskDetailPanelBodyProps {
   onSetLabels: TaskDetailPanelProps["onSetLabels"];
   onMoveProject: TaskDetailPanelProps["onMoveProject"];
   onDelete: TaskDetailPanelProps["onDelete"];
+  onCreateSubtask?: TaskDetailPanelProps["onCreateSubtask"];
+  onOpenSubtask?: TaskDetailPanelProps["onOpenSubtask"];
   onQuickCreateLabel?: TaskDetailPanelProps["onQuickCreateLabel"];
   onResolveConflict?: TaskDetailPanelProps["onResolveConflict"];
 }
@@ -522,6 +533,7 @@ function TaskDetailPanelBody({
   project,
   projects,
   sections,
+  tasksInProject,
   personalLabels,
   sharedLabels,
   conflict,
@@ -533,6 +545,8 @@ function TaskDetailPanelBody({
   onSetLabels,
   onMoveProject,
   onDelete,
+  onCreateSubtask,
+  onOpenSubtask,
   onQuickCreateLabel,
   onResolveConflict,
 }: TaskDetailPanelBodyProps) {
@@ -546,11 +560,14 @@ function TaskDetailPanelBody({
   const descCounterId = useId();
   const moveSelectId = useId();
   const sectionSelectId = useId();
+  const parentSelectId = useId();
   const schedulePickerId = useId();
   const tzSelectId = useId();
   const deadlinePickerId = useId();
   const durationPickerId = useId();
   const reminderPickerId = useId();
+  const subtaskInputId = useId();
+  const subtaskErrorId = useId();
   const quickLabelInputId = useId();
   const quickLabelErrorId = useId();
 
@@ -560,6 +577,9 @@ function TaskDetailPanelBody({
   const initialSectionValue =
     (conflict?.localSectionId !== undefined ? conflict.localSectionId : task.sectionId) ??
     NO_SECTION_VALUE;
+  const initialParentValue =
+    (conflict?.localParentId !== undefined ? conflict.localParentId : task.parentId) ??
+    NO_PARENT_VALUE;
   const initialDueDate =
     conflict?.localDueDate !== undefined ? conflict.localDueDate : task.dueDate;
   const initialDueTime =
@@ -582,6 +602,7 @@ function TaskDetailPanelBody({
   const [description, setDescription] = useState(initialDescription);
   const [priority, setPriority] = useState<Priority>(initialPriority);
   const [sectionValue, setSectionValue] = useState(initialSectionValue);
+  const [parentValue, setParentValue] = useState(initialParentValue);
   const [dueDate, setDueDate] = useState<string | null>(initialDueDate);
   const [dueTime, setDueTime] = useState<string | null>(initialDueTime);
   const [dueTz, setDueTz] = useState<string | null>(initialDueTz);
@@ -609,6 +630,9 @@ function TaskDetailPanelBody({
   const [targetGrantId, setTargetGrantId] = useState(project.grantId);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
 
+  const [newSubtaskTitle, setNewSubtaskTitle] = useState("");
+  const [subtaskError, setSubtaskError] = useState<string | null>(null);
+
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [quickLabelName, setQuickLabelName] = useState("");
   const [quickLabelColor, setQuickLabelColor] = useState<LabelColor>("cobalt");
@@ -626,6 +650,17 @@ function TaskDetailPanelBody({
       !conflict.deleted &&
       conflict.fields.some((field) => field !== "completed-vs-reschedule"),
   );
+
+  const projectTasks = tasksInProject ?? [];
+  const currentDepth = tasksInProject ? getTaskDepth(projectTasks, task.id) : 1;
+  const parentCandidates = tasksInProject ? getValidParentCandidates(projectTasks, task.id) : [];
+  const directSubtasks = tasksInProject
+    ? projectTasks.filter((item) => !item.deleted && item.parentId === task.id)
+    : [];
+  const currentParentTask =
+    task.parentId && tasksInProject
+      ? projectTasks.find((item) => item.id === task.parentId && !item.deleted)
+      : undefined;
 
   const activeSections = sections.filter((section) => !section.archived);
   const activeProjects = projects.filter((item) => !item.archived);
@@ -647,6 +682,7 @@ function TaskDetailPanelBody({
   const hasValidContent = titleValid && descValid;
 
   const currentSectionId = sectionValue === NO_SECTION_VALUE ? null : sectionValue;
+  const currentParentId = parentValue === NO_PARENT_VALUE ? null : parentValue;
   const effectiveDueDate = dueDate;
   const effectiveDueTime = dueDate ? dueTime : null;
   const effectiveDueTz = dueDate ? dueTz : null;
@@ -691,6 +727,7 @@ function TaskDetailPanelBody({
   const descriptionChanged = description !== task.description;
   const priorityChanged = priority !== task.priority;
   const sectionChanged = currentSectionId !== task.sectionId;
+  const parentChanged = Boolean(tasksInProject) && currentParentId !== task.parentId;
   const dueDateChanged = effectiveDueDate !== task.dueDate;
   const dueTimeChanged = effectiveDueTime !== task.dueTime;
   const dueTzChanged = effectiveDueTz !== task.dueTz;
@@ -705,6 +742,7 @@ function TaskDetailPanelBody({
     descriptionChanged ||
     priorityChanged ||
     sectionChanged ||
+    parentChanged ||
     scheduleChanged ||
     durationChanged ||
     deadlineChanged ||
@@ -847,9 +885,30 @@ function TaskDetailPanelBody({
     })),
   ];
 
+  const parentOptions = (() => {
+    const list: Array<{ value: string; label: string }> = [
+      { value: NO_PARENT_VALUE, label: "None (top-level)" },
+    ];
+    const seen = new Set<string>();
+    for (const candidate of parentCandidates) {
+      if (seen.has(candidate.id)) continue;
+      seen.add(candidate.id);
+      list.push({ value: candidate.id, label: candidate.title });
+    }
+    if (currentParentTask && !seen.has(currentParentTask.id)) {
+      list.push({ value: currentParentTask.id, label: currentParentTask.title });
+    }
+    return list;
+  })();
+
   const getSectionLabel = (id: string | null | undefined) => {
     if (!id) return "No section";
     return activeSections.find((item) => item.id === id)?.name ?? "Unknown section";
+  };
+
+  const getParentLabel = (id: string | null | undefined) => {
+    if (!id) return "None (top-level)";
+    return projectTasks.find((item) => item.id === id)?.title ?? "Unknown task";
   };
 
   const runAction = async (fn: () => void | Promise<void>) => {
@@ -874,6 +933,7 @@ function TaskDetailPanelBody({
       description?: string;
       priority?: Priority;
       sectionId?: string | null;
+      parentId?: string | null;
       schedule?: TaskScheduleInput;
       durationMinutes?: number | null;
       deadlineDate?: string | null;
@@ -884,6 +944,7 @@ function TaskDetailPanelBody({
     if (descriptionChanged) patch.description = description;
     if (priorityChanged) patch.priority = priority;
     if (sectionChanged) patch.sectionId = currentSectionId;
+    if (parentChanged) patch.parentId = currentParentId;
     if (scheduleChanged) {
       patch.schedule = {
         dueDate: effectiveDueDate,
@@ -904,6 +965,46 @@ function TaskDetailPanelBody({
   const handleMove = () => {
     if (busy || !isMovingAcrossProjects || moveBlockedByLink) return;
     void runAction(() => onMoveProject(targetGrantId, null));
+  };
+
+  const handleCreateSubtask = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!onCreateSubtask || busy || isDeletedConflict || currentDepth >= MAX_TASK_DEPTH) return;
+
+    const trimmed = newSubtaskTitle.trim();
+    if (!trimmed) {
+      setSubtaskError("Enter a subtask title.");
+      return;
+    }
+    if (isShared) {
+      if (SHARED_LINK_PATTERN.test(trimmed)) {
+        setSubtaskError("Links stay private. Remove any link text before saving.");
+        return;
+      }
+      if (trimmed.length > MAX_SHARED_TITLE_LENGTH) {
+        setSubtaskError(`Shorten the title to ${MAX_SHARED_TITLE_LENGTH} characters or fewer.`);
+        return;
+      }
+      if (!validSharedTitle(trimmed)) {
+        setSubtaskError("Remove unsupported characters before saving.");
+        return;
+      }
+    } else if (!validInboxText(trimmed)) {
+      setSubtaskError("Remove unsupported characters before saving.");
+      return;
+    }
+
+    setSubtaskError(null);
+    try {
+      await onCreateSubtask({ parentId: task.id, title: trimmed });
+      setNewSubtaskTitle("");
+    } catch (caught) {
+      setSubtaskError(
+        caught instanceof Error && caught.message.trim().length > 0
+          ? caught.message
+          : "Could not add subtask. Your text is still here.",
+      );
+    }
   };
 
   const handleQuickCreate = async (event: FormEvent) => {
@@ -1161,6 +1262,27 @@ function TaskDetailPanelBody({
                       conflict.localSectionId !== undefined
                         ? conflict.localSectionId
                         : currentSectionId,
+                    )}
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {conflict.fields.includes("parentId") && (
+              <div className="grid gap-2 sm:grid-cols-2">
+                <div className="min-w-0 rounded-lg border border-border bg-background p-2.5">
+                  <p className="text-xs font-medium text-muted-foreground">Current server parent</p>
+                  <p className="mt-1 text-sm text-foreground [overflow-wrap:anywhere]">
+                    {getParentLabel(task.parentId)}
+                  </p>
+                </div>
+                <div className="min-w-0 rounded-lg border border-border bg-background p-2.5">
+                  <p className="text-xs font-medium text-muted-foreground">Your local draft</p>
+                  <p className="mt-1 text-sm text-foreground [overflow-wrap:anywhere]">
+                    {getParentLabel(
+                      conflict.localParentId !== undefined
+                        ? conflict.localParentId
+                        : currentParentId,
                     )}
                   </p>
                 </div>
@@ -1794,6 +1916,22 @@ function TaskDetailPanelBody({
           </div>
         </div>
 
+        {tasksInProject !== undefined && (
+          <div className="space-y-1.5">
+            <label htmlFor={parentSelectId} className="block text-sm font-medium text-foreground">
+              Parent task
+            </label>
+            <AdaptiveSelect
+              id={parentSelectId}
+              title="Parent task"
+              value={parentValue}
+              onChange={setParentValue}
+              options={parentOptions}
+              disabled={busy || isDeletedConflict}
+            />
+          </div>
+        )}
+
         {isMovingAcrossProjects && targetGrant && (
           <div className="space-y-2.5 rounded-lg border border-border bg-muted/40 p-3">
             {isMovingPrivateToShared && (
@@ -1843,6 +1981,124 @@ function TaskDetailPanelBody({
           </div>
         )}
       </form>
+
+      {(tasksInProject !== undefined || onCreateSubtask !== undefined) && (
+        <section
+          aria-label="Subtasks"
+          className="space-y-3 rounded-lg border border-border bg-muted/25 p-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-medium text-foreground">Subtasks</h3>
+            <Badge variant="secondary" size="default" radius="full" className="tabular-nums">
+              {`Level ${currentDepth} of ${MAX_TASK_DEPTH}`}
+            </Badge>
+          </div>
+
+          {currentParentTask && onOpenSubtask && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onClick={() => onOpenSubtask(currentParentTask.id)}
+              className="min-h-11 max-w-full justify-start text-left sm:min-h-9"
+            >
+              <span className="truncate [overflow-wrap:anywhere]">
+                {`Parent: ${currentParentTask.title}`}
+              </span>
+            </Button>
+          )}
+
+          {directSubtasks.length === 0 ? (
+            <p className="text-xs text-muted-foreground">No subtasks yet.</p>
+          ) : (
+            <ul className="space-y-2">
+              {directSubtasks.map((child) => {
+                const childCount = projectTasks.filter(
+                  (item) => !item.deleted && item.parentId === child.id,
+                ).length;
+                return (
+                  <li
+                    key={child.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-background px-3 py-2"
+                  >
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <p className="text-sm font-medium text-foreground [overflow-wrap:anywhere]">
+                        {child.title}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                        <span>{child.completed ? "Completed" : "Open"}</span>
+                        {childCount > 0 && (
+                          <span className="tabular-nums">
+                            {`${childCount} ${childCount === 1 ? "subtask" : "subtasks"}`}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    {onOpenSubtask && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={busy}
+                        aria-label={`Open subtask ${child.title}`}
+                        onClick={() => onOpenSubtask(child.id)}
+                        className="min-h-11 shrink-0 px-3 sm:min-h-9"
+                      >
+                        Open
+                      </Button>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+
+          {onCreateSubtask && !isDeletedConflict && (
+            currentDepth < MAX_TASK_DEPTH ? (
+              <form onSubmit={handleCreateSubtask} noValidate className="space-y-2">
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <Input
+                    id={subtaskInputId}
+                    aria-label="New subtask title"
+                    placeholder="Add a subtask"
+                    value={newSubtaskTitle}
+                    readOnly={busy}
+                    aria-invalid={Boolean(subtaskError) || undefined}
+                    aria-describedby={subtaskError ? subtaskErrorId : undefined}
+                    onChange={(event) => {
+                      setNewSubtaskTitle(event.target.value);
+                      if (subtaskError) setSubtaskError(null);
+                    }}
+                    className="min-h-11 bg-background"
+                  />
+                  <Button
+                    type="submit"
+                    disabled={busy}
+                    className="min-h-11 shrink-0 sm:w-auto"
+                  >
+                    <ReactiveIcon icon={Plus} static className="size-4" />
+                    <span>Add subtask</span>
+                  </Button>
+                </div>
+                {subtaskError && (
+                  <p
+                    id={subtaskErrorId}
+                    role="alert"
+                    className="text-xs text-destructive [overflow-wrap:anywhere]"
+                  >
+                    {subtaskError}
+                  </p>
+                )}
+              </form>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                Maximum subtask depth reached (4 levels).
+              </p>
+            )
+          )}
+        </section>
+      )}
 
       <div className="space-y-3">
         <LabelChipGroup
@@ -2167,6 +2423,7 @@ export function TaskDetailPanel({
   project,
   projects,
   sections,
+  tasksInProject,
   personalLabels,
   sharedLabels,
   conflict,
@@ -2178,15 +2435,17 @@ export function TaskDetailPanel({
   onSetLabels,
   onMoveProject,
   onDelete,
+  onCreateSubtask,
+  onOpenSubtask,
   onQuickCreateLabel,
   onResolveConflict,
 }: TaskDetailPanelProps) {
   const conflictKey = conflict
-    ? `${conflict.deleted ? "deleted" : "fields"}:${conflict.completedVsReschedule ? "paused" : "open"}:${conflict.fields.join(",")}:${conflict.localTitle ?? ""}:${conflict.localDescription ?? ""}:${conflict.localPriority ?? ""}:${conflict.localSectionId ?? ""}:${conflict.localDueDate ?? ""}:${conflict.localDueTime ?? ""}:${conflict.localDueTz ?? ""}:${conflict.localDurationMinutes ?? ""}:${conflict.localDeadlineDate ?? ""}:${conflict.localReminders?.length ?? 0}`
+    ? `${conflict.deleted ? "deleted" : "fields"}:${conflict.completedVsReschedule ? "paused" : "open"}:${conflict.fields.join(",")}:${conflict.localTitle ?? ""}:${conflict.localDescription ?? ""}:${conflict.localPriority ?? ""}:${conflict.localSectionId ?? ""}:${conflict.localParentId ?? ""}:${conflict.localDueDate ?? ""}:${conflict.localDueTime ?? ""}:${conflict.localDueTz ?? ""}:${conflict.localDurationMinutes ?? ""}:${conflict.localDeadlineDate ?? ""}:${conflict.localReminders?.length ?? 0}`
     : "none";
 
   const panelKey = task
-    ? `${open ? "open" : "closed"}:${task.id}:${project.grantId}:${task.titleVersion}:${task.descriptionVersion}:${task.priorityVersion}:${task.sectionVersion}:${task.scheduleVersion}:${task.durationVersion}:${task.deadlineVersion}:${task.reminderVersion}:${task.remindersPaused ? "paused" : "active"}:${conflictKey}`
+    ? `${open ? "open" : "closed"}:${task.id}:${project.grantId}:${task.titleVersion}:${task.descriptionVersion}:${task.priorityVersion}:${task.sectionVersion}:${task.parentVersion}:${task.parentId ?? ""}:${task.scheduleVersion}:${task.durationVersion}:${task.deadlineVersion}:${task.reminderVersion}:${task.remindersPaused ? "paused" : "active"}:${conflictKey}`
     : "empty";
 
   return (
@@ -2205,6 +2464,7 @@ export function TaskDetailPanel({
           project={project}
           projects={projects}
           sections={sections}
+          tasksInProject={tasksInProject}
           personalLabels={personalLabels}
           sharedLabels={sharedLabels}
           conflict={conflict}
@@ -2216,6 +2476,8 @@ export function TaskDetailPanel({
           onSetLabels={onSetLabels}
           onMoveProject={onMoveProject}
           onDelete={onDelete}
+          onCreateSubtask={onCreateSubtask}
+          onOpenSubtask={onOpenSubtask}
           onQuickCreateLabel={onQuickCreateLabel}
           onResolveConflict={onResolveConflict}
         />

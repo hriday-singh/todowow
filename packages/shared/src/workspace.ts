@@ -1,6 +1,6 @@
 import { SHARED_LINK_PATTERN } from "./projects";
 import type { RecurrenceSpec, TaskReminder, TaskScheduleInput } from "./schedule";
-import type { Priority } from "./types";
+import type { GroupByOption, LayoutView, Priority } from "./types";
 
 export type WorkspaceProjectKind = "inbox" | "personal" | "restricted" | "team";
 
@@ -20,6 +20,19 @@ export const MAX_SECTION_NAME_LENGTH = 120;
 export const MAX_LABEL_NAME_LENGTH = 60;
 export const MAX_DESCRIPTION_LENGTH = 16_384;
 export const MAX_PROJECT_DEPTH = 4;
+export const MAX_TASK_DEPTH = 4;
+export const MAX_BOARD_GROUP_KEY_LENGTH = 160;
+
+export type CalendarSpan = "day" | "week" | "month";
+export type LiveLayoutView = "list" | "board" | "calendar";
+
+export interface WorkspaceViewPreference {
+  viewKey: string;
+  layout: LayoutView;
+  groupBy: GroupByOption;
+  calendarSpan: CalendarSpan | null;
+  boardGroupKey: string | null;
+}
 
 export interface WorkspaceProjectGrant {
   projectId: string;
@@ -59,6 +72,7 @@ export interface WorkspaceTask {
   projectId: string;
   sectionId: string | null;
   parentId: string | null;
+  parentVersion: number;
   sortOrder: number;
   title: string;
   titleVersion: number;
@@ -93,6 +107,7 @@ export type WorkspaceConflictField =
   | "description"
   | "priority"
   | "sectionId"
+  | "parentId"
   | "completed"
   | "schedule"
   | "durationMinutes"
@@ -161,6 +176,7 @@ export type WorkspaceOperation = { id: string } & (
       taskId: string;
       projectId: string;
       sectionId?: string | null;
+      parentId?: string | null;
       title: string;
       description?: string;
       priority?: Priority;
@@ -182,6 +198,7 @@ export type WorkspaceOperation = { id: string } & (
       description?: VersionedField<string>;
       priority?: VersionedField<Priority>;
       sectionId?: VersionedField<string | null>;
+      parentId?: VersionedField<string | null>;
       completed?: VersionedField<boolean>;
       schedule?: VersionedField<TaskScheduleInput>;
       durationMinutes?: VersionedField<number | null>;
@@ -220,6 +237,14 @@ export type WorkspaceOperation = { id: string } & (
       taskId: string;
       projectId: string;
     }
+  | {
+      kind: "view.setPreference";
+      viewKey: string;
+      layout: LayoutView;
+      groupBy: GroupByOption;
+      calendarSpan: CalendarSpan | null;
+      boardGroupKey: string | null;
+    }
 );
 
 export interface WorkspaceReceipt {
@@ -242,6 +267,7 @@ export interface WorkspaceConflictDraft {
   localDescription?: string;
   localPriority?: Priority;
   localSectionId?: string | null;
+  localParentId?: string | null;
   localCompleted?: boolean;
   localDueDate?: string | null;
   localDueTime?: string | null;
@@ -254,6 +280,7 @@ export interface WorkspaceConflictDraft {
   descriptionBaseVersion?: number;
   priorityBaseVersion?: number;
   sectionBaseVersion?: number;
+  parentBaseVersion?: number;
   completedBaseVersion?: number;
   scheduleBaseVersion?: number;
   durationBaseVersion?: number;
@@ -287,4 +314,40 @@ export function validPriority(value: unknown): value is Priority {
 
 export function validLabelColor(value: unknown): value is LabelColor {
   return typeof value === "string" && (LABEL_COLORS as readonly string[]).includes(value);
+}
+
+const UUID_V4_PATTERN = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+const LAYOUT_VIEWS = new Set<LayoutView>(["list", "board", "calendar", "table"]);
+const GROUP_BY_OPTIONS = new Set<GroupByOption>(["section", "label", "priority"]);
+const CALENDAR_SPANS = new Set<CalendarSpan>(["day", "week", "month"]);
+
+export function validViewKey(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  if (value === "today" || value === "upcoming" || value === "inbox") return true;
+  if (value.startsWith("project:")) {
+    return UUID_V4_PATTERN.test(value.slice("project:".length));
+  }
+  if (value.startsWith("label:")) {
+    return UUID_V4_PATTERN.test(value.slice("label:".length));
+  }
+  return false;
+}
+
+export function validLayoutView(value: unknown): value is LayoutView {
+  return typeof value === "string" && LAYOUT_VIEWS.has(value as LayoutView);
+}
+
+export function validGroupByOption(value: unknown): value is GroupByOption {
+  return typeof value === "string" && GROUP_BY_OPTIONS.has(value as GroupByOption);
+}
+
+export function validCalendarSpan(value: unknown): value is CalendarSpan {
+  return typeof value === "string" && CALENDAR_SPANS.has(value as CalendarSpan);
+}
+
+export function validBoardGroupKey(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  if (value.length === 0 || value.length > MAX_BOARD_GROUP_KEY_LENGTH) return false;
+  if (CONTROL_PATTERN.test(value) || LONE_SURROGATE_PATTERN.test(value)) return false;
+  return true;
 }

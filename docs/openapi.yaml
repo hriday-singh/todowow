@@ -277,6 +277,31 @@ paths:
                     type: array
                     items: { $ref: '#/components/schemas/WorkspaceLabel' }
         default: { $ref: '#/components/responses/Error' }
+  /api/workspace/preferences:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [scope]
+              properties:
+                scope: { $ref: '#/components/schemas/Scope' }
+      responses:
+        '200':
+          description: Returns remembered view layout preferences accessible to the caller.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [preferences]
+                properties:
+                  preferences:
+                    type: array
+                    items: { $ref: '#/components/schemas/WorkspaceViewPreference' }
+        default: { $ref: '#/components/responses/Error' }
   /api/workspace/snapshot:
     post:
       requestBody:
@@ -332,6 +357,7 @@ paths:
                         - task.setLabels
                         - task.move
                         - task.delete
+                        - view.setPreference
       responses:
         '200':
           description: Per-field conflicts preserve current server values; deleted-task edits return conflicts containing deleted without restoring the task.
@@ -420,6 +446,19 @@ components:
         color: { enum: [vermilion, amber, cobalt, emerald, violet, slate] }
         projectId: { type: [string, 'null'], format: uuid }
         archived: { type: boolean }
+    WorkspaceViewPreference:
+      type: object
+      additionalProperties: false
+      required: [viewKey, layout, groupBy, calendarSpan, boardGroupKey]
+      properties:
+        viewKey: { type: string, maxLength: 64 }
+        layout: { enum: [list, board, calendar, table] }
+        groupBy: { enum: [section, label, priority] }
+        calendarSpan:
+          oneOf:
+            - { enum: [day, week, month] }
+            - { type: 'null' }
+        boardGroupKey: { type: [string, 'null'], maxLength: 160 }
     RecurrenceSpec:
       type: object
       additionalProperties: false
@@ -456,12 +495,13 @@ components:
             timeZone: { type: [string, 'null'], maxLength: 64 }
     WorkspaceTask:
       type: object
-      required: [id, projectId, sectionId, parentId, sortOrder, title, titleVersion, description, descriptionVersion, priority, priorityVersion, sectionVersion, completed, completedVersion, completedAt, dueDate, dueTime, dueTz, durationMinutes, deadlineDate, recurrence, occurrenceId, scheduleVersion, durationVersion, deadlineVersion, reminders, reminderVersion, remindersPaused, deleted, labelIds]
+      required: [id, projectId, sectionId, parentId, parentVersion, sortOrder, title, titleVersion, description, descriptionVersion, priority, priorityVersion, sectionVersion, completed, completedVersion, completedAt, dueDate, dueTime, dueTz, durationMinutes, deadlineDate, recurrence, occurrenceId, scheduleVersion, durationVersion, deadlineVersion, reminders, reminderVersion, remindersPaused, deleted, labelIds]
       properties:
         id: { type: string, format: uuid }
         projectId: { type: string, format: uuid }
         sectionId: { type: [string, 'null'], format: uuid }
         parentId: { type: [string, 'null'], format: uuid }
+        parentVersion: { type: integer, minimum: 1 }
         sortOrder: { type: integer }
         title: { type: string }
         titleVersion: { type: integer, minimum: 1 }
@@ -511,7 +551,7 @@ components:
         outcome: { enum: [applied, conflict] }
         conflicts:
           type: array
-          items: { enum: [title, description, priority, sectionId, completed, schedule, durationMinutes, deadlineDate, reminders, completed-vs-reschedule, deleted] }
+          items: { enum: [title, description, priority, sectionId, parentId, completed, schedule, durationMinutes, deadlineDate, reminders, completed-vs-reschedule, deleted] }
     PrivateLinks:
       type: array
       description: Author-private HTTP(S) links. Text and links together may use 65,536 UTF-16 code units.

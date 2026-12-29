@@ -42,6 +42,14 @@ Inside each SQLite write transaction, the [workspace service](../apps/web/src/se
 
 The default landing view is **Today**, with **Upcoming** and **Inbox** pinned in navigation. Today and Upcoming refresh snapshots across all accessible non-archived projects, compute daily capacity strictly from visible open tasks with estimated totals and unestimated counts separated, and keep unscheduled duration-only tasks visible in Upcoming.
 
+## W01g views, calendar and subtasks
+
+[Migration 007](../apps/web/migrations/007-views-and-subtasks.sql) adds `parent_version` on `tasks`, SQLite triggers that block self-parenting and cross-project parent references on insert and update, and a strict `user_view_preferences` table keyed by `(user_id, view_key)`.
+
+Inside each SQLite write transaction, the [workspace service](../apps/web/src/server/workspace.ts) validates same-project parent-child relationships without revealing whether a task exists in another project, rejects cycles and trees deeper than four levels (`MAX_TASK_DEPTH = 4`), and inherits the parent section when a subtask is created without an explicit `sectionId`. Independent `parent_version` checks detect per-field `parentId` conflicts without blocking unrelated task edits. Moving a task across projects moves the full active subtree atomically in breadth-first order, checks every descendant against shared-project link restrictions before updating rows, clears the old `parent_id` on the moved root while keeping internal child links intact, and strips source shared labels. Soft-deleting a task marks its full active subtree deleted and cancels active reminder instances for each task in the subtree.
+
+`POST /api/workspace/preferences` and the `view.setPreference` operation remember layout, grouping, calendar span, and phone board group for each view (`today`, `upcoming`, `inbox`, `project:<id>`, and `label:<id>`). Both reads and writes check current project and label access on the server: `listViewPreferences` omits entries for inaccessible views, and `view.setPreference` rejects unauthorized view keys with `403 revoked`. When a grant is revoked, the [browser store](../apps/web/src/lib/workspace.ts) purges the matching project preference and any preference for shared labels belonging to that project from IndexedDB `meta.viewPreferences` and removes queued `view.setPreference` entries from `meta.accountPending`.
+
 ## One edit from capture to another device
 
 The website writes to IndexedDB. The PWA later shares the same application rules. A Windows client can implement the same protocol over local storage. One Node service owns the persistent home SQLite database and attachment store. The website and local MCP launchers go through the same authenticated REST operations. Use invite-only email and password with Better Auth. Keep user state on disk.

@@ -10,6 +10,7 @@ import {
   ensureInboxProject,
   listPersonalLabels,
   listProjectSnapshot,
+  listViewPreferences,
   listWorkspaceGrants,
 } from "./workspace";
 
@@ -20,6 +21,7 @@ const migrations = [
   "004-projects",
   "005-workspace",
   "006-scheduling",
+  "007-views-and-subtasks",
 ];
 
 function createWorkspaceDb() {
@@ -1559,6 +1561,488 @@ it("maintains reminder instances for C26, C34 conflicts, clearRemindersPaused, a
       projectId: shared.projectId,
     });
     expect(getInstances(c34bId).every(r => r.status === "cancelled")).toBe(true);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+it("enforces subtask depth 4, cycle checks, triggers, section inheritance, and parentId conflict merging", () => {
+  const ctx = createWorkspaceDb();
+  try {
+    const owner = ctx.addUser("owner-1", "owner@example.test");
+    const projA = ctx.addSharedProject(owner.ownerId, "Project A");
+    const projB = ctx.addSharedProject(owner.ownerId, "Project B");
+    const scopeA = { ...owner, ...projA };
+    const scopeB = { ...owner, ...projB };
+
+    const secId = randomUUID();
+    applyWorkspaceOperation(ctx.db, owner.ownerId, scopeA, {
+      id: randomUUID(),
+      kind: "section.create",
+      sectionId: secId,
+      projectId: projA.projectId,
+      name: "Active",
+    });
+
+    const t1 = randomUUID();
+    const t2 = randomUUID();
+    const t3 = randomUUID();
+    const t4 = randomUUID();
+    const t5 = randomUUID();
+    const otherTask = randomUUID();
+
+    // Create 4-level hierarchy; child omits sectionId and inherits parent sectionId.
+    applyWorkspaceOperation(ctx.db, owner.ownerId, scopeA, {
+      id: randomUUID(),
+      kind: "task.create",
+      taskId: t1,
+      projectId: projA.projectId,
+      sectionId: secId,
+      title: "Level 1",
+    });
+    applyWorkspaceOperation(ctx.db, owner.ownerId, scopeA, {
+      id: randomUUID(),
+      kind: "task.create",
+      taskId: t2,
+      projectId: projA.projectId,
+      parentId: t1,
+      title: "Level 2",
+    });
+    applyWorkspaceOperation(ctx.db, owner.ownerId, scopeA, {
+      id: randomUUID(),
+      kind: "task.create",
+      taskId: t3,
+      projectId: projA.projectId,
+      parentId: t2,
+      sectionId: null,
+      title: "Level 3 explicit null section",
+    });
+    applyWorkspaceOperation(ctx.db, owner.ownerId, scopeA, {
+      id: randomUUID(),
+      kind: "task.create",
+      taskId: t4,
+      projectId: projA.projectId,
+      parentId: t3,
+      title: "Level 4",
+    });
+
+    // Level 5 is rejected.
+    expect(() =>
+      applyWorkspaceOperation(ctx.db, owner.ownerId, scopeA, {
+        id: randomUUID(),
+        kind: "task.create",
+        taskId: t5,
+        projectId: projA.projectId,
+        parentId: t4,
+        title: "Level 5",
+      }),
+    ).toThrow("Invalid");
+
+    // Cross-project parent is rejected.
+    applyWorkspaceOperation(ctx.db, owner.ownerId, scopeB, {
+      id: randomUUID(),
+      kind: "task.create",
+      taskId: otherTask,
+      projectId: projB.projectId,
+      title: "Other project task",
+    });
+    expect(() =>
+      applyWorkspaceOperation(ctx.db, owner.ownerId, scopeA, {
+        id: randomUUID(),
+        kind: "task.create",
+        taskId: randomUUID(),
+        projectId: projA.projectId,
+        parentId: otherTask,
+        title: "Cross project child",
+      }),
+    ).toThrow("Invalid");
+
+    // Self-cycle, 2-hop cycle, and 3-hop cycle are rejected.
+    expect(() =>
+      applyWorkspaceOperation(ctx.db, owner.ownerId, scopeA, {
+        id: randomUUID(),
+        kind: "task.update",
+        taskId: t1,
+        projectId: projA.projectId,
+        parentId: { value: t1, baseVersion: 1 },
+      }),
+    ).toThrow("Invalid");
+    expect(() =>
+      applyWorkspaceOperation(ctx.db, owner.ownerId, scopeA, {
+        id: randomUUID(),
+        kind: "task.update",
+        taskId: t1,
+        projectId: projA.projectId,
+        parentId: { value: t2, baseVersion: 1 },
+      }),
+    ).toThrow("Invalid");
+    expect(() =>
+      applyWorkspaceOperation(ctx.db, owner.ownerId, scopeA, {
+        id: randomUUID(),
+        kind: "task.update",
+        taskId: t1,
+        projectId: projA.projectId,
+        parentId: { value: t3, baseVersion: 1 },
+      }),
+    ).toThrow("Invalid");
+
+    // Reparenting a subtree that would exceed depth 4 is rejected.
+    const branchRoot = randomUUID();
+    const branchChild = randomUUID();
+    applyWorkspaceOperation(ctx.db, owner.ownerId, scopeA, {
+      id: randomUUID(),
+      kind: "task.create",
+      taskId: branchRoot,
+      projectId: projA.projectId,
+      title: "Branch root",
+    });
+    applyWorkspaceOperation(ctx.db, owner.ownerId, scopeA, {
+      id: randomUUID(),
+      kind: "task.create",
+      taskId: branchChild,
+      projectId: projA.projectId,
+      parentId: branchRoot,
+      title: "Branch child",
+    });
+    expect(() =>
+      applyWorkspaceOperation(ctx.db, owner.ownerId, scopeA, {
+        id: randomUUID(),
+        kind: "task.update",
+        taskId: branchRoot,
+        projectId: projA.projectId,
+        parentId: { value: t3, baseVersion: 1 },
+      }),
+    ).toThrow("Invalid");
+
+    // Check section inheritance and parentVersion in snapshot.
+    let snap = listProjectSnapshot(ctx.db, owner.ownerId, scopeA, null);
+    const byId = new Map(snap.tasks.map(task => [task.id, task]));
+    expect(byId.get(t1)?.sectionId).toBe(secId);
+    expect(byId.get(t2)?.sectionId).toBe(secId);
+    expect(byId.get(t3)?.sectionId).toBeNull();
+    expect(byId.get(t4)?.sectionId).toBeNull();
+    expect(byId.get(t2)?.parentId).toBe(t1);
+    expect(byId.get(t2)?.parentVersion).toBe(1);
+
+    // Direct SQL triggers reject self-parent and cross-project parent on insert and update.
+    // On INSERT, SQLite evaluates same-timing triggers in reverse creation order, so the
+    // cross-project check rejects the nonexistent self row before the self-parent trigger runs.
+    expect(() =>
+      ctx.db.prepare(
+        "INSERT INTO tasks (id, project_id, parent_id, created_by, title) VALUES (?, ?, ?, ?, ?)",
+      ).run("self-sql-id", projA.projectId, "self-sql-id", owner.ownerId, "Self"),
+    ).toThrow(/Task cannot be its own parent|Parent task must belong to the same project/);
+    expect(() =>
+      ctx.db.prepare("UPDATE tasks SET parent_id = ? WHERE id = ?").run(t1, t1),
+    ).toThrow(/Task cannot be its own parent/);
+    expect(() =>
+      ctx.db.prepare(
+        "INSERT INTO tasks (id, project_id, parent_id, created_by, title) VALUES (?, ?, ?, ?, ?)",
+      ).run("cross-sql-id", projA.projectId, otherTask, owner.ownerId, "Cross"),
+    ).toThrow(/Parent task must belong to the same project/);
+    expect(() =>
+      ctx.db.prepare("UPDATE tasks SET parent_id = ? WHERE id = ?").run(otherTask, t2),
+    ).toThrow(/Parent task must belong to the same project/);
+
+    // Reparenting bumps parentVersion, and a stale parentId edit conflicts while title merges independently.
+    expect(
+      applyWorkspaceOperation(ctx.db, owner.ownerId, scopeA, {
+        id: randomUUID(),
+        kind: "task.update",
+        taskId: branchChild,
+        projectId: projA.projectId,
+        parentId: { value: null, baseVersion: 1 },
+      }),
+    ).toMatchObject({ outcome: "applied" });
+    const mixedRes = applyWorkspaceOperation(ctx.db, owner.ownerId, scopeA, {
+      id: randomUUID(),
+      kind: "task.update",
+      taskId: branchChild,
+      projectId: projA.projectId,
+      parentId: { value: t1, baseVersion: 1 },
+      title: { value: "Merged child title", baseVersion: 1 },
+    });
+    expect(mixedRes).toMatchObject({ outcome: "conflict", conflicts: ["parentId"] });
+
+    snap = listProjectSnapshot(ctx.db, owner.ownerId, scopeA, null);
+    const updatedChild = snap.tasks.find(task => task.id === branchChild)!;
+    expect(updatedChild.parentId).toBeNull();
+    expect(updatedChild.parentVersion).toBe(2);
+    expect(updatedChild.title).toBe("Merged child title");
+    expect(updatedChild.titleVersion).toBe(2);
+
+    // Converging stale parentId edit does not conflict.
+    expect(
+      applyWorkspaceOperation(ctx.db, owner.ownerId, scopeA, {
+        id: randomUUID(),
+        kind: "task.update",
+        taskId: branchChild,
+        projectId: projA.projectId,
+        parentId: { value: null, baseVersion: 1 },
+      }),
+    ).toMatchObject({ outcome: "applied" });
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+it("moves task subtrees atomically across projects and cascades delete with reminder cancellation", () => {
+  const ctx = createWorkspaceDb();
+  try {
+    const owner = ctx.addUser("owner-1", "owner@example.test");
+    const personalSrc = { projectId: randomUUID(), grantId: randomUUID() };
+    const personalDest = { projectId: randomUUID(), grantId: randomUUID() };
+    applyWorkspaceOperation(ctx.db, owner.ownerId, owner, {
+      id: randomUUID(),
+      kind: "project.create",
+      ...personalSrc,
+      name: "Personal Source",
+      parentId: null,
+    });
+    applyWorkspaceOperation(ctx.db, owner.ownerId, owner, {
+      id: randomUUID(),
+      kind: "project.create",
+      ...personalDest,
+      name: "Personal Dest",
+      parentId: null,
+    });
+    const sharedDest = ctx.addSharedProject(owner.ownerId, "Shared Dest");
+
+    const personalLabel = randomUUID();
+    const srcSharedLabel = randomUUID();
+    applyWorkspaceOperation(ctx.db, owner.ownerId, owner, {
+      id: randomUUID(),
+      kind: "label.create",
+      labelId: personalLabel,
+      projectId: null,
+      name: "PersonalKeep",
+    });
+    applyWorkspaceOperation(ctx.db, owner.ownerId, { ...owner, ...personalSrc }, {
+      id: randomUUID(),
+      kind: "label.create",
+      labelId: srcSharedLabel,
+      projectId: personalSrc.projectId,
+      name: "ProjectDrop",
+    });
+
+    const grandParent = randomUUID();
+    const parent = randomUUID();
+    const child = randomUUID();
+    applyWorkspaceOperation(ctx.db, owner.ownerId, { ...owner, ...personalSrc }, {
+      id: randomUUID(),
+      kind: "task.create",
+      taskId: grandParent,
+      projectId: personalSrc.projectId,
+      title: "Grandparent",
+    });
+    applyWorkspaceOperation(ctx.db, owner.ownerId, { ...owner, ...personalSrc }, {
+      id: randomUUID(),
+      kind: "task.create",
+      taskId: parent,
+      projectId: personalSrc.projectId,
+      parentId: grandParent,
+      title: "Parent",
+      labelIds: [personalLabel, srcSharedLabel],
+    });
+    applyWorkspaceOperation(ctx.db, owner.ownerId, { ...owner, ...personalSrc }, {
+      id: randomUUID(),
+      kind: "task.create",
+      taskId: child,
+      projectId: personalSrc.projectId,
+      parentId: parent,
+      title: "Child with https://example.test",
+      labelIds: [personalLabel, srcSharedLabel],
+      dueDate: "2026-12-30",
+      dueTime: "10:00",
+      dueTz: "UTC",
+      reminders: [{ id: "r-child", kind: "relative", offsetMinutes: 15 }],
+    });
+
+    // Moving parent to a shared project fails when any descendant contains a link.
+    expect(() =>
+      applyWorkspaceOperation(ctx.db, owner.ownerId, { ...owner, ...personalSrc }, {
+        id: randomUUID(),
+        kind: "task.move",
+        taskId: parent,
+        fromProjectId: personalSrc.projectId,
+        toProjectId: sharedDest.projectId,
+        toGrantId: sharedDest.grantId,
+      }),
+    ).toThrow("Invalid");
+
+    // Verify rollback left parent and child in source project.
+    const srcAfterReject = listProjectSnapshot(ctx.db, owner.ownerId, { ...owner, ...personalSrc }, null);
+    expect(srcAfterReject.tasks.find(task => task.id === parent)?.projectId).toBe(personalSrc.projectId);
+    expect(srcAfterReject.tasks.find(task => task.id === child)?.projectId).toBe(personalSrc.projectId);
+
+    // Moving parent to personalDest clears root parentId, moves child atomically, and strips shared labels.
+    applyWorkspaceOperation(ctx.db, owner.ownerId, { ...owner, ...personalSrc }, {
+      id: randomUUID(),
+      kind: "task.move",
+      taskId: parent,
+      fromProjectId: personalSrc.projectId,
+      toProjectId: personalDest.projectId,
+      toGrantId: personalDest.grantId,
+    });
+
+    const destSnap = listProjectSnapshot(ctx.db, owner.ownerId, { ...owner, ...personalDest }, null);
+    const movedParent = destSnap.tasks.find(task => task.id === parent)!;
+    const movedChild = destSnap.tasks.find(task => task.id === child)!;
+    expect(movedParent.parentId).toBeNull();
+    expect(movedParent.parentVersion).toBe(2);
+    expect(movedParent.labelIds).toEqual([personalLabel]);
+    expect(movedChild.parentId).toBe(parent);
+    expect(movedChild.projectId).toBe(personalDest.projectId);
+    expect(movedChild.labelIds).toEqual([personalLabel]);
+
+    // Deleting parent cascades soft-delete and cancels reminders on descendants.
+    applyWorkspaceOperation(ctx.db, owner.ownerId, { ...owner, ...personalDest }, {
+      id: randomUUID(),
+      kind: "task.delete",
+      taskId: parent,
+      projectId: personalDest.projectId,
+    });
+    const afterDelete = listProjectSnapshot(ctx.db, owner.ownerId, { ...owner, ...personalDest }, null);
+    expect(afterDelete.tasks.find(task => task.id === parent)?.deleted).toBe(true);
+    expect(afterDelete.tasks.find(task => task.id === child)?.deleted).toBe(true);
+    const childReminders = ctx.db.prepare(
+      "SELECT status FROM task_reminder_instances WHERE task_id = ?",
+    ).all(child);
+    expect(childReminders.length).toBeGreaterThan(0);
+    expect(childReminders.every(row => row.status === "cancelled")).toBe(true);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+it("persists view preferences and filters revoked projects and inaccessible labels", () => {
+  const ctx = createWorkspaceDb();
+  try {
+    const owner = ctx.addUser("owner-1", "owner@example.test");
+    const member = ctx.addUser("member-1", "member@example.test");
+    const shared = ctx.addSharedProject(owner.ownerId, "Shared View Project");
+    const memberGrant = ctx.grantUser(shared.projectId, member.ownerId);
+    const sharedOwnerScope = { ...owner, ...shared };
+
+    const ownerPersonalLabel = randomUUID();
+    const sharedLabel = randomUUID();
+    applyWorkspaceOperation(ctx.db, owner.ownerId, owner, {
+      id: randomUUID(),
+      kind: "label.create",
+      labelId: ownerPersonalLabel,
+      projectId: null,
+      name: "OwnerPrivateLabel",
+    });
+    applyWorkspaceOperation(ctx.db, owner.ownerId, sharedOwnerScope, {
+      id: randomUUID(),
+      kind: "label.create",
+      labelId: sharedLabel,
+      projectId: shared.projectId,
+      name: "SharedLabel",
+    });
+
+    // Save preferences for built-in view, shared project, and shared label.
+    applyWorkspaceOperation(ctx.db, member.ownerId, member, {
+      id: randomUUID(),
+      kind: "view.setPreference",
+      viewKey: "today",
+      layout: "calendar",
+      groupBy: "priority",
+      calendarSpan: "week",
+      boardGroupKey: null,
+    });
+    applyWorkspaceOperation(ctx.db, member.ownerId, { ...member, projectId: shared.projectId, grantId: memberGrant }, {
+      id: randomUUID(),
+      kind: "view.setPreference",
+      viewKey: `project:${shared.projectId}`,
+      layout: "board",
+      groupBy: "section",
+      calendarSpan: null,
+      boardGroupKey: "section:none",
+    });
+    applyWorkspaceOperation(ctx.db, member.ownerId, member, {
+      id: randomUUID(),
+      kind: "view.setPreference",
+      viewKey: `label:${sharedLabel}`,
+      layout: "list",
+      groupBy: "label",
+      calendarSpan: null,
+      boardGroupKey: null,
+    });
+
+    // Upsert updates existing preference.
+    applyWorkspaceOperation(ctx.db, member.ownerId, member, {
+      id: randomUUID(),
+      kind: "view.setPreference",
+      viewKey: "today",
+      layout: "board",
+      groupBy: "priority",
+      calendarSpan: null,
+      boardGroupKey: "priority:1",
+    });
+
+    // Member cannot set preference for owner's personal label.
+    expect(() =>
+      applyWorkspaceOperation(ctx.db, member.ownerId, member, {
+        id: randomUUID(),
+        kind: "view.setPreference",
+        viewKey: `label:${ownerPersonalLabel}`,
+        layout: "list",
+        groupBy: "section",
+        calendarSpan: null,
+        boardGroupKey: null,
+      }),
+    ).toThrow("Forbidden");
+
+    expect(listViewPreferences(ctx.db, member.ownerId, member).preferences).toEqual([
+      {
+        viewKey: `label:${sharedLabel}`,
+        layout: "list",
+        groupBy: "label",
+        calendarSpan: null,
+        boardGroupKey: null,
+      },
+      {
+        viewKey: `project:${shared.projectId}`,
+        layout: "board",
+        groupBy: "section",
+        calendarSpan: null,
+        boardGroupKey: "section:none",
+      },
+      {
+        viewKey: "today",
+        layout: "board",
+        groupBy: "priority",
+        calendarSpan: null,
+        boardGroupKey: "priority:1",
+      },
+    ]);
+
+    // Revoking project removes both project and shared label preferences and blocks writes.
+    ctx.db.prepare("DELETE FROM project_grants WHERE project_id = ? AND user_id = ?").run(
+      shared.projectId,
+      member.ownerId,
+    );
+    expect(listViewPreferences(ctx.db, member.ownerId, member).preferences).toEqual([
+      {
+        viewKey: "today",
+        layout: "board",
+        groupBy: "priority",
+        calendarSpan: null,
+        boardGroupKey: "priority:1",
+      },
+    ]);
+    expect(() =>
+      applyWorkspaceOperation(ctx.db, member.ownerId, member, {
+        id: randomUUID(),
+        kind: "view.setPreference",
+        viewKey: `project:${shared.projectId}`,
+        layout: "list",
+        groupBy: "section",
+        calendarSpan: null,
+        boardGroupKey: null,
+      }),
+    ).toThrow("Forbidden");
   } finally {
     ctx.cleanup();
   }

@@ -6,6 +6,7 @@ import type {
   WorkspaceProjectGrant,
   WorkspaceSnapshotPage,
   WorkspaceTask,
+  WorkspaceViewPreference,
 } from "@todowow/shared";
 import {
   buildConflictResolutionOp,
@@ -231,6 +232,7 @@ function makeTask(overrides: Partial<WorkspaceTask> = {}): WorkspaceTask {
     projectId: "proj-1",
     sectionId: null,
     parentId: null,
+    parentVersion: 1,
     sortOrder: 1,
     title: "Initial task",
     titleVersion: 1,
@@ -393,6 +395,9 @@ describe("openWorkspace sync", () => {
         if (resource === "labels") {
           return jsonResponse({ labels: [] });
         }
+        if (resource === "preferences") {
+          return jsonResponse({ preferences: [] });
+        }
         if (resource === "operations") {
           const op = body.operation as WorkspaceOperation;
           if (op.kind === "project.create") createdOnServer = true;
@@ -471,6 +476,7 @@ describe("openWorkspace sync", () => {
         const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
         if (resource === "grants") return jsonResponse({ projects: [projectGrant], more: false });
         if (resource === "labels") return jsonResponse({ labels: [] });
+        if (resource === "preferences") return jsonResponse({ preferences: [] });
         if (resource === "operations") {
           const op = body.operation as WorkspaceOperation;
           if (op.id === "op-title") {
@@ -567,6 +573,7 @@ describe("openWorkspace sync", () => {
           return jsonResponse({ projects: [inboxGrant, keptGrant, revokedGrant], more: false });
         }
         if (resource === "labels") return jsonResponse({ labels: personalLabels });
+        if (resource === "preferences") return jsonResponse({ preferences: [] });
         if (resource === "snapshot") {
           const target = body.scope as { grantId: string; projectId: string };
           if (mode === "revoke" && target.grantId === "g-revoked") {
@@ -632,6 +639,7 @@ describe("openWorkspace sync", () => {
         const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
         if (resource === "grants") return jsonResponse({ projects: [grant], more: false });
         if (resource === "labels") return jsonResponse({ labels: [] });
+        if (resource === "preferences") return jsonResponse({ preferences: [] });
         if (resource === "operations") {
           const op = body.operation as WorkspaceOperation;
           receivedIds.push(op.id);
@@ -712,6 +720,7 @@ describe("openWorkspace sync", () => {
         const resource = String(input).replace("/api/workspace/", "");
         if (resource === "grants") return jsonResponse({ projects: [grant], more: false });
         if (resource === "labels") return jsonResponse({ labels: [] });
+        if (resource === "preferences") return jsonResponse({ preferences: [] });
         if (resource === "snapshot") {
           return jsonResponse({ tasks: [currentTask], sections: [], labels: [], more: false });
         }
@@ -795,6 +804,7 @@ describe("openWorkspace sync", () => {
           });
         }
         if (resource === "labels") return jsonResponse({ labels: [] });
+        if (resource === "preferences") return jsonResponse({ preferences: [] });
         if (resource === "snapshot") {
           const target = body.scope as { grantId: string; projectId: string };
           const after = body.after as string | null;
@@ -855,6 +865,7 @@ describe("openWorkspace sync", () => {
         const resource = String(input).replace("/api/workspace/", "");
         if (resource === "grants") return jsonResponse({ projects: [inboxGrant], more: false });
         if (resource === "labels") return jsonResponse({ labels: [] });
+        if (resource === "preferences") return jsonResponse({ preferences: [] });
         if (resource === "snapshot") {
           return jsonResponse({ tasks: [], sections: [], labels: [], more: false });
         }
@@ -919,6 +930,7 @@ describe("openWorkspace sync", () => {
         const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
         if (resource === "grants") return jsonResponse({ projects: [projectGrant], more: false });
         if (resource === "labels") return jsonResponse({ labels: [] });
+        if (resource === "preferences") return jsonResponse({ preferences: [] });
         if (resource === "operations") {
           const op = body.operation as WorkspaceOperation;
           return jsonResponse({
@@ -1333,5 +1345,660 @@ describe("mergeConflictDraft and buildConflictResolutionOp", () => {
       deadlineDate: "2026-07-10",
       reminders: [{ id: "r-new", kind: "relative", offsetMinutes: 30 }],
     });
+  });
+
+  it("merges parentId conflicts and includes parentId on use-local while omitting it on save-as-new", () => {
+    const merged = mergeConflictDraft(
+      undefined,
+      {
+        id: "op-parent",
+        kind: "task.update",
+        taskId: "t-child",
+        projectId: "proj-1",
+        parentId: { value: "t-new-parent", baseVersion: 2 },
+      },
+      ["parentId"],
+    );
+
+    expect(merged).toMatchObject({
+      fields: ["parentId"],
+      deleted: false,
+      localParentId: "t-new-parent",
+      parentBaseVersion: 2,
+    });
+
+    const project = makeProject({ projectId: "proj-1", kind: "team" });
+    const serverTask = makeTask({
+      id: "t-child",
+      projectId: "proj-1",
+      title: "Child task",
+      parentId: "t-old-parent",
+      parentVersion: 4,
+    });
+
+    const useLocal = buildConflictResolutionOp(
+      project,
+      "t-child",
+      "use-local",
+      merged,
+      serverTask,
+    );
+    expect(useLocal).toMatchObject({
+      kind: "task.update",
+      taskId: "t-child",
+      projectId: "proj-1",
+      parentId: { value: "t-new-parent", baseVersion: 4 },
+    });
+
+    const saveAsNew = buildConflictResolutionOp(
+      project,
+      "t-child",
+      "save-as-new",
+      {
+        fields: ["deleted", "parentId"],
+        deleted: true,
+        localTitle: "Detached copy",
+        localParentId: "t-deleted-parent",
+        parentBaseVersion: 2,
+      },
+      undefined,
+    );
+    expect(saveAsNew).toMatchObject({
+      kind: "task.create",
+      projectId: "proj-1",
+      title: "Detached copy",
+    });
+    expect(saveAsNew && "parentId" in saveAsNew ? saveAsNew.parentId : undefined).toBeUndefined();
+  });
+});
+
+describe("subtasks and view preferences", () => {
+  beforeEach(() => {
+    vi.stubGlobal("indexedDB", createFakeIndexedDB());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("projects 4-level subtask creation with inherited sectionId, reparenting, subtree move, and subtree delete", () => {
+    const base = makeProject({
+      projectId: "proj-a",
+      grantId: "grant-a",
+      tasks: [
+        makeTask({ id: "t-root", projectId: "proj-a", sectionId: "sec-1", title: "Root" }),
+      ],
+      pending: [
+        {
+          id: "op-l2",
+          kind: "task.create",
+          taskId: "t-l2",
+          projectId: "proj-a",
+          parentId: "t-root",
+          title: "Level 2",
+        },
+        {
+          id: "op-l3",
+          kind: "task.create",
+          taskId: "t-l3",
+          projectId: "proj-a",
+          parentId: "t-l2",
+          title: "Level 3",
+        },
+        {
+          id: "op-l4",
+          kind: "task.create",
+          taskId: "t-l4",
+          projectId: "proj-a",
+          parentId: "t-l3",
+          title: "Level 4",
+        },
+        {
+          id: "op-sibling",
+          kind: "task.create",
+          taskId: "t-sibling",
+          projectId: "proj-a",
+          sectionId: "sec-2",
+          title: "Sibling root",
+        },
+        {
+          id: "op-explicit-null",
+          kind: "task.create",
+          taskId: "t-explicit-null",
+          projectId: "proj-a",
+          parentId: "t-root",
+          sectionId: null,
+          title: "Explicit null section",
+        },
+      ],
+    });
+
+    const created = visibleWorkspaceTasks(base);
+    expect(created.find(t => t.id === "t-l2")).toMatchObject({
+      parentId: "t-root",
+      parentVersion: 1,
+      sectionId: "sec-1",
+    });
+    expect(created.find(t => t.id === "t-l3")).toMatchObject({
+      parentId: "t-l2",
+      parentVersion: 1,
+      sectionId: "sec-1",
+    });
+    expect(created.find(t => t.id === "t-l4")).toMatchObject({
+      parentId: "t-l3",
+      parentVersion: 1,
+      sectionId: "sec-1",
+    });
+    expect(created.find(t => t.id === "t-explicit-null")).toMatchObject({
+      parentId: "t-root",
+      sectionId: null,
+    });
+
+    const reparented = makeProject({
+      ...base,
+      pending: [
+        ...base.pending,
+        {
+          id: "op-reparent",
+          kind: "task.update",
+          taskId: "t-l3",
+          projectId: "proj-a",
+          parentId: { value: "t-sibling", baseVersion: 1 },
+        },
+      ],
+    });
+    expect(visibleWorkspaceTasks(reparented).find(t => t.id === "t-l3")?.parentId).toBe(
+      "t-sibling",
+    );
+
+    const moved = makeProject({
+      ...reparented,
+      pending: [
+        ...reparented.pending,
+        {
+          id: "op-move",
+          kind: "task.move",
+          taskId: "t-sibling",
+          fromProjectId: "proj-a",
+          toProjectId: "proj-b",
+          toGrantId: "grant-b",
+        },
+      ],
+    });
+    expect(visibleWorkspaceTasks(moved).map(t => t.id)).toEqual([
+      "t-root",
+      "t-l2",
+      "t-explicit-null",
+    ]);
+
+    const deleted = makeProject({
+      ...reparented,
+      pending: [
+        ...reparented.pending,
+        {
+          id: "op-delete",
+          kind: "task.delete",
+          taskId: "t-root",
+          projectId: "proj-a",
+        },
+      ],
+    });
+    expect(visibleWorkspaceTasks(deleted).map(t => t.id)).toEqual([
+      "t-l3",
+      "t-l4",
+      "t-sibling",
+    ]);
+  });
+
+  it("moves root and descendants optimistically across projects and adjusts openTaskCount on both", async () => {
+    const sourceGrant = makeGrant({
+      projectId: "proj-src",
+      grantId: "grant-src",
+      name: "Source",
+      openTaskCount: 3,
+      sortOrder: 1,
+    });
+    const destGrant = makeGrant({
+      projectId: "proj-dst",
+      grantId: "grant-dst",
+      name: "Destination",
+      openTaskCount: 1,
+      sortOrder: 2,
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const resource = String(input).replace("/api/workspace/", "");
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        if (resource === "grants") {
+          return jsonResponse({ projects: [destGrant, sourceGrant], more: false });
+        }
+        if (resource === "labels") return jsonResponse({ labels: [] });
+        if (resource === "preferences") return jsonResponse({ preferences: [] });
+        if (resource === "snapshot") {
+          const target = body.scope as { projectId: string };
+          if (target.projectId === "proj-src") {
+            return jsonResponse({
+              tasks: [
+                makeTask({
+                  id: "t-child-done",
+                  projectId: "proj-src",
+                  parentId: "t-root",
+                  title: "Done child",
+                  completed: true,
+                }),
+                makeTask({ id: "t-child-open", projectId: "proj-src", parentId: "t-root", title: "Open child" }),
+                makeTask({ id: "t-root", projectId: "proj-src", sectionId: "sec-old", title: "Root" }),
+                makeTask({ id: "t-stay", projectId: "proj-src", title: "Stay here" }),
+              ],
+              sections: [],
+              labels: [],
+              more: false,
+            });
+          }
+          return jsonResponse({
+            tasks: [makeTask({ id: "t-existing", projectId: "proj-dst", title: "Existing" })],
+            sections: [],
+            labels: [],
+            more: false,
+          });
+        }
+        throw new Error(`Unexpected resource: ${resource}`);
+      }),
+    );
+
+    const store = await openWorkspace(scope);
+    await store.sync({ kind: "today" }, () => {}, () => true);
+
+    const { source, destination } = await store.enqueueProjectOp("grant-src", {
+      id: "op-move-tree",
+      kind: "task.move",
+      taskId: "t-root",
+      fromProjectId: "proj-src",
+      toProjectId: "proj-dst",
+      toGrantId: "grant-dst",
+      toSectionId: "sec-new",
+    });
+
+    expect(source.openTaskCount).toBe(1);
+    expect(visibleWorkspaceTasks(source, true).map(t => t.id)).toEqual(["t-stay"]);
+
+    expect(destination).toBeDefined();
+    expect(destination?.openTaskCount).toBe(3);
+    expect(destination?.tasks.find(t => t.id === "t-root")).toMatchObject({
+      projectId: "proj-dst",
+      sectionId: "sec-new",
+      parentId: null,
+    });
+    expect(destination?.tasks.find(t => t.id === "t-child-open")).toMatchObject({
+      projectId: "proj-dst",
+      sectionId: "sec-new",
+      parentId: "t-root",
+    });
+    expect(destination?.tasks.find(t => t.id === "t-child-done")).toMatchObject({
+      projectId: "proj-dst",
+      sectionId: "sec-new",
+      parentId: "t-root",
+      completed: true,
+    });
+
+    store.close();
+  });
+
+  it("persists view preferences across reopen, deduplicates offline updates, and preserves unsent preferences during sync", async () => {
+    const projectId = "11111111-1111-4111-8111-111111111111";
+    const projectGrant = makeGrant({
+      projectId,
+      grantId: "grant-pref",
+      name: "Board Project",
+    });
+    const projectViewKey = `project:${projectId}`;
+
+    let serverPreferences: WorkspaceViewPreference[] = [
+      {
+        viewKey: "today",
+        layout: "calendar",
+        groupBy: "priority",
+        calendarSpan: "week",
+        boardGroupKey: null,
+      },
+      {
+        viewKey: projectViewKey,
+        layout: "list",
+        groupBy: "section",
+        calendarSpan: null,
+        boardGroupKey: null,
+      },
+    ];
+    let failOps = true;
+    const receivedPrefOps: WorkspaceOperation[] = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const resource = String(input).replace("/api/workspace/", "");
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        if (resource === "grants") return jsonResponse({ projects: [projectGrant], more: false });
+        if (resource === "labels") return jsonResponse({ labels: [] });
+        if (resource === "preferences") return jsonResponse({ preferences: serverPreferences });
+        if (resource === "snapshot") {
+          return jsonResponse({ tasks: [], sections: [], labels: [], more: false });
+        }
+        if (resource === "operations") {
+          const op = body.operation as WorkspaceOperation;
+          if (failOps) return jsonResponse({ error: "offline" }, 503);
+          receivedPrefOps.push(op);
+          if (op.kind === "view.setPreference") {
+            serverPreferences = [
+              ...serverPreferences.filter(pref => pref.viewKey !== op.viewKey),
+              {
+                viewKey: op.viewKey,
+                layout: op.layout,
+                groupBy: op.groupBy,
+                calendarSpan: op.calendarSpan,
+                boardGroupKey: op.boardGroupKey,
+              },
+            ];
+          }
+          return jsonResponse({ receipt: op.id, outcome: "applied" });
+        }
+        throw new Error(`Unexpected resource: ${resource}`);
+      }),
+    );
+
+    const store1 = await openWorkspace(scope);
+    const seenDisplays: Array<Record<string, WorkspaceViewPreference>> = [];
+    await store1.sync(
+      { kind: "project", grantId: "grant-pref" },
+      (_projects, _labels, viewPreferences) => {
+        seenDisplays.push(viewPreferences);
+      },
+      () => true,
+    );
+
+    expect(seenDisplays[seenDisplays.length - 1]["today"]?.layout).toBe("calendar");
+    expect(seenDisplays[seenDisplays.length - 1][projectViewKey]?.layout).toBe("list");
+
+    // Enqueue two offline updates for the same viewKey; only the latest should stay queued.
+    await store1.enqueueViewPreference({
+      viewKey: projectViewKey,
+      layout: "board",
+      groupBy: "section",
+      calendarSpan: null,
+      boardGroupKey: "section:none",
+    });
+    await store1.enqueueViewPreference({
+      viewKey: projectViewKey,
+      layout: "board",
+      groupBy: "label",
+      calendarSpan: null,
+      boardGroupKey: "label:none",
+    });
+
+    const beforeReopen = await store1.getState();
+    expect(beforeReopen.meta.accountPending).toHaveLength(1);
+    expect(beforeReopen.meta.accountPending[0]).toMatchObject({
+      kind: "view.setPreference",
+      viewKey: projectViewKey,
+      layout: "board",
+      groupBy: "label",
+      boardGroupKey: "label:none",
+    });
+    store1.close();
+
+    // Reopen and sync while operations still fail; local preference must persist and not be overwritten.
+    const store2 = await openWorkspace(scope);
+    const reopenedState = await store2.getState();
+    expect(reopenedState.meta.viewPreferences[projectViewKey]).toMatchObject({
+      layout: "board",
+      groupBy: "label",
+      boardGroupKey: "label:none",
+    });
+
+    await expect(
+      store2.sync({ kind: "project", grantId: "grant-pref" }, () => {}, () => true),
+    ).rejects.toMatchObject({ message: "offline" });
+
+    const afterFailedSync = await store2.getState();
+    expect(afterFailedSync.meta.viewPreferences[projectViewKey]).toMatchObject({
+      layout: "board",
+      groupBy: "label",
+      boardGroupKey: "label:none",
+    });
+    expect(afterFailedSync.meta.accountPending).toHaveLength(1);
+
+    // Once online, only the deduplicated latest op flushes to the server.
+    failOps = false;
+    await store2.sync({ kind: "project", grantId: "grant-pref" }, () => {}, () => true);
+
+    expect(receivedPrefOps).toHaveLength(1);
+    expect(receivedPrefOps[0]).toMatchObject({
+      kind: "view.setPreference",
+      viewKey: projectViewKey,
+      layout: "board",
+      groupBy: "label",
+      boardGroupKey: "label:none",
+    });
+    const afterOnlineSync = await store2.getState();
+    expect(afterOnlineSync.meta.accountPending).toEqual([]);
+    expect(afterOnlineSync.meta.viewPreferences[projectViewKey]).toMatchObject({
+      layout: "board",
+      groupBy: "label",
+      boardGroupKey: "label:none",
+    });
+
+    store2.close();
+  });
+
+  it("purges revoked project preferences, shared-label preferences, and pending view ops without touching unrelated keys", async () => {
+    const revokedProjectId = "22222222-2222-4222-8222-222222222222";
+    const keptProjectId = "33333333-3333-4333-8333-333333333333";
+    const revokedLabelId = "44444444-4444-4444-8444-444444444444";
+    const keptLabelId = "55555555-5555-4555-8555-555555555555";
+    const personalLabelId = "66666666-6666-4666-8666-666666666666";
+
+    const revokedGrant = makeGrant({
+      projectId: revokedProjectId,
+      grantId: "grant-rev",
+      name: "Revoked",
+      sortOrder: 1,
+    });
+    const keptGrant = makeGrant({
+      projectId: keptProjectId,
+      grantId: "grant-kept",
+      name: "Kept",
+      sortOrder: 2,
+    });
+
+    let revokeInGrants = false;
+    let revokeInSnapshot = false;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const resource = String(input).replace("/api/workspace/", "");
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        if (resource === "grants") {
+          return jsonResponse({
+            projects: revokeInGrants ? [keptGrant] : [revokedGrant, keptGrant],
+            more: false,
+          });
+        }
+        if (resource === "labels") {
+          return jsonResponse({
+            labels: [
+              { id: personalLabelId, name: "Personal", color: "cobalt", projectId: null, archived: false },
+            ],
+          });
+        }
+        if (resource === "preferences") {
+          return jsonResponse({
+            preferences: [
+              {
+                viewKey: "today",
+                layout: "calendar",
+                groupBy: "section",
+                calendarSpan: "day",
+                boardGroupKey: null,
+              },
+              {
+                viewKey: `label:${personalLabelId}`,
+                layout: "board",
+                groupBy: "priority",
+                calendarSpan: null,
+                boardGroupKey: null,
+              },
+            ],
+          });
+        }
+        if (resource === "snapshot") {
+          const target = body.scope as { grantId: string; projectId: string };
+          if (target.grantId === "grant-rev") {
+            if (revokeInSnapshot) return jsonResponse({ error: "revoked" }, 403);
+            return jsonResponse({
+              tasks: [],
+              sections: [],
+              labels: [
+                {
+                  id: revokedLabelId,
+                  name: "Shared Revoked",
+                  color: "amber",
+                  projectId: revokedProjectId,
+                  archived: false,
+                },
+              ],
+              more: false,
+            });
+          }
+          return jsonResponse({
+            tasks: [],
+            sections: [],
+            labels: [
+              {
+                id: keptLabelId,
+                name: "Shared Kept",
+                color: "emerald",
+                projectId: keptProjectId,
+                archived: false,
+              },
+            ],
+            more: false,
+          });
+        }
+        if (resource === "operations") {
+          return jsonResponse({ error: "offline" }, 503);
+        }
+        throw new Error(`Unexpected resource: ${resource}`);
+      }),
+    );
+
+    const store = await openWorkspace(scope);
+    await store.sync({ kind: "today" }, () => {}, () => true);
+
+    await store.enqueueViewPreference({
+      viewKey: `project:${revokedProjectId}`,
+      layout: "board",
+      groupBy: "section",
+      calendarSpan: null,
+      boardGroupKey: null,
+    });
+    await store.enqueueViewPreference({
+      viewKey: `label:${revokedLabelId}`,
+      layout: "calendar",
+      groupBy: "section",
+      calendarSpan: "month",
+      boardGroupKey: null,
+    });
+    await store.enqueueViewPreference({
+      viewKey: `project:${keptProjectId}`,
+      layout: "board",
+      groupBy: "priority",
+      calendarSpan: null,
+      boardGroupKey: null,
+    });
+    await store.enqueueViewPreference({
+      viewKey: `label:${keptLabelId}`,
+      layout: "list",
+      groupBy: "section",
+      calendarSpan: null,
+      boardGroupKey: null,
+    });
+
+    // Test reconcileGrants revocation path first.
+    revokeInGrants = true;
+    await expect(
+      store.sync({ kind: "today" }, () => {}, () => true),
+    ).rejects.toMatchObject({ message: "offline" });
+
+    const afterReconcile = await store.getState();
+    expect(afterReconcile.meta.viewPreferences[`project:${revokedProjectId}`]).toBeUndefined();
+    expect(afterReconcile.meta.viewPreferences[`label:${revokedLabelId}`]).toBeUndefined();
+    expect(afterReconcile.meta.viewPreferences[`project:${keptProjectId}`]).toBeDefined();
+    expect(afterReconcile.meta.viewPreferences[`label:${keptLabelId}`]).toBeDefined();
+    expect(afterReconcile.meta.viewPreferences[`label:${personalLabelId}`]).toBeDefined();
+    expect(afterReconcile.meta.viewPreferences["today"]).toBeDefined();
+    expect(
+      afterReconcile.meta.accountPending
+        .map(op => (op.kind === "view.setPreference" ? op.viewKey : ""))
+        .sort(),
+    ).toEqual([`label:${keptLabelId}`, `project:${keptProjectId}`]);
+
+    // Also verify removeRevokedGrant path on 403 revoked during snapshot refresh.
+    revokeInGrants = false;
+    revokeInSnapshot = true;
+    await expect(
+      store.sync({ kind: "today" }, () => {}, () => true),
+    ).rejects.toMatchObject({ message: "offline" });
+
+    const store2 = await openWorkspace(scope);
+    revokeInSnapshot = false;
+    await expect(store2.sync({ kind: "today" }, () => {}, () => true)).rejects.toMatchObject({
+      message: "offline",
+    });
+    await store2.enqueueViewPreference({
+      viewKey: `project:${revokedProjectId}`,
+      layout: "board",
+      groupBy: "section",
+      calendarSpan: null,
+      boardGroupKey: null,
+    });
+    await store2.enqueueViewPreference({
+      viewKey: `label:${revokedLabelId}`,
+      layout: "board",
+      groupBy: "priority",
+      calendarSpan: null,
+      boardGroupKey: null,
+    });
+    revokeInSnapshot = true;
+    const displayedAfter403: Array<Record<string, WorkspaceViewPreference>> = [];
+    await expect(
+      store2.sync(
+        { kind: "today" },
+        (_projects, _labels, prefs) => {
+          displayedAfter403.push(prefs);
+        },
+        () => true,
+      ),
+    ).rejects.toMatchObject({ message: "offline" });
+
+    const after403 = await store2.getState();
+    expect(after403.meta.viewPreferences[`project:${revokedProjectId}`]).toBeUndefined();
+    expect(after403.meta.viewPreferences[`label:${revokedLabelId}`]).toBeUndefined();
+    expect(after403.meta.viewPreferences[`project:${keptProjectId}`]).toBeDefined();
+    expect(after403.meta.viewPreferences["today"]).toBeDefined();
+    expect(
+      displayedAfter403[displayedAfter403.length - 1][`project:${revokedProjectId}`],
+    ).toBeUndefined();
+    expect(
+      after403.meta.accountPending.some(
+        op =>
+          op.kind === "view.setPreference" &&
+          (op.viewKey === `project:${revokedProjectId}` || op.viewKey === `label:${revokedLabelId}`),
+      ),
+    ).toBe(false);
+
+    store.close();
+    store2.close();
   });
 });
