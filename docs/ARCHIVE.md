@@ -1,6 +1,8 @@
 # Checked tasks
 
-- [x] D05 · P0 [TALK] 29 Dec 2026 · b876c11, b34780b · Six-component light and dark showcase checked at 320, 390 and 1280 px and [approved by the owner](DECISIONS.md). Includes task and project branch guides. Real phone testing remains in R02.
+- [x] W01a · P0 [AUTO] 29 Dec 2026 · 3ebfb32 · [Private Inbox storage](ARCHITECTURE.md#w01a-implementation-boundary) verified with two isolated Chrome contexts and disposable SQLite. Covered offline reopen, rollback, lost acknowledgement, server restart, isolation and completion. All 18 tests, typecheck, lint and build passed. No HTTP transport or hardware test.
+
+- [x] D05 · P0 [TALK] 29 Dec 2026 · b876c11, b34780b, fafed04 · Six-component light and dark showcase checked at 320, 390 and 1280 px and [approved by the owner](DECISIONS.md). Includes task and project branch guides. Real phone testing remains in R02.
 
 - [x] D04 · P0 [TALK] 29 Dec 2026 · ee8c714 · ReUI with Base UI, warm vermilion light and dark branding, Inter and JetBrains Mono, minimal checkmark wordmark, reactive Lucide icons, custom SVG empty states and the six starter components [recorded](DECISIONS.md).
 - [x] D04b · P0 [TALK] 29 Dec 2026 · 11d25e7 · Focus timer and stopwatch with private per-task history, 4-level subtasks plus project tree and phone layout adaptations [recorded](DECISIONS.md).

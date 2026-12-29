@@ -2,12 +2,12 @@
 
 ## Right now
 
-29 December 2026. The owner approved the [D05 showcase](DECISIONS.md). Website milestone 1 is underway. First prove offline task creation and cross-device completion with synthetic data, then connect invite-only sessions and the approved controls. No installation yet. Real Galaxy tests and the backup destination remain open. See the [release plan](RELEASE.md), [architecture](ARCHITECTURE.md), [archive](ARCHIVE.md) and [parity counts](PARITY.md).
+29 December 2026. The owner approved the [D05 showcase](DECISIONS.md). Website milestone 1 is underway. Private Inbox storage and completion passed a two-client test with synthetic data. The site still opens the showcase. Next, follow the [website handover](handovers/2026-12-29-website.md) for invite-only sessions, then connect the approved controls. No installation yet. Real Galaxy tests and the backup destination remain open. See the [release plan](RELEASE.md), [architecture](ARCHITECTURE.md), [archive](ARCHIVE.md) and [parity counts](PARITY.md).
 
 | ID | Priority | Owner | Outcome and check |
 | --- | --- | --- | --- |
 | R02 | P0 | [RESEARCH] | Validate scheduling, offline writes, phone alerts, hosting and restore options on actual devices once there is a testable build. Use synthetic fixtures only. |
-| W01a | P0 | [AUTO] | Implement the private Inbox storage path in apps/web and packages/shared. Verify a committed offline capture after reopening, a lost acknowledgement, second-client completion and isolation using disposable SQLite and browser storage. |
+| W01b | P0 | [AUTO] | Connect invite-only Better Auth sessions to the private Inbox service in apps/web. Add migration files and authenticated REST operations. Test sign-in, expiry, sign-out, account isolation and retry with disposable data. |
 | H01 | P0 | [AUTO] | Before installation confirm a local persistent volume and separate backup device. Prove invite-only email sign-in, a disk-loss restore within the one-hour data loss limit and contention tests on the host. |
 | W01 | P0 | [AUTO] | Follow the [website milestones](RELEASE.md#website-milestones). List, Board and built-in Calendar first, then Table immediately afterward. Prove Quick Add, Wispr Flow text, local save, server acknowledgement, cross-device read and completion. Check [screenshot attachments and access](RELEASE.md#behavior-checks-agreed-on-29-december). Expand into the approved web workflows. |
 | W02 | P0 | [AUTO] | Complete all [team workspace checks](RELEASE.md) before the first web release, including guest isolation, revocation and reporting. |
