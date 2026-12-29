@@ -1,6 +1,6 @@
 # TodoWow research · 29 December 2026
 
-All eight reports have been received. Start with the [feature comparison and 114-row cross-reference](08-parity-review.md) and [technical comparison](07-comparison.md). The findings below remain the original independent baseline.
+Use the [current scoring register](../PARITY.md), [SQLite decision](10-server-storage.md) and [Google Calendar plan](11-google-calendar.md) for the release. All eight reports have been received. Start with the [feature comparison and 114-row cross-reference](08-parity-review.md) and [technical comparison](07-comparison.md). The findings below remain the original independent baseline.
 
 This is the independent Codex pass. Read the [owner decisions](../DECISIONS.md) first. The recommendations below are open for comparison. No code, account inspection, design selection, installation or deployment was part of this pass.
 
@@ -27,4 +27,4 @@ For each disagreement keep both sources, date, platform and a discriminating tes
 
 ## After comparison
 
-Read the [confirmed scope](../DECISIONS.md) and [release plan](../RELEASE.md) before using earlier recommendations. Keep account observations private. Confirm stack and authentication choices before data modeling.
+Read the [confirmed scope](../DECISIONS.md) and [release plan](../RELEASE.md) before using earlier recommendations. Keep account observations private. Use the confirmed stack and sign-in decisions for data modeling.

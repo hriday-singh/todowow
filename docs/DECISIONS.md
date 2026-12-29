@@ -34,7 +34,19 @@
 | When do team features ship? | I want the full team workspace in the first website release. I declined the smaller sharing-first release. | Include discovery, permissions, workload and reporting in the release checks. |
 | What happens after access is revoked? | Clear shared edits on reconnect. No export. | Discard unsent work for the revoked project and remove cached shared data. Protect unrelated work. |
 | How late should an alert fire? | One hour, then summarize. | Use the latest relevant reminder within the hour. Summarize older missed alerts once with private wording. |
-| Which external integration comes first? | Prioritize Outlook Calendar. | Plan Outlook alongside web scheduling. Calendar access does not include mail. |
+| Which external integration comes first? | Google Calendar replaces my earlier Outlook choice. Use the account already on my phone. | Show private events and optionally sync task times both ways through a separate TodoWow calendar. I want phone calendar reminders alongside PWA alerts. |
 | How do we bring over existing work? | Active work first, history later. | Rehearse with synthetic data. The read-only walkthrough gives no permission to download or import account data. |
+
+## 2026-12-29 · Reconstruction and hosting
+
+| Question | Owner decision | Effect |
+| --- | --- | --- |
+| How do we count bundled products? | Split independently testable outcomes and publish both counts. | Keep the original 114 rows visible. Include unbuilt platforms in both scores. |
+| Who sees new team projects? | Restricted by default. | Require explicit access unless the admin changes the default. Keep the team-visible option. |
+| How should project health work? | Use a local score, reasons and a workload breakdown. | Use visible progress, overdue work and postponements. No model or analysis of descriptions. |
+| Whose edit wins offline? | Keep both versions and let me decide when the same field conflicts. | Merge independent fields. Require current access to resolve a conflict. Revocation still clears shared drafts. |
+| Which stack should the proposal use? | I like Next.js, React, TypeScript, Node, REST with OpenAPI and IndexedDB. I prefer SQLite unless PostgreSQL is needed for performance. | Use SQLite on local persistent storage. Leave the existing host PostgreSQL service untouched. Measure contention before reconsidering. |
+| How much server work can I lose? | Up to one hour after disk failure. | Verify recovery from a separate device. Check the age of the data that can actually be restored. |
+| How should people sign in? | Invite-only email and password with Better Auth. | Keep Google Calendar access optional and independent from login. |
 
 TodoWow remains a private quick build with full design review. See the [release plan](RELEASE.md) for proposed tests and unresolved choices.
