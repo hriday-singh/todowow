@@ -1,0 +1,148 @@
+openapi: 3.1.0
+info:
+  title: TodoWow private website
+  version: 0.1.0
+security:
+  - session: []
+paths:
+  /api/auth/sign-in:
+    post:
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Credentials' }
+      responses:
+        '200': { description: Signed in via HttpOnly cookie }
+        default: { $ref: '#/components/responses/Error' }
+  /api/auth/accept-invite:
+    post:
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - { $ref: '#/components/schemas/Credentials' }
+                - type: object
+                  required: [invite]
+                  properties:
+                    invite: { type: string, pattern: '^[0-9a-f]{64}$' }
+      responses:
+        '200': { description: Account created and signed in via HttpOnly cookie }
+        default: { $ref: '#/components/responses/Error' }
+  /api/auth/sign-out:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, maxProperties: 0 }
+      responses:
+        '200': { description: Session ended }
+        default: { $ref: '#/components/responses/Error' }
+  /api/inbox/scope:
+    get:
+      responses:
+        '200':
+          description: Current identity and restore generation
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Scope' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/inbox/operations:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [scope, operation]
+              properties:
+                scope: { $ref: '#/components/schemas/Scope' }
+                operation:
+                  type: object
+                  additionalProperties: false
+                  required: [id, taskId, kind]
+                  properties:
+                    id: { type: string, format: uuid }
+                    taskId: { type: string, format: uuid }
+                    kind: { enum: [create, complete] }
+                    text: { type: string, minLength: 1, maxLength: 65536 }
+                  if:
+                    properties: { kind: { const: create } }
+                  then: { required: [text] }
+                  else: { maxProperties: 3 }
+      responses:
+        '200':
+          description: Committed operation ID, also returned on identical retry
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [receipt]
+                properties: { receipt: { type: string, format: uuid } }
+        default: { $ref: '#/components/responses/Error' }
+  /api/inbox/changes:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [scope, cursor]
+              properties:
+                scope: { $ref: '#/components/schemas/Scope' }
+                cursor: { type: [string, 'null'], format: uuid }
+      responses:
+        '200':
+          description: One account-scoped page
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tasks, cursor, more]
+                properties:
+                  cursor: { type: [string, 'null'], format: uuid }
+                  more: { type: boolean }
+                  tasks:
+                    type: array
+                    maxItems: 50
+                    items:
+                      type: object
+                      required: [id, text, completed]
+                      properties:
+                        id: { type: string, format: uuid }
+                        text: { type: string }
+                        completed: { type: boolean }
+        default: { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    session:
+      type: apiKey
+      in: cookie
+      name: better-auth.session_token
+      description: Better Auth adds the __Secure- prefix on HTTPS. Same-origin JSON POSTs require Origin.
+  schemas:
+    Scope:
+      type: object
+      additionalProperties: false
+      required: [ownerId, generation]
+      properties:
+        ownerId: { type: string }
+        generation: { type: string }
+    Credentials:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email, maxLength: 254 }
+        password: { type: string, minLength: 8, maxLength: 128, writeOnly: true }
+  responses:
+    Error:
+      description: Invalid input (400/413/415), sign in again (401/403), reconcile (409), or retry later (429/5xx).

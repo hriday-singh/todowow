@@ -8,6 +8,7 @@
 | --- | --- | --- | --- |
 | R02 | P0 | [RESEARCH] | Validate scheduling, offline writes, phone alerts, hosting and restore options on actual devices once there is a testable build. Use synthetic fixtures only. |
 | W01b | P0 | [AUTO] | Connect invite-only Better Auth sessions to the private Inbox service in apps/web. Add migration files and authenticated REST operations. Test sign-in, expiry, sign-out, account isolation and retry with disposable data. |
+| W01c | P0 | [AUTO] | Connect the approved capture and List controls to authenticated sync. Verify durable drafts, private links, local and remote status, offline retry and two browser clients. |
 | H01 | P0 | [AUTO] | Before installation confirm a local persistent volume and separate backup device. Prove invite-only email sign-in, a disk-loss restore within the one-hour data loss limit and contention tests on the host. |
 | W01 | P0 | [AUTO] | Follow the [website milestones](RELEASE.md#website-milestones). List, Board and built-in Calendar first, then Table immediately afterward. Prove Quick Add, Wispr Flow text, local save, server acknowledgement, cross-device read and completion. Check [screenshot attachments and access](RELEASE.md#behavior-checks-agreed-on-29-december). Expand into the approved web workflows. |
 | W02 | P0 | [AUTO] | Complete all [team workspace checks](RELEASE.md) before the first web release, including guest isolation, revocation and reporting. |
