@@ -2,7 +2,7 @@
 
 ## Right now
 
-29 December 2026. [Owner decisions](DECISIONS.md), [release plan](RELEASE.md) and [both parity counts](PARITY.md) are current. Next is R04, then the data model review. No build or account inspection yet. The owner handles changes in Stash.
+29 December 2026. Start with the [research handover and prompts](handovers/2026-12-29-research.md). [Owner decisions](DECISIONS.md), [release plan](RELEASE.md) and [both parity counts](PARITY.md) are current. Next is R04, then the data model review. No build or account inspection yet. The owner handles changes in Stash.
 
 | ID | Priority | Owner | Outcome and check |
 | --- | --- | --- | --- |
