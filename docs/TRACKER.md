@@ -2,7 +2,7 @@
 
 ## Right now
 
-30 December 2026. Today, List, Board, Calendar, Table, subtasks, private Focus history, screenshot attachments and personal project sharing (W02a) are live locally. The [project sharing handover](handovers/2026-12-30-project-sharing.md) records the passing unit, Chrome, and Better Design checks. The owner approved the W02 defaults. Next, build W02b and verify it with synthetic accounts before moving to team management. The owner still needs to apply [migration 009](../apps/web/migrations/009-attachments.sql) and [migration 010](../apps/web/migrations/010-project-sharing.sql) in order after a backup before using the new build on an existing database. Physical Galaxy tests and a backup destination remain open. See [setup](WEBSITE.md), [decisions](DECISIONS.md), [release plan](RELEASE.md), [architecture](ARCHITECTURE.md) and [parity counts](PARITY.md).
+30 December 2026. Personal project sharing now includes seven-day invitation links and a preference for direct invitations from teammates. See the [W02b handover](handovers/2026-12-30-invitation-links.md) and [approved defaults](DECISIONS.md). Next, W02c adds team management and discovery. Before using the build with existing data, the owner needs a backup and migrations [009](../apps/web/migrations/009-attachments.sql), [010](../apps/web/migrations/010-project-sharing.sql) and [011](../apps/web/migrations/011-invitation-links.sql) in order after 008. Physical Galaxy tests and a backup destination remain open. See [setup](WEBSITE.md), [decisions](DECISIONS.md), [release plan](RELEASE.md), [architecture](ARCHITECTURE.md) and [parity counts](PARITY.md).
 
 | ID | Priority | Owner | Outcome and check |
 | --- | --- | --- | --- |
@@ -10,7 +10,6 @@
 | H01 | P0 | [AUTO] | Before installation confirm a local persistent volume and separate backup device. Prove invite-only email sign-in, a disk-loss restore within the one-hour data loss limit and contention tests on the host. Reproduce the SQLite lock seen during simultaneous synthetic enrollment. |
 | W01 | P0 | [AUTO] | Follow the [website milestones](RELEASE.md#website-milestones). List, Board, built-in Calendar, and Table are wired live. Prove Quick Add, Wispr Flow text, local save, server acknowledgement, cross-device read and completion. Task and project screenshot checks passed locally in W01j. Expand into the approved web workflows. |
 | W02 | P0 | [AUTO] | Complete all [team workspace checks](RELEASE.md) before the first web release, including guest isolation, revocation and reporting. |
-| W02b | P0 | [AUTO] | Add reusable project links and teammate acceptance preferences to sharing, its API, schema and showcase. Check expiry, replacement, explicit confirmation, removal and sign-in. |
 | W02c | P0 | [AUTO] | Add team creation, invitations and links, membership, project discovery and defaults. Verify previews, join, transfers of ownership and last-admin protection. |
 | W02d | P0 | [AUTO] | Enforce guest approval, bans, isolation and removal. Check reads, files and offline replay after re-entry. |
 | W02e | P0 | [AUTO] | Add assignments, comments, mentions and directed reminders. Check recipients before delivery. |
