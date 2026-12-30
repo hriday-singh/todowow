@@ -41,6 +41,7 @@ import {
   DurationPicker,
   EmptyState,
   FocusTimerStrip,
+  TeamsDialog,
   InvitationsDialog,
   JoinProjectDialog,
   ProjectDialog,
@@ -396,7 +397,7 @@ export function DesignSystemShowcase() {
   const [attachmentExtraLoaded, setAttachmentExtraLoaded] = useState(false);
   // Section 11: ProjectSharingDialog and InvitationsDialog synthetic preview state
   const [sharingPreview, setSharingPreview] = useState<
-    "owner" | "owner-blocked" | "collaborator" | "invitations" | "invitations-empty" | "join" | null
+    "owner" | "owner-blocked" | "collaborator" | "invitations" | "invitations-empty" | "join" | "teams" | null
   >(null);
   const [sampleLink, setSampleLink] = useState<ShareReviewResult["inviteLink"]>(null);
   const [sampleAutoAccept, setSampleAutoAccept] = useState(false);
@@ -1829,8 +1830,33 @@ export function DesignSystemShowcase() {
               <Button variant="outline" className="min-h-11" onClick={() => setSharingPreview("join")}>
                 Open invitation link
               </Button>
+              <Button variant="outline" className="min-h-11" onClick={() => setSharingPreview("teams")}>
+                Team workspace
+              </Button>
             </div>
 
+            {sharingPreview === "teams" && (
+              <TeamsDialog actor="demo" busy={false} error="" message="Synthetic preview" url=""
+                view={{ teamId: "studio", name: "Design studio", role: "admin", owner: true,
+                  visibility: "restricted", confirmation: "sample", invitations: [], link: null,
+                  members: [
+                    { id: "demo", email: "admin@example.test", role: "admin", defaultRole: null },
+                    { id: "alex", email: "alex@example.test", role: "member", defaultRole: "viewer" },
+                  ],
+                  projects: [
+                    { id: "brief", name: "Launch brief", description: "Review the first draft.", owner: "alex@example.test",
+                      version: 1, role: null, ownerGrant: null, visibility: "team" },
+                    { id: "art", name: "Artwork", description: "", owner: "admin@example.test",
+                      version: 1, role: "editor", ownerGrant: "demo-grant", visibility: "restricted" },
+                  ] }}
+                onClose={() => setSharingPreview(null)} onOpen={() => setSharingPreview(null)}
+                onRetry={() => setSharingPreview(null)}
+                onAction={async action => {
+                  setSection11Status("Team preview action · " + action);
+                  setSharingPreview(null);
+                  return true;
+                }} />
+            )}
             {sharingPreview === "join" && (
               <JoinProjectDialog preview={{ name: "Synthetic Launch Plan", role: "viewer" }}
                 busy={false} error={null} onClose={() => setSharingPreview(null)}

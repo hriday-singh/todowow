@@ -42,6 +42,7 @@ export interface InviteLink {
 }
 
 export interface ShareReviewResult {
+  teamProject?: boolean;
   inviteLink: InviteLink | null;
   confirmation: string;
   images: number;
@@ -153,10 +154,10 @@ function validBlockedItem(row: unknown): row is ShareBlockedItem {
   );
 }
 
-async function postSharing(body: object): Promise<unknown> {
+export async function postSharing(body: object, resource: "sharing" | "teams" = "sharing"): Promise<unknown> {
   let response: Response;
   try {
-    response = await fetch("/api/workspace/sharing", {
+    response = await fetch("/api/workspace/" + resource, {
       method: "POST",
       headers: { "content-type": "application/json" },
       cache: "no-store",
@@ -169,6 +170,13 @@ async function postSharing(body: object): Promise<unknown> {
   }
 
   if (response.status === 401) throw new ShareApiError("session", 401);
+  if (resource === "teams" && response.status === 403) throw new Error("You do not have permission to do that.");
+  if (resource === "teams" && response.status === 409) {
+    const result = await response.json().catch(() => null);
+    if (result?.error === "lastAdmin") throw new Error("The app owner must appoint another admin first.");
+    if (result?.error === "ownsProjects") throw new Error("Transfer all owned projects before leaving or removing this member.");
+    throw new Error("This invitation or team has changed. Reopen Teams and try again.");
+  }
   if (response.status === 403) {
     let payload: { error?: unknown } | null = null;
     try {
@@ -247,6 +255,7 @@ export async function fetchShareReview(scope: ProjectScope): Promise<ShareReview
 
     for (;;) {
       const raw = (await postSharing({ scope, action: "review", offset })) as {
+        teamProject?: boolean;
         inviteLink?: InviteLink | null;
         confirmation?: unknown;
         images?: unknown;
@@ -303,6 +312,7 @@ export async function fetchShareReview(scope: ProjectScope): Promise<ShareReview
 
       if (!raw.more) {
         return {
+          teamProject: raw.teamProject === true,
           inviteLink: raw.inviteLink,
           confirmation,
           images,

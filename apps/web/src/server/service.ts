@@ -25,7 +25,7 @@ export function createService(file: string, baseURL: string, secret: string) {
     // Only the explicit routes below are mounted. They enforce limits in SQLite.
     rateLimit: { enabled: false },
   });
-  return { db, auth, baseURL, close() { authDb.close(); db.close(); } };
+  return { db, auth, baseURL, ownerId: process.env.TODOWOW_OWNER_ID?.trim(), close() { authDb.close(); db.close(); } };
 }
 
 export type Service = ReturnType<typeof createService>;

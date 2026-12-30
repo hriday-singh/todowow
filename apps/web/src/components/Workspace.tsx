@@ -76,11 +76,13 @@ import {
   type ShareReviewResult,
   type ShareRole,
 } from "@/lib/sharing";
-import { ReactiveIcon } from "./icons";
+import { changeTeam, loadTeams, type TeamView } from "@/lib/teams";
+import { IconTrigger, ReactiveIcon } from "./icons";
 import {
   BoardView,
   CalendarView,
   FocusTimerStrip,
+  TeamsDialog,
   InvitationsDialog,
   JoinProjectDialog,
   ProjectSharingDialog,
@@ -748,6 +750,64 @@ function ProjectLink({ token, scope, onClose, onJoined, onSignedOut }: {
     }} />;
 }
 
+function TeamWorkspace({ scope, token, onClose, onSignedOut, onChanged }: {
+  scope: InboxScope;
+  token: string;
+  onClose: () => void;
+  onSignedOut: () => void;
+  onChanged: () => void;
+}) {
+  const [view, setView] = useState<TeamView | null>(null);
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  const [link, setLink] = useState<{ id: string; url: string } | null>(null);
+  const team = view && "teamId" in view ? view : null;
+  const fail = useCallback((cause: unknown) => {
+    if (cause instanceof ShareApiError && cause.kind === "session") return onSignedOut();
+    setError(cause instanceof Error ? cause.message : "Could not reach TodoWow.");
+    setBusy(false);
+  }, [onSignedOut]);
+  useEffect(() => {
+    let active = true;
+    void loadTeams(scope, undefined, token).then(
+      data => { if (active) { setView(data); setBusy(false); } },
+      cause => { if (active) fail(cause); },
+    );
+    return () => { active = false; };
+  }, [scope, token, fail]);
+
+  async function open(teamId?: string, preview?: string) {
+    setBusy(true);
+    setError("");
+    setMessage("");
+    setLink(null);
+    try {
+      setView(await loadTeams(scope, teamId, preview));
+      setBusy(false);
+    } catch (cause) { fail(cause); }
+  }
+
+  return <TeamsDialog view={view} actor={scope.ownerId} busy={busy} error={error} message={message}
+    url={link && team?.link?.id === link.id ? link.url : ""} onClose={onClose} onOpen={open}
+    onRetry={() => open(team?.teamId, !view || "preview" in view ? token : undefined)}
+    onAction={async (action, fields = {}) => {
+      setBusy(true);
+      setError("");
+      setMessage("");
+      try {
+        const result = await changeTeam(scope, action, action === "joinLink" ? { token } : fields);
+        if (result.token && result.id) setLink({ id: result.id, url: location.origin + "/#teamInvite=" + result.token });
+        onChanged();
+        const next = action === "leave" ? undefined : result.teamId ?? team?.teamId;
+        setView(await loadTeams(scope, next));
+        if (result.count !== undefined) setMessage(result.count ? `Invitations sent · ${result.count}` : "Everyone already has access or an invitation.");
+        setBusy(false);
+        return true;
+      } catch (cause) { fail(cause); return false; }
+    }} />;
+}
+
 export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
   const isMobile = useIsMobile();
   const {
@@ -800,6 +860,7 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
   const [shareLoading, setShareLoading] = useState(false);
   const [shareError, setShareError] = useState<string | null>(null);
   const [autoAccept, setAutoAccept] = useState(false);
+  const [teamToken, setTeamToken] = useState<string | null>(null);
   const [linkToken, setLinkToken] = useState("");
   const [invitationsOpen, setInvitationsOpen] = useState(false);
   const [invitations, setInvitations] = useState<ProjectInvitation[] | null>(null);
@@ -835,7 +896,14 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
 
   useEffect(() => {
     function readLink() {
-      const token = new URLSearchParams(location.hash.slice(1)).get("projectInvite");
+      const params = new URLSearchParams(location.hash.slice(1));
+      const team = params.get("teamInvite");
+      if (team !== null) {
+        history.replaceState(history.state, "", location.pathname + location.search);
+        setTeamToken(team || "invalid");
+        return;
+      }
+      const token = params.get("projectInvite");
       if (token === null) return;
       history.replaceState(history.state, "", location.pathname + location.search);
       setLinkToken(token || "invalid");
@@ -2430,6 +2498,15 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
             </button>
           </li>
           <li>
+            <IconTrigger className="block">
+              <Button variant="ghost" onClick={() => { setNavOpen(false); setTeamToken(""); }}
+                className="min-h-11 w-full justify-start gap-2 rounded-lg px-2.5 font-normal sm:min-h-9">
+                <ReactiveIcon icon={Users} iconName="Users" className="size-4 text-muted-foreground" />
+                Teams
+              </Button>
+            </IconTrigger>
+          </li>
+          <li>
             <button
               type="button"
               onClick={() => {
@@ -3354,6 +3431,10 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
         />
       )}
 
+      {teamToken !== null && (
+        <TeamWorkspace key={teamToken} scope={scope} token={teamToken} onClose={() => setTeamToken(null)}
+          onSignedOut={onSignedOut} onChanged={() => { retry(); void loadInvitations(); }} />
+      )}
       {linkToken && (
         <ProjectLink key={linkToken} token={linkToken} scope={scope} onSignedOut={onSignedOut}
           onClose={() => setLinkToken("")}

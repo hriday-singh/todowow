@@ -1,6 +1,6 @@
 # Local website setup
 
-Use Node 24 and pnpm. Work from apps/web. No migration runs on startup. The owner applies [001](../apps/web/migrations/001-private-inbox.sql), [002](../apps/web/migrations/002-auth.sql), [003](../apps/web/migrations/003-private-links.sql), [004](../apps/web/migrations/004-projects.sql), [005](../apps/web/migrations/005-workspace.sql), [006](../apps/web/migrations/006-scheduling.sql), [007](../apps/web/migrations/007-views-and-subtasks.sql), [008](../apps/web/migrations/008-table-and-focus.sql), [009](../apps/web/migrations/009-attachments.sql), [010](../apps/web/migrations/010-project-sharing.sql), and [011](../apps/web/migrations/011-invitation-links.sql) in order to a local SQLite file outside the checkout. Use a fresh disposable database for development. Never put an account database in a public directory.
+Use Node 24 and pnpm. Work from apps/web. No migration runs on startup. The owner applies [001](../apps/web/migrations/001-private-inbox.sql), [002](../apps/web/migrations/002-auth.sql), [003](../apps/web/migrations/003-private-links.sql), [004](../apps/web/migrations/004-projects.sql), [005](../apps/web/migrations/005-workspace.sql), [006](../apps/web/migrations/006-scheduling.sql), [007](../apps/web/migrations/007-views-and-subtasks.sql), [008](../apps/web/migrations/008-table-and-focus.sql), [009](../apps/web/migrations/009-attachments.sql), [010](../apps/web/migrations/010-project-sharing.sql), [011](../apps/web/migrations/011-invitation-links.sql) and [012](../apps/web/migrations/012-team-workspaces.sql) in order to a local SQLite file outside the checkout. Use a fresh disposable database for development. Never put an account database in a public directory.
 
 Copy [.env.example](../apps/web/.env.example) to .env.local. Set the absolute database path, the exact site origin without a trailing slash and a unique random secret. Use HTTPS outside loopback. Run `pnpm dev` locally. The showcase remains at /design-system.
 
@@ -32,7 +32,19 @@ Open **Share**, select **Invite link**, check the audience and choose Viewer (th
 
 **Revoke link** and **Replace link** invalidate the previous link immediately. Neither removes people who joined. Remove them separately. A collaborator who leaves or loses access cannot reuse that link.
 
-In **Invitations**, automatic acceptance starts off. Turning it on applies to future direct invitations from people who currently share a team with you. Project links always require confirmation. Managing teams in the app follows in W02c.
+In **Invitations**, automatic acceptance starts off. Turning it on applies to future direct invitations from people who currently share a team with you. Project links always require confirmation.
+
+## Team workspaces
+
+Back up the database and matching image folder before upgrading. After migration 012, set `TODOWOW_OWNER_ID` in the server environment to the exact `user.id` of an existing account and restart the server. To identify the account locally, use a read-only SQLite query such as `SELECT id FROM user WHERE email = 'owner@example.test'` with the intended address. Keep the result out of Git. If the ID is blank or unmatched, nobody can create teams or appoint admins.
+
+Open **Teams** to create a team or respond to team invitations. An admin can invite an existing account by email or generate a reusable seven-day link under **Invite**. Copy the link before closing. Replacing or revoking it keeps current members. Joining a team always requires confirmation. The app owner can appoint admins under **People**. The last admin can step down after the app owner appoints another admin.
+
+Members and admins can choose **New team project**. Check who gets access before saving. **Defaults** starts with Restricted and no automatic collaborators. Admins can change visibility and assign Viewer or Editor access for future projects. Team-visible projects show a preview. Choose **Join as Editor** before opening tasks or files from the sidebar.
+
+Project owners use **Manage access** under **Teams** to change visibility, invite all current teammates or transfer ownership to an existing Editor. The previous owner stays as an Editor. Existing grants and invitations survive a visibility change. Use **Share** in the project to invite a specific member, create a project link, cancel invitations or remove access. Team project links work only for current team members. Whole-team invitations arrive in **Invitations** and require acceptance. Guests cannot join yet.
+
+Transfer every team project before leaving, including archived projects. Sync first. Under **People**, select yourself to leave. Admins can select a member to remove them. Leaving or removal cancels pending project invitations and revokes all team project grants. On reconnect, unsent edits for revoked grants are discarded.
 
 ## Restricted projects
 

@@ -487,7 +487,7 @@ function OwnerSharingContent({
           <form onSubmit={handleSubmit} noValidate className="space-y-3 rounded-xl border border-border bg-card p-3.5">
             <h3 className="flex items-start gap-1.5 text-sm leading-5 font-semibold text-foreground">
               <Mail className="my-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-              <span>Invite an existing account</span>
+              <span>{review.teamProject ? "Invite a team member" : "Invite an existing account"}</span>
             </h3>
 
             <div className="flex gap-1 rounded-lg bg-muted p-1" role="group" aria-label="Invitation method">
@@ -525,7 +525,7 @@ function OwnerSharingContent({
 
             {byLink ? (
               <div className="space-y-2 text-xs leading-relaxed text-muted-foreground">
-                <p>Anyone with a TodoWow account can use this link for seven days.</p>
+                <p>{review.teamProject ? "Only current team members can use this link for seven days." : "Anyone with a TodoWow account can use this link for seven days."}</p>
                 {review.inviteLink && (
                   <div className="space-y-2 border-y border-border py-3">
                     <p className="font-medium text-foreground">

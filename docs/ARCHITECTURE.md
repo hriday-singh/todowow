@@ -80,7 +80,17 @@ Viewers can read active tasks, record owner-private Focus sessions, and preview 
 
 [Migration 011](../apps/web/migrations/011-invitation-links.sql) adds one active invitation link per project, exclusions tied to that link, a per-user preference and the team membership records used to check it. Teams and their admin or member roles are separate from project grants. A common project alone never makes two users teammates. Only new direct invitations from a current teammate can create a grant automatically, and only after recipient opt-in.
 
-The owner creates or replaces a link through the same confirmed review and private URL handling as a direct invitation. The review includes the current link ID, role and expiry. The server returns a random token once and stores its digest. The signed-in browser reads the fragment and removes it from the address bar. Preview returns only the project name and role. Join rechecks expiry, revocation, exclusions and existing access in the grant transaction. Removal and leaving exclude the account from the current link. Replacing a link clears its exclusions and invalidates old copies. Revoking a link preserves current grants. Team administration and links to join teams follow in W02c.
+The owner creates or replaces a link through the same confirmed review and private URL handling as a direct invitation. The review includes the current link ID, role and expiry. The server returns a random token once and stores its digest. The signed-in browser reads the fragment and removes it from the address bar. Preview returns only the project name and role. Join rechecks expiry, revocation, exclusions and existing access in the grant transaction. Removal and leaving exclude the account from the current link. Replacing a link clears its exclusions and invalidates old copies. Revoking a link preserves current grants.
+
+## W02c team workspaces
+
+[Migration 012](../apps/web/migrations/012-team-workspaces.sql) adds a nullable team ID to projects, visibility and collaborator defaults, pending team invitations and revocable links. A restricted project with no team ID stays personal. Existing grants retain their IDs and roles.
+
+`POST /api/workspace/teams` checks the session and restore generation. The service reads `TODOWOW_OWNER_ID` on startup. Only that account creates teams or changes admin roles. It can still appoint admins after leaving a team, without gaining project access. The server serializes membership writes, protects the last admin and blocks departure or removal while the person owns projects.
+
+Team membership permits discovery. Only a current project grant opens tasks or files. Preview and join check the project version. Project creation and whole-team invitations check the reviewed roster and default roles again inside the write transaction. Defaults grant access on creation. Whole-team invitations skip current collaborators and pending invites and always require acceptance. Transfer requires the current owner grant and an existing team Editor. It changes project ownership without moving private links.
+
+Team removal deletes grants and pending project invitations, excludes the account from existing team and project links, and triggers the existing Focus cleanup. A later join uses fresh grants. The database also rejects attempts to grant team projects to outsiders through the legacy host command. W02d will add approved guests and bans.
 
 ## One edit from capture to another device
 

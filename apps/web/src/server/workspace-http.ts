@@ -2,6 +2,7 @@ import type { InboxScope, ProjectScope } from "@todowow/shared";
 import { actor } from "./auth";
 import { allowed, json, reply } from "./http";
 import { isSharingRead, shareProject } from "./sharing";
+import { isTeamRead, manageTeams } from "./teams";
 import type { Service } from "./service";
 import {
   applyWorkspaceOperation,
@@ -73,6 +74,13 @@ export async function workspaceRequest(service: Service, request: Request) {
 
   const path = new URL(request.url).pathname;
   try {
+    if (path === "/api/workspace/teams") {
+      const scope = parseAccountScope(rawScope);
+      if (!scope) return reply(400);
+      const read = isTeamRead(body.action);
+      if (!allowed(service, read ? "teams-read" : "teams", read ? 600 : 120)) return reply(429);
+      return reply(200, manageTeams(service, user, scope, body));
+    }
     if (path === "/api/workspace/sharing") {
       const scope = parseProjectScope(rawScope) ?? parseAccountScope(rawScope);
       const isRead = isSharingRead(body.action);
@@ -127,6 +135,8 @@ export async function workspaceRequest(service: Service, request: Request) {
         case "UnavailableRecipient": return reply(422);
         case "ReadOnly": return reply(403, { error: "forbidden" });
         case "Forbidden": return reply(403, { error: "revoked" });
+        case "LastAdmin": return reply(409, { error: "lastAdmin" });
+        case "OwnsProjects": return reply(409, { error: "ownsProjects" });
         case "Generation":
         case "Conflict": return reply(409);
       }

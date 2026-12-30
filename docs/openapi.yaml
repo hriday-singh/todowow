@@ -331,9 +331,54 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/MoveAudience' }
         default: { $ref: '#/components/responses/Error' }
+  /api/workspace/teams:
+    post:
+      summary: Manage team membership, visibility, defaults, previews and project access
+      description: |
+        List and detail page each collection by 50 with the same offset. Only the installation owner creates teams and appoints admins.
+        Project creation and whole-team invitations require the current detail confirmation. Owner actions also require the current project grant and version.
+        A link preview grants no access. Team membership and project access are separate.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TeamRequest' }
+      responses:
+        '200':
+          description: Directory, team detail, link preview, new membership, one-time token disclosure or mutation result
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/TeamDirectory' }
+                  - { $ref: '#/components/schemas/TeamDetail' }
+                  - { $ref: '#/components/schemas/SharingOkResponse' }
+                  - type: object
+                    required: [teamId]
+                    additionalProperties: false
+                    properties:
+                      teamId: { type: string, format: uuid }
+                  - type: object
+                    required: [name]
+                    additionalProperties: false
+                    properties:
+                      name: { type: string }
+                  - type: object
+                    required: [id, token]
+                    properties:
+                      id: { type: string, format: uuid }
+                      token: { type: string, pattern: '^[a-f0-9]{64}$' }
+                  - type: object
+                    required: [count]
+                    properties:
+                      count: { type: integer, minimum: 0 }
+        '403': { description: Missing membership or insufficient permission }
+        '409': { description: Stale state or invitation, lastAdmin or ownsProjects }
+        '422': { description: Ineligible account or transfer target }
+        default: { $ref: '#/components/responses/Error' }
   /api/workspace/sharing:
     post:
-      summary: Manage personal project sharing, URL review, invitations, leaving, and removal
+      summary: Manage personal and team project sharing, URL review, invitations, leaving, and removal
       requestBody:
         required: true
         content:
@@ -822,6 +867,186 @@ components:
       items: { type: string, format: uri }
     ShareRole:
       enum: [viewer, editor]
+    TeamRequest:
+      type: object
+      required: [scope, action]
+      unevaluatedProperties: false
+      properties:
+        scope: { $ref: '#/components/schemas/Scope' }
+      oneOf:
+        - required: [offset]
+          properties:
+            action: { const: list }
+            offset: { type: integer, minimum: 0 }
+        - required: [teamId, offset]
+          properties:
+            action: { const: detail }
+            teamId: { type: string, format: uuid }
+            offset: { type: integer, minimum: 0 }
+        - required: [name]
+          properties:
+            action: { const: create }
+            name: { type: string, minLength: 1, maxLength: 120 }
+        - required: [id]
+          properties:
+            action: { enum: [accept, decline] }
+            id: { type: string, format: uuid }
+        - required: [token]
+          properties:
+            action: { enum: [previewLink, joinLink] }
+            token: { type: string, pattern: '^[a-f0-9]{64}$' }
+        - required: [teamId, email]
+          properties:
+            action: { const: invite }
+            teamId: { type: string, format: uuid }
+            email: { type: string, format: email, maxLength: 254 }
+        - required: [teamId, id]
+          properties:
+            action: { enum: [cancel, revokeLink] }
+            teamId: { type: string, format: uuid }
+            id: { type: string, format: uuid }
+        - required: [teamId]
+          properties:
+            action: { enum: [leave, createLink] }
+            teamId: { type: string, format: uuid }
+        - required: [teamId, userId]
+          properties:
+            action: { const: remove }
+            teamId: { type: string, format: uuid }
+            userId: { type: string }
+        - required: [teamId, userId, role]
+          properties:
+            action: { const: setDefault }
+            teamId: { type: string, format: uuid }
+            userId: { type: string }
+            role: { enum: [viewer, editor, null] }
+        - required: [teamId, userId, role]
+          properties:
+            action: { const: setAdmin }
+            teamId: { type: string, format: uuid }
+            userId: { type: string }
+            role: { enum: [admin, member] }
+        - required: [teamId, visibility]
+          properties:
+            action: { const: setVisibilityDefault }
+            teamId: { type: string, format: uuid }
+            visibility: { enum: [restricted, team] }
+        - required: [teamId, name, description, visibility, confirmation]
+          properties:
+            action: { const: createProject }
+            teamId: { type: string, format: uuid }
+            name: { type: string, minLength: 1, maxLength: 120 }
+            description: { type: string, maxLength: 16384 }
+            visibility: { enum: [restricted, team] }
+            confirmation: { type: string, pattern: '^[a-f0-9]{64}$' }
+        - required: [teamId, projectId, version]
+          properties:
+            action: { const: joinProject }
+            teamId: { type: string, format: uuid }
+            projectId: { type: string, format: uuid }
+            version: { type: integer, minimum: 1 }
+        - required: [teamId, projectId, grantId, version, visibility]
+          properties:
+            action: { const: setVisibility }
+            teamId: { type: string, format: uuid }
+            projectId: { type: string, format: uuid }
+            grantId: { type: string, format: uuid }
+            version: { type: integer, minimum: 1 }
+            visibility: { enum: [restricted, team] }
+        - required: [teamId, projectId, grantId, version, email]
+          properties:
+            action: { const: transfer }
+            teamId: { type: string, format: uuid }
+            projectId: { type: string, format: uuid }
+            grantId: { type: string, format: uuid }
+            version: { type: integer, minimum: 1 }
+            email: { type: string, format: email, maxLength: 254 }
+        - required: [teamId, projectId, grantId, version, confirmation, role]
+          properties:
+            action: { const: inviteAll }
+            teamId: { type: string, format: uuid }
+            projectId: { type: string, format: uuid }
+            grantId: { type: string, format: uuid }
+            version: { type: integer, minimum: 1 }
+            confirmation: { type: string, pattern: '^[a-f0-9]{64}$' }
+            role: { enum: [viewer, editor] }
+    TeamDirectory:
+      type: object
+      required: [owner, teams, invitations, more]
+      properties:
+        owner: { type: boolean }
+        more: { type: boolean }
+        teams:
+          type: array
+          maxItems: 50
+          items:
+            type: object
+            required: [id, name, role]
+            properties:
+              id: { type: string, format: uuid }
+              name: { type: string }
+              role: { enum: [admin, member, null] }
+        invitations:
+          type: array
+          maxItems: 50
+          items:
+            type: object
+            required: [id, name]
+            properties:
+              id: { type: string, format: uuid }
+              name: { type: string }
+    TeamDetail:
+      type: object
+      required: [teamId, name, owner, role, visibility, confirmation, members, projects, invitations, link, more]
+      properties:
+        teamId: { type: string, format: uuid }
+        name: { type: string }
+        owner: { type: boolean, description: Installation owner }
+        role: { enum: [admin, member, null] }
+        visibility: { enum: [restricted, team] }
+        confirmation: { type: string, pattern: '^[a-f0-9]{64}$' }
+        more: { type: boolean }
+        members:
+          type: array
+          maxItems: 50
+          items:
+            type: object
+            required: [id, email, role, defaultRole]
+            properties:
+              id: { type: string }
+              email: { type: string, format: email }
+              role: { enum: [admin, member] }
+              defaultRole: { enum: [viewer, editor, null] }
+        projects:
+          type: array
+          maxItems: 50
+          items:
+            type: object
+            required: [id, name, description, owner, visibility, version, role, ownerGrant]
+            properties:
+              id: { type: string, format: uuid }
+              name: { type: string }
+              description: { type: string }
+              owner: { type: string, format: email }
+              visibility: { enum: [restricted, team] }
+              version: { type: integer, minimum: 1 }
+              role: { enum: [viewer, editor, null] }
+              ownerGrant: { type: [string, 'null'], format: uuid }
+        invitations:
+          type: array
+          maxItems: 50
+          items:
+            type: object
+            required: [id, email]
+            properties:
+              id: { type: string, format: uuid }
+              email: { type: string, format: email }
+        link:
+          type: [object, 'null']
+          required: [id, expiresAt]
+          properties:
+            id: { type: string, format: uuid }
+            expiresAt: { type: integer, description: Unix seconds }
     SharingInvitationsRequest:
       type: object
       additionalProperties: false
@@ -923,8 +1148,9 @@ components:
         more: { type: boolean }
     SharingReviewResponse:
       type: object
-      required: [confirmation, inviteLink, images, blocked, blockedItems, detachedSubprojects, people, edits, links, more]
+      required: [teamProject, confirmation, inviteLink, images, blocked, blockedItems, detachedSubprojects, people, edits, links, more]
       properties:
+        teamProject: { type: boolean }
         inviteLink:
           type: [object, 'null']
           required: [id, role, expiresAt]

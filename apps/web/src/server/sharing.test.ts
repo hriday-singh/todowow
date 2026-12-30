@@ -24,7 +24,7 @@ const MIGRATIONS = [
   "007-views-and-subtasks",
   "008-table-and-focus",
   "009-attachments",
-  "010-project-sharing", "011-invitation-links",
+  "010-project-sharing", "011-invitation-links", "012-team-workspaces",
 ];
 
 function post(path: string, body: unknown, cookie = "", source = ORIGIN) {
@@ -617,9 +617,13 @@ it("requires current seven-day links, preserves existing grants and excludes rem
     const pending = await (await call(a, "invitations")).json();
     expect(pending.autoAccept).toBe(true);
     expect((await call(a, "decline", { id: pending.items[0].id })).status).toBe(200);
-    db.exec("INSERT INTO teams VALUES ('studio', 'Studio')");
-    db.prepare("INSERT INTO team_members VALUES ('studio', ?, 'admin'), ('studio', ?, 'member')")
-      .run(owner.userId, a.userId);
+    service.ownerId = owner.userId;
+    const teams = (user: typeof owner, action: string, args = {}) =>
+      workspaceRequest(service, post("workspace/teams", { scope: user.scope, action, ...args }, user.cookie));
+    const { teamId } = await (await teams(owner, "create", { name: "Studio" })).json();
+    expect((await teams(owner, "invite", { teamId, email: "a@example.test" })).status).toBe(200);
+    const { invitations } = await (await teams(a, "list", { offset: 0 })).json();
+    expect((await teams(a, "accept", { id: invitations[0].id })).status).toBe(200);
     expect((await invite()).status).toBe(200);
     expect(grant(a.userId)?.role).toBe("editor");
     expect(grant(a.userId)?.grant_id).not.toBe(aScope.grantId);
@@ -632,3 +636,179 @@ it("requires current seven-day links, preserves existing grants and excludes rem
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it("keeps installation ownership separate and rechecks every team entry and admin change", async () => {
+  const { dir, service, createSession } = await setupEnv();
+  try {
+    const a = await createSession("a@example.test", "StrongPass!123");
+    const b = await createSession("b@example.test", "StrongPass!456");
+    const c = await createSession("c@example.test", "StrongPass!789");
+    const call = async (who: typeof a, action: string, args = {}, status = 200) => {
+      const response = await workspaceRequest(service, post("workspace/teams",
+        { scope: who.scope, action, ...args }, who.cookie));
+      expect(response.status, action).toBe(status);
+      return response.json();
+    };
+    service.ownerId = undefined;
+    await call(a, "create", { name: "Alpha" }, 403);
+    service.ownerId = b.userId;
+    await call(a, "create", { name: "Alpha" }, 403);
+    await call(b, "create", { name: "https://example.test" }, 400);
+    const team = await call(b, "create", { name: "Alpha" });
+    const other = await call(b, "create", { name: "Beta" });
+    const detail = { ...team, offset: 0 };
+    await call(a, "detail", detail, 403);
+    await call(a, "list", { offset: -1 }, 400);
+    await call(a, "list", { offset: 0, scope: b.scope }, 401);
+    expect((await call(b, "leave", team, 409)).error).toBe("lastAdmin");
+    await call(b, "setAdmin", { ...team, userId: b.userId, role: "member" }, 409);
+    await call(b, "invite", { ...team, email: "A@example.test" });
+    const invite = (await call(a, "list", { offset: 0 })).invitations[0];
+    await call(c, "accept", { id: invite.id }, 409);
+    await call(b, "cancel", { ...team, id: invite.id });
+    await call(a, "accept", { id: invite.id }, 409);
+    const first = await call(b, "createLink", team);
+    expect(JSON.stringify(await call(b, "detail", detail))).not.toContain(first.token);
+    const second = await call(b, "createLink", team);
+    await call(a, "joinLink", { token: first.token }, 409);
+    await call(b, "revokeLink", { ...team, id: first.id }, 409);
+    expect(await call(a, "previewLink", { token: second.token })).toEqual({ name: "Alpha" });
+    expect((await call(a, "list", { offset: 0 })).teams).toEqual([]);
+    await call(b, "revokeLink", { ...team, id: second.id });
+    await call(a, "joinLink", { token: second.token }, 409);
+    const expired = await call(b, "createLink", team);
+    service.db.exec("UPDATE team_invite_links SET expires_at = unixepoch()");
+    await call(a, "previewLink", { token: expired.token }, 409);
+    const { token } = await call(b, "createLink", team);
+    await call(a, "joinLink", { token, role: "admin" }, 400);
+    await call(a, "joinLink", { token });
+    const member = await call(a, "detail", detail);
+    expect(member.role).toBe("member");
+    expect(member.link).toBeNull();
+    await call(a, "detail", { ...other, offset: 0 }, 403);
+    await call(a, "createLink", team, 403);
+    await call(a, "setVisibilityDefault", { ...team, visibility: "team" }, 403);
+    const promote = { ...team, userId: a.userId, role: "admin" };
+    await call(a, "setAdmin", promote, 403);
+    service.ownerId = undefined;
+    await call(b, "setAdmin", promote, 403);
+    service.ownerId = b.userId;
+    await call(b, "setAdmin", promote);
+    await call(a, "setAdmin", { ...team, userId: b.userId, role: "member" }, 403);
+    await call(a, "remove", { ...team, userId: b.userId }, 403);
+    await call(b, "leave", team);
+    await call(b, "joinLink", { token }, 409);
+    await call(a, "leave", team, 409);
+    await call(c, "joinLink", { token });
+    await call(b, "setAdmin", { ...team, userId: c.userId, role: "admin" });
+    await call(a, "leave", team);
+    await call(a, "joinLink", { token }, 409);
+  } finally {
+    service.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30000);
+
+it("separates team previews, defaults, invitations, ownership and fresh grants", async () => {
+  const { dir, service, createSession } = await setupEnv();
+  try {
+    const { db } = service;
+    const a = await createSession("admin@example.test", "StrongPass!123");
+    const b = await createSession("creator@example.test", "StrongPass!456");
+    const c = await createSession("reader@example.test", "StrongPass!789");
+    const d = await createSession("later@example.test", "StrongPass!000");
+    service.ownerId = a.userId;
+    const api = async (who: typeof a, resource: string, args: object, status = 200) => {
+      const response = await workspaceRequest(service, post("workspace/" + resource,
+        { scope: who.scope, ...args }, who.cookie));
+      expect(response.status, resource).toBe(status);
+      return response.json();
+    };
+    const team = await api(a, "teams", { action: "create", name: "Studio" });
+    const run = (who: typeof a, action: string, args = {}, status = 200) =>
+      api(who, "teams", { ...team, action, ...args }, status);
+    const details = (who: typeof a) => run(who, "detail", { offset: 0 });
+    const add = async (who: typeof a, email: string) => {
+      await run(a, "invite", { email });
+      const { invitations } = await api(who, "teams", { action: "list", offset: 0 });
+      await api(who, "teams", { action: "accept", id: invitations[0].id });
+    };
+    await add(b, "creator@example.test");
+    await add(c, "reader@example.test");
+    const original = await details(b);
+    expect(original.visibility).toBe("restricted");
+    const draft = { name: "Draft", description: "Launch plans", visibility: "restricted", confirmation: original.confirmation };
+    await run(b, "createProject", { ...draft, description: "https://example.test" }, 400);
+    await run(b, "createProject", draft);
+    expect((await details(a)).projects).toEqual([]);
+    const restricted = (await details(b)).projects[0];
+    const target = { projectId: restricted.id, version: restricted.version };
+    await run(a, "joinProject", target, 403);
+    await run(a, "setDefault", { userId: c.userId, role: "viewer" });
+    await run(a, "setDefault", { userId: a.userId, role: "editor" });
+    await run(a, "setVisibilityDefault", { visibility: "team" });
+    await run(b, "createProject", draft, 409);
+    const { confirmation, visibility } = await details(b);
+    expect(visibility).toBe("team");
+    await run(b, "createProject", { ...draft, name: "Visible", confirmation, visibility });
+    const visible = (await details(c)).projects[0];
+    expect(visible.role).toBe("viewer");
+    expect((await details(a)).projects[0].role).toBe("editor");
+    await run(a, "setDefault", { userId: c.userId, role: null });
+    expect((await details(c)).projects[0].role).toBe("viewer");
+    const own = { ...target, grantId: restricted.ownerGrant };
+    const scope = { ...b.scope, projectId: own.projectId, grantId: own.grantId };
+    const review = await api(b, "sharing", { action: "review", scope });
+    await api(b, "sharing", { action: "invite", role: "editor", email: "later@example.test",
+      scope, confirmation: review.confirmation }, 422);
+    const { token } = await api(b, "sharing", { action: "createLink", role: "viewer", scope, confirmation: review.confirmation });
+    await api(d, "sharing", { action: "previewLink", token }, 409);
+    await api(c, "sharing", { action: "setAutoAccept", enabled: true });
+    const snapshot = (await details(b)).confirmation;
+    expect(await run(b, "inviteAll", { ...own, role: "editor", confirmation: snapshot })).toEqual({ count: 2 });
+    expect((await details(c)).projects).toHaveLength(1);
+    const invitations = async (who: typeof a) => (await api(who, "sharing", { action: "invitations" })).items;
+    const pending = (await invitations(c))[0];
+    await add(d, "later@example.test");
+    expect(await invitations(d)).toEqual([]);
+    await run(b, "inviteAll", { ...own, role: "editor", confirmation: snapshot }, 409);
+    const preview = (await details(d)).projects[0];
+    expect(preview).toEqual({ id: visible.id, version: visible.version, name: "Visible", description: "Launch plans",
+      visibility: "team", owner: "creator@example.test", role: null, ownerGrant: null });
+    const grant = (user: typeof a, projectId: string) => db.prepare(
+      "SELECT grant_id FROM project_grants WHERE user_id = ? AND project_id = ?").get(user.userId, projectId)?.grant_id;
+    expect(grant(d, visible.id)).toBeUndefined();
+    const forged = { ...d.scope, projectId: visible.id, grantId: grant(b, visible.id) };
+    await api(d, "snapshot", { scope: forged, after: null }, 403);
+    const access = { projectId: visible.id, version: visible.version, grantId: grant(b, visible.id) };
+    await run(a, "setVisibility", { ...access, visibility: "restricted" }, 403);
+    await run(b, "setVisibility", { ...access, visibility: "restricted" });
+    await run(d, "joinProject", { projectId: visible.id, version: visible.version }, 403);
+    await run(b, "setVisibility", { ...access, version: visible.version + 1, visibility: "team" });
+    await run(d, "joinProject", { projectId: visible.id, version: visible.version }, 409);
+    await run(d, "joinProject", { projectId: visible.id, version: visible.version + 2 });
+    expect((await details(d)).projects[0].role).toBe("editor");
+    expect((await run(b, "leave", {}, 409)).error).toBe("ownsProjects");
+    await run(a, "remove", { userId: b.userId }, 409);
+    await run(b, "transfer", { ...own, email: "reader@example.test" }, 422);
+    const stale = { ...c.scope, projectId: visible.id, grantId: grant(c, visible.id) };
+    await run(a, "remove", { userId: c.userId });
+    await api(c, "sharing", { action: "accept", id: pending.id }, 409);
+    await add(c, "reader@example.test");
+    await api(c, "sharing", { action: "joinLink", token }, 409);
+    await run(c, "joinProject", { projectId: visible.id, version: visible.version + 2 });
+    expect(grant(c, visible.id)).not.toBe(stale.grantId);
+    await api(c, "snapshot", { scope: stale, after: null }, 403);
+    await api(a, "sharing", { action: "accept", id: (await invitations(a))[0].id });
+    await run(b, "transfer", { ...own, email: "admin@example.test" });
+    await api(b, "sharing", { action: "review", scope }, 403);
+    await run(b, "transfer", { ...access, version: visible.version + 2, email: "admin@example.test" });
+    await run(b, "leave");
+    expect(grant(b, visible.id)).toBeUndefined();
+    expect(grant(b, restricted.id)).toBeUndefined();
+    expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+  } finally {
+    service.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30000);

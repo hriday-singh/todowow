@@ -22,6 +22,7 @@ const origin = "http://127.0.0.1:" + port;
 const env = {
   ...process.env,
   TODOWOW_DB: file,
+  TODOWOW_OWNER_ID: "",
   TODOWOW_ATTACHMENT_DIR: join(dir, "images"),
   TODOWOW_ATTACHMENT_MAX_BYTES: "25000000",
   BETTER_AUTH_URL: origin,
@@ -128,6 +129,106 @@ async function editTitleViaPanel(page, before, after) {
   await dialog.getByLabel("Title", { exact: true }).fill(after);
   await dialog.getByRole("button", { name: "Save changes", exact: true }).click();
   await button(page, "Edit " + after).waitFor();
+}
+
+async function startServer() {
+  server = spawn(
+    process.execPath,
+    ["node_modules/next/dist/bin/next", "start", "-H", "127.0.0.1", "-p", String(port)],
+    { env, windowsHide: true, stdio: ["ignore", "pipe", "inherit"] },
+  );
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("Server start timed out")), 60_000);
+    server.stdout.on("data", chunk => {
+      if (/ready in/i.test(String(chunk))) { clearTimeout(timer); resolve(); }
+    });
+    server.once("exit", () => { clearTimeout(timer); reject(new Error("Server stopped")); });
+  });
+}
+
+async function checkTeams(owner) {
+  // Configure the newly enrolled synthetic identity exactly as a host would.
+  const exit = once(server, "exit");
+  server.kill();
+  await exit;
+  env.TODOWOW_OWNER_ID = db.prepare("SELECT id FROM user WHERE email = ?").get(email).id;
+  await startServer();
+  await owner.reload();
+  await synced(owner);
+  const member = await client(390);
+  const dialog = page => page.getByRole("dialog", { name: "Studio", exact: true });
+  const open = async page => {
+    await button(await navRoot(page), "Teams").click();
+    return page.getByRole("dialog", { name: "Teams", exact: true });
+  };
+  try {
+    const emptyTeams = await open(owner);
+    await emptyTeams.getByText("No teams yet").waitFor();
+    await emptyTeams.getByLabel("Team name").fill("Studio");
+    await button(emptyTeams, "Create team").click();
+    const team = dialog(owner);
+    await team.getByText("No projects to show").waitFor();
+    await button(team, "Invite").click();
+    await team.getByLabel("Account email").fill("unknown@example.test");
+    await button(team, "Send invite").click();
+    await team.getByText(/No eligible account/).waitFor();
+    await team.getByLabel("Account email").fill("other@example.test");
+    await button(team, "Send invite").click();
+    await team.getByText(/other@example.test · Pending/).waitFor();
+    await button(team, "Create link").click();
+    const url = await team.getByLabel("Team invitation link").inputValue();
+    assert.ok(url.startsWith(origin + "/#teamInvite="));
+    await member.goto(url);
+    await submit(member, "other@example.test", "Sign in");
+    const preview = member.getByRole("dialog", { name: "Join team" });
+    await preview.getByText("Studio").waitFor();
+    assert.equal(new URL(member.url()).hash, "");
+    await button(team, "Revoke link").click();
+    await button(team, "Create link").waitFor();
+    await button(preview, "Join team").click();
+    await preview.getByText(/invitation or team has changed/).waitFor();
+    await button(preview, "Cancel").click();
+    await preview.waitFor({ state: "hidden" });
+    await button(await open(member), "Accept team invitation").click();
+    const studio = dialog(member);
+    await studio.getByText("No projects to show").waitFor();
+    assert.equal(await button(studio, "Defaults").count(), 0);
+    await button(studio, "New team project").click();
+    await studio.getByLabel("Project name").fill("Team notes");
+    await studio.getByLabel("Description").fill("Planning meeting");
+    await studio.getByText("Restricted", { exact: true }).waitFor();
+    await studio.getByLabel("Visibility", { exact: true }).click();
+    await member.getByRole("radio", { name: /Team visible/ }).click();
+    await studio.getByText(/Everyone on this team/).waitFor();
+    await fits(member);
+    await button(studio, "Create project").click();
+    await studio.getByText("Team notes", { exact: true }).waitFor();
+    await button(team, "All teams").click();
+    await emptyTeams.getByRole("button", { name: /Studio/ }).click();
+    await team.getByText("Planning meeting").waitFor();
+    await button(team, "Join as Editor").click();
+    await team.getByText("Joined as Editor").waitFor();
+    await fits(owner);
+    await button(team, "Close").click();
+    await selectProject(owner, "Team notes");
+    await button(studio, "Manage access").click();
+    await button(studio, "Transfer ownership").click();
+    await studio.getByLabel(/New owner/).fill(email);
+    await button(studio, "Transfer ownership").click();
+    await button(studio, "Confirm transfer ownership").click();
+    await studio.getByText("Joined as Editor").waitFor();
+    await button(studio, "People").click();
+    await studio.getByRole("button", { name: /other@example.test/ }).click();
+    await button(studio, "Leave team").click();
+    await button(studio, "Confirm leave team").click();
+    await member.getByText("No teams yet").waitFor();
+    await fits(member);
+    await noVisibleAlerts(member);
+    await noVisibleAlerts(owner);
+    console.log("PASS team creation, invitation error, link revocation, phone acceptance, preview, join, transfer and departure");
+  } finally {
+    await member.context().close();
+  }
 }
 
 async function checkInviteLinks(owner) {
@@ -1808,21 +1909,10 @@ async function checkTableAndFocus(owner, member) {
 }
 
 try {
-  for (const migration of ["001-private-inbox", "002-auth", "003-private-links", "004-projects", "005-workspace", "006-scheduling", "007-views-and-subtasks", "008-table-and-focus", "009-attachments", "010-project-sharing", "011-invitation-links"]) {
+  for (const migration of ["001-private-inbox", "002-auth", "003-private-links", "004-projects", "005-workspace", "006-scheduling", "007-views-and-subtasks", "008-table-and-focus", "009-attachments", "010-project-sharing", "011-invitation-links", "012-team-workspaces"]) {
     db.exec(readFileSync("migrations/" + migration + ".sql", "utf8"));
   }
-  server = spawn(
-    process.execPath,
-    ["node_modules/next/dist/bin/next", "start", "-H", "127.0.0.1", "-p", String(port)],
-    { env, windowsHide: true, stdio: ["ignore", "pipe", "inherit"] },
-  );
-  await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("Server start timed out")), 60_000);
-    server.stdout.on("data", chunk => {
-      if (/ready in/i.test(String(chunk))) { clearTimeout(timer); resolve(); }
-    });
-    server.once("exit", () => { clearTimeout(timer); reject(new Error("Server stopped")); });
-  });
+  await startServer();
   browser = await chromium.launch({ channel: process.env.CHROME_CHANNEL || "chrome" });
   const desktop = await client(1440);
   const phone = await client(390);
@@ -1925,6 +2015,7 @@ try {
   await checkAttachments(desktop, phone);
   await checkProjectSharing(desktop);
   await checkInviteLinks(desktop);
+  await checkTeams(desktop);
   assert.deepEqual(errors, []);
 } finally {
   await browser?.close();

@@ -1,3 +1,4 @@
+export { TeamsDialog } from "./TeamsDialog";
 export { BrandMark, type BrandMarkProps } from "./BrandMark";
 export { EmptyState, type EmptyStateProps, type EmptyStateVariant } from "./EmptyState";
 export {

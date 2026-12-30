@@ -50,7 +50,7 @@ type Person = {
   pending: boolean;
 };
 
-function hasExactKeys(record: Record<string, unknown>, expected: string[]): boolean {
+export function hasExactKeys(record: Record<string, unknown>, expected: string[]): boolean {
   const keys = Object.keys(record);
   return keys.length === expected.length && expected.every(key => Object.hasOwn(record, key));
 }
@@ -60,7 +60,7 @@ function hasOnlyKeys(record: Record<string, unknown>, allowed: string[]): boolea
   return Object.keys(record).every(key => allowedSet.has(key));
 }
 
-function isUuidV4(value: unknown): value is string {
+export function isUuidV4(value: unknown): value is string {
   return typeof value === "string" && UUID_V4.test(value);
 }
 
@@ -70,7 +70,7 @@ function isUniqueConstraintError(error: unknown): boolean {
   return code === 1555 || code === 2067 || code === 19;
 }
 
-function parseOffset(body: Record<string, unknown>): number {
+export function parseOffset(body: Record<string, unknown>): number {
   if (!Object.hasOwn(body, "offset")) return 0;
   const value = body.offset;
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
@@ -79,7 +79,7 @@ function parseOffset(body: Record<string, unknown>): number {
   return value;
 }
 
-function parseEmail(value: unknown): string {
+export function parseEmail(value: unknown): string {
   if (
     typeof value !== "string" ||
     CONTROL_PATTERN.test(value) ||
@@ -342,11 +342,14 @@ function execute(
       const link = db.prepare(`
         SELECT l.project_id, l.role, p.name FROM project_invite_links l
         JOIN projects p ON p.id = l.project_id
-        WHERE l.digest = ? AND l.expires_at > unixepoch() AND p.kind = 'restricted'
+        WHERE l.digest = ? AND l.expires_at > unixepoch() AND p.kind IN ('restricted', 'team')
+          AND (p.team_id IS NULL OR EXISTS (
+            SELECT 1 FROM team_members WHERE team_id = p.team_id AND user_id = ?
+          ))
           AND p.archived = 0 AND p.owner_id <> ?
           AND NOT EXISTS (SELECT 1 FROM project_grants WHERE project_id = p.id AND user_id = ?)
           AND NOT EXISTS (SELECT 1 FROM excluded_link_users WHERE link_id = l.id AND user_id = ?)
-      `).get(createHash("sha256").update(body.token).digest("hex"), actor, actor, actor);
+      `).get(createHash("sha256").update(body.token).digest("hex"), actor, actor, actor, actor);
       if (!link) throw new Error("Conflict");
       if (action === "previewLink") return { name: String(link.name), role: String(link.role) };
       db.prepare("INSERT INTO project_grants(project_id, user_id, grant_id, role) VALUES (?, ?, ?, ?)")
@@ -406,9 +409,9 @@ function execute(
   const { projectId, grantId } = scope;
   checkGrant(db, actor, projectId, grantId);
   const project = db
-    .prepare("SELECT owner_id, name, description, kind, version FROM projects WHERE id = ?")
+    .prepare("SELECT owner_id, name, description, kind, version, team_id FROM projects WHERE id = ?")
     .get(projectId);
-  if (!project || (project.kind !== "personal" && project.kind !== "restricted")) {
+  if (!project || !["personal", "restricted", "team"].includes(String(project.kind))) {
     throw new Error("Invalid");
   }
 
@@ -467,6 +470,7 @@ function execute(
     const editsPage = page(result.edits);
     const blockedPage = page(result.blockedItems);
     return {
+      teamProject: project.team_id !== null,
       inviteLink: result.inviteLink,
       confirmation: result.confirmation,
       images: result.images,
@@ -514,7 +518,9 @@ function execute(
     }
     const email = parseEmail(body.email);
     const user = db.prepare('SELECT id FROM "user" WHERE email = ? COLLATE NOCASE').get(email);
-    if (!user || user.id === actor || result.people.some(row => row.email.toLowerCase() === email.toLowerCase())) {
+    if (!user || user.id === actor || result.people.some(row => row.email.toLowerCase() === email.toLowerCase()) ||
+        (project.team_id !== null && !db.prepare("SELECT 1 FROM team_members WHERE team_id = ? AND user_id = ?")
+          .get(project.team_id, user.id))) {
       throw new Error("UnavailableRecipient");
     }
     const autoAccept = db.prepare(`
