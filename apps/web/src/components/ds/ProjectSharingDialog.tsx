@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import type { WorkspaceProjectGrant } from "@todowow/shared";
 import type {
+  Collaborator,
   ProjectInvitation,
   SharePerson,
   ShareReviewResult,
@@ -75,7 +76,8 @@ export interface ProjectSharingDialogProps {
   onRetry?: () => void;
   onCreateLink: (role: ShareRole, confirmation: string) => Promise<{ id: string; url: string }>;
   onRevokeLink: (id: string) => Promise<void>;
-  onInvite: (input: { email: string; role: ShareRole; confirmation: string }) => Promise<void>;
+  collaborators?: Collaborator[];
+  onInvite: (input: { email: string; role: ShareRole; confirmation: string; guest?: boolean }) => Promise<void>;
   onRemove: (id: string) => Promise<void>;
   onLeave: () => Promise<void>;
 }
@@ -108,7 +110,10 @@ function OwnerSharingContent({
 }: OwnerSharingContentProps) {
   const emailId = useId();
   const emailErrorId = useId();
-  const [byLink, setByLink] = useState(false);
+  const [method, setMethod] = useState("Email");
+  const activeMethod = method === "Guest" && (!review?.teamProject || review.guestsBanned) ? "Email" : method;
+  const byLink = activeMethod === "Invite link";
+  const guest = activeMethod === "Guest";
   const [created, setCreated] = useState<{ id: string; url: string } | null>(null);
   const [copyStatus, setCopyStatus] = useState("");
   const [email, setEmail] = useState("");
@@ -155,6 +160,7 @@ function OwnerSharingContent({
       }
       await onInvite({
         email: email.trim(),
+        ...(guest ? { guest: true } : {}),
         role,
         confirmation: review.confirmation,
       });
@@ -487,24 +493,26 @@ function OwnerSharingContent({
           <form onSubmit={handleSubmit} noValidate className="space-y-3 rounded-xl border border-border bg-card p-3.5">
             <h3 className="flex items-start gap-1.5 text-sm leading-5 font-semibold text-foreground">
               <Mail className="my-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-              <span>{review.teamProject ? "Invite a team member" : "Invite an existing account"}</span>
+              <span>{guest ? "Request guest access" : review.teamProject ? "Invite a team member" : "Invite an existing account"}</span>
             </h3>
 
             <div className="flex gap-1 rounded-lg bg-muted p-1" role="group" aria-label="Invitation method">
-              {[false, true].map(link => (
-                <Button type="button" key={String(link)} variant={link === byLink ? "outline" : "ghost"}
-                  className="min-h-11 flex-1 sm:min-h-9" aria-pressed={link === byLink} disabled={inviting}
+              {["Email", ...(review.teamProject && !review.guestsBanned ? ["Guest"] : []), "Invite link"].map(option => (
+                <Button type="button" key={option} variant={activeMethod === option ? "outline" : "ghost"}
+                  className="min-h-11 flex-1 px-1 sm:min-h-9" aria-pressed={activeMethod === option} disabled={inviting}
                   onClick={() => {
-                    if (byLink === link) return;
-                    setByLink(link);
-                    setRole(link ? "viewer" : "editor");
+                    if (activeMethod === option) return;
+                    setMethod(option);
+                    setRole(option === "Email" ? "editor" : "viewer");
                     setSubmitError(null);
                   }}>
-                  {link && <ReactiveIcon icon={Link2} iconName="Link2" className="size-4" />}
-                  {link ? "Invite link" : "Email"}
+                  {option === "Invite link" && !review.teamProject && <ReactiveIcon icon={Link2} iconName="Link2" className="size-4" />}
+                  {option}
                 </Button>
               ))}
             </div>
+            {guest && <p className="text-sm text-muted-foreground">A team admin must approve before the guest can accept. Access covers this project only.</p>}
+            {review.guestsBanned && <p className="text-sm text-muted-foreground">This team blocks guest invitations.</p>}
 
             {submitError && (
               <div
@@ -659,6 +667,7 @@ function OwnerSharingContent({
                   )}
                   <span>{byLink
                     ? inviting ? "Creating link" : review.inviteLink ? "Replace link" : "Create link"
+                    : guest ? inviting ? "Requesting approval" : "Request approval"
                     : inviting ? "Sending invitation" : "Send invitation"}</span>
                 </Button>
               </>
@@ -713,8 +722,9 @@ function OwnerSharingContent({
                               {person.role === "viewer" ? "Viewer" : "Editor"}
                             </Badge>
                             <Badge variant={person.pending ? "warning-light" : "outline"} size="sm" radius="full">
-                              {person.pending ? "Pending" : "Active"}
+                              {person.guest === "requested" ? "Awaiting admin" : person.pending ? "Pending" : "Active"}
                             </Badge>
+                            {person.guest && <Badge variant="outline" size="sm" radius="full">Guest</Badge>}
                           </div>
                         </div>
 
@@ -830,10 +840,14 @@ function OwnerSharingContent({
 }
 
 function CollaboratorAccessContent({
+  collaborators, loading, loadError,
   project,
   online,
   onLeave,
 }: {
+  collaborators?: Collaborator[];
+  loading: boolean;
+  loadError: string | null;
   project: WorkspaceProjectGrant;
   online: boolean;
   onLeave: () => Promise<void>;
@@ -899,6 +913,19 @@ function CollaboratorAccessContent({
         </p>
       )}
 
+      {online && loading && <Skeleton className="h-12" />}
+      {online && loadError && <p role="alert" className="text-sm text-destructive">{loadError}</p>}
+      {online && collaborators && collaborators.length > 0 && (
+        <section className="space-y-2">
+          <h3 className="text-sm font-semibold">Project collaborators</h3>
+          {collaborators.map(person => (
+            <div key={person.email} className="flex items-center justify-between gap-2 text-sm">
+              <span className="min-w-0 [overflow-wrap:anywhere]">{person.email}</span>
+              <span className="capitalize text-muted-foreground">{person.role}</span>
+            </div>
+          ))}
+        </section>
+      )}
       {confirmingLeave ? (
         <div
           role="alert"
@@ -953,6 +980,7 @@ export function ProjectSharingDialog({
   onOpenChange,
   project,
   isOwner,
+  collaborators,
   online,
   hasUnsyncedChanges = false,
   review,
@@ -1001,6 +1029,7 @@ export function ProjectSharingDialog({
         />
       ) : (
         <CollaboratorAccessContent
+          collaborators={collaborators} loading={loading} loadError={error}
           key={`${open ? "open" : "closed"}:${project.grantId}`}
           project={project}
           online={online}
@@ -1181,7 +1210,7 @@ function InvitationsDialogBody({
                         {invite.name}
                       </p>
                       <Badge variant={isViewer ? "outline" : "secondary"} radius="full">
-                        {isViewer ? "Viewer" : "Editor"}
+                        {invite.guest && "Guest · "}{isViewer ? "Viewer" : "Editor"}
                       </Badge>
                     </div>
                     <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">

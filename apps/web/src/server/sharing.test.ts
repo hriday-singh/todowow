@@ -24,7 +24,7 @@ const MIGRATIONS = [
   "007-views-and-subtasks",
   "008-table-and-focus",
   "009-attachments",
-  "010-project-sharing", "011-invitation-links", "012-team-workspaces",
+  "010-project-sharing", "011-invitation-links", "012-team-workspaces", "013-project-guests",
 ];
 
 function post(path: string, body: unknown, cookie = "", source = ORIGIN) {
@@ -806,6 +806,159 @@ it("separates team previews, defaults, invitations, ownership and fresh grants",
     await run(b, "leave");
     expect(grant(b, visible.id)).toBeUndefined();
     expect(grant(b, restricted.id)).toBeUndefined();
+    expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+  } finally {
+    service.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30000);
+
+it("requires admin approval and guest consent, isolates projects and revokes grants, files and receipts", async () => {
+  const { dir, service, createSession, attachConfig, pngBytes } = await setupEnv();
+  try {
+    const { db } = service;
+    const a = await createSession("admin@example.test", "StrongPass!123");
+    const b = await createSession("creator@example.test", "StrongPass!456");
+    const c = await createSession("reader@example.test", "StrongPass!789");
+    const d = await createSession("later@example.test", "StrongPass!000");
+    service.ownerId = a.userId;
+    const api = async (who: typeof a, resource: string, args: object, status = 200) => {
+      const response = await workspaceRequest(service, post("workspace/" + resource,
+        { scope: who.scope, ...args }, who.cookie));
+      expect(response.status, resource).toBe(status);
+      return response.json();
+    };
+    const team = await api(a, "teams", { action: "create", name: "Studio" });
+    const run = (who: typeof a, action: string, args = {}, status = 200) =>
+      api(who, "teams", { ...team, action, ...args }, status);
+    const details = (who: typeof a) => run(who, "detail", { offset: 0 });
+    const add = async (who: typeof a, email: string) => {
+      await run(a, "invite", { email });
+      const { invitations } = await api(who, "teams", { action: "list", offset: 0 });
+      await api(who, "teams", { action: "accept", id: invitations[0].id });
+    };
+    await add(b, "creator@example.test");
+
+    const draft = { description: "", visibility: "restricted", confirmation: (await details(b)).confirmation };
+    await run(b, "createProject", { ...draft, name: "Brief" });
+    await run(b, "createProject", { ...draft, name: "Secret", visibility: "team" });
+    const [project, sibling] = (await details(b)).projects;
+    const projectId = project.id;
+    const scope = { ...b.scope, projectId, grantId: project.ownerGrant };
+    const review = () => api(b, "sharing", { action: "review", scope });
+    const request = async (email = "reader@example.test", role = "editor", status = 200) =>
+      api(b, "sharing", { action: "requestGuest", email, role, scope, confirmation: (await review()).confirmation }, status);
+    const invites = async (who: typeof a) => (await api(who, "sharing", { action: "invitations" })).items;
+    const respond = (who: typeof a, id: string, status = 200) => api(who, "sharing", { action: "accept", id }, status);
+    const grant = () => db.prepare("SELECT grant_id FROM project_grants WHERE project_id = ? AND user_id = ?").get(projectId, c.userId)?.grant_id;
+    const ban = async () => run(a, "banGuests", { confirmation: (await details(a)).guestConfirmation });
+    await api(c, "sharing", { action: "setAutoAccept", enabled: true });
+    const { token: projectLinkToken } = await api(b, "sharing", {
+      action: "createLink", role: "viewer", scope, confirmation: (await review()).confirmation,
+    });
+    await api(c, "sharing", { action: "previewLink", token: projectLinkToken }, 409);
+    await api(c, "sharing", { action: "joinLink", token: projectLinkToken }, 409);
+    await request("admin@example.test", "editor", 422);
+    await request();
+    const [entry] = (await details(a)).guests;
+    expect(entry).toMatchObject({ status: "requested", project: null, email: "reader@example.test" });
+    expect((await details(b)).guests).toEqual([]);
+    expect((await review()).people[0].guest).toBe("requested");
+    expect(await invites(c)).toEqual([]);
+    expect(() => db.prepare("INSERT INTO project_grants(project_id, user_id, grant_id, role, guest_invite_id) VALUES (?, ?, ?, 'editor', ?)")
+      .run(projectId, c.userId, randomUUID(), entry.id)).toThrow(/approved guest/);
+    await respond(c, entry.id, 409);
+    await run(b, "approveGuest", { id: entry.id }, 403);
+    await run(c, "detail", { offset: 0 }, 403);
+    await run(c, "joinProject", { projectId: sibling.id, version: sibling.version }, 403);
+    const other = await api(a, "teams", { action: "create", name: "Other" });
+    await api(a, "teams", { ...other, action: "approveGuest", id: entry.id }, 409);
+    await run(a, "approveGuest", { id: entry.id });
+    await run(a, "approveGuest", { id: entry.id }, 409);
+    expect(grant()).toBeUndefined();
+    expect((await invites(c))[0]).toMatchObject({ guest: true, role: "editor", name: "Brief" });
+    expect(() => db.prepare("INSERT INTO project_grants(project_id, user_id, grant_id) VALUES (?, ?, ?)")
+      .run(projectId, c.userId, randomUUID())).toThrow(/approved guest/);
+    await respond(d, entry.id, 409);
+    await respond(c, entry.id);
+    const old = { ...c.scope, projectId, grantId: grant() };
+    expect(old.grantId).toBeTruthy();
+    expect((await api(c, "teams", { action: "list", offset: 0 })).teams).toEqual([]);
+    expect((await api(c, "grants", { after: null })).projects.some((p: { projectId: string }) => p.projectId === sibling.id)).toBe(false);
+    const people = await api(c, "sharing", { action: "collaborators", scope: old });
+    expect(people.items).toEqual([{ email: "creator@example.test", role: "owner" }]);
+    const currentProject = (await details(b)).projects.find((p: { id: string }) => p.id === projectId);
+    await run(b, "transfer", { projectId, version: currentProject.version, grantId: project.ownerGrant, email: "reader@example.test" }, 422);
+    await api(c, "sharing", { action: "review", scope: old }, 403);
+    await api(c, "sharing", { action: "collaborators", scope: { ...old, projectId: sibling.id } }, 403);
+    const operation = { id: randomUUID(), kind: "task.create", taskId: randomUUID(), projectId, title: "Guest task" };
+    await api(c, "operations", { scope: old, operation });
+    const image = randomUUID();
+    const upload = () => attachmentsRequest(service, new Request(ORIGIN + "/api/attachments/upload", {
+      method: "POST", headers: { origin: ORIGIN, cookie: c.cookie, "content-type": "application/octet-stream",
+        "x-todowow-upload": encodeURIComponent(JSON.stringify({ scope: old, taskId: null, id: image, name: "guest.png" })) },
+      body: new Uint8Array(pngBytes),
+    }), { config: attachConfig });
+    const file = (action: string, target = old) => attachmentsRequest(service,
+      post("attachments/" + action, { scope: target, taskId: null, id: image }, c.cookie), { config: attachConfig });
+    expect((await upload()).status).toBe(200);
+    expect((await file("download")).status).toBe(200);
+    await run(a, "removeGuest", { id: old.grantId });
+    expect((await file("preview")).status).toBe(403);
+    await respond(c, entry.id, 409);
+    await request();
+    const fresh = (await details(a)).guests[0];
+    await run(a, "approveGuest", { id: fresh.id });
+    await respond(c, fresh.id);
+    const current = { ...old, grantId: grant() };
+    expect(current.grantId).not.toBe(old.grantId);
+    await api(c, "operations", { scope: old, operation }, 403);
+    await api(c, "operations", { scope: current, operation }, 409);
+    await api(c, "snapshot", { scope: old, after: null }, 403);
+    expect((await upload()).status).toBe(403);
+    expect((await file("download")).status).toBe(403);
+    expect((await file("preview", current)).status).toBe(200);
+    const before = (await details(a)).guestConfirmation;
+    await request("later@example.test", "viewer");
+    const pending = (await details(a)).guests.find((g: { status: string }) => g.status === "requested");
+    await run(a, "approveGuest", { id: pending.id });
+    await api(b, "sharing", { action: "requestGuest", email: "later@example.test", role: "editor",
+      scope: { ...b.scope, projectId: sibling.id, grantId: sibling.ownerGrant },
+      confirmation: (await api(b, "sharing", { action: "review", scope: { ...b.scope, projectId: sibling.id, grantId: sibling.ownerGrant } })).confirmation });
+    await run(a, "banGuests", { confirmation: before }, 409);
+    await run(b, "banGuests", { confirmation: before }, 403);
+    await run(a, "banGuests", {}, 400);
+    expect(grant()).toBe(current.grantId);
+    await ban();
+    expect((await details(a)).guests).toEqual([]);
+    expect((await review()).guestsBanned).toBe(true);
+    expect(() => db.prepare("INSERT INTO project_grants(project_id, user_id, grant_id, role) VALUES (?, ?, ?, 'viewer')")
+      .run(projectId, d.userId, randomUUID())).toThrow(/approved guest/);
+    expect(grant()).toBeUndefined();
+    expect((await file("download", current)).status).toBe(403);
+    await api(c, "snapshot", { scope: current, after: null }, 403);
+    await request("reader@example.test", "editor", 409);
+    expect(await invites(d)).toEqual([]);
+    await run(a, "allowGuests", { confirmation: (await details(a)).guestConfirmation });
+    await respond(d, pending.id, 409);
+    expect(grant()).toBeUndefined();
+    const emptyBefore = (await details(a)).guestConfirmation;
+    expect((await details(a)).guests).toEqual([]);
+    await ban();
+    expect((await details(a)).guestConfirmation).not.toBe(emptyBefore);
+    await run(a, "allowGuests", { confirmation: emptyBefore }, 409);
+    await run(a, "allowGuests", { confirmation: (await details(a)).guestConfirmation });
+    await request("reader@example.test", "viewer");
+    const viewer = (await details(a)).guests[0];
+    await run(a, "approveGuest", { id: viewer.id });
+    await respond(c, viewer.id);
+    const viewerScope = { ...old, grantId: grant() };
+    await api(c, "operations", { scope: viewerScope, operation: { ...operation, id: randomUUID() } }, 403);
+    await add(c, "reader@example.test");
+    await ban();
+    expect(grant()).toBe(viewerScope.grantId);
+    await run(a, "remove", { userId: c.userId });
+    expect(grant()).toBeUndefined();
     expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
   } finally {
     service.close();

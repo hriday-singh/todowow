@@ -2,7 +2,10 @@ import type { InboxScope, ProjectScope } from "@todowow/shared";
 
 export type ShareRole = "viewer" | "editor";
 
+export type Collaborator = { email: string; role: ShareRole | "owner" };
+
 export interface ProjectInvitation {
+  guest?: boolean;
   id: string;
   role: ShareRole;
   name: string;
@@ -10,6 +13,7 @@ export interface ProjectInvitation {
 }
 
 export interface SharePerson {
+  guest?: "requested" | "approved" | "active";
   id: string;
   email: string;
   role: ShareRole;
@@ -43,6 +47,7 @@ export interface InviteLink {
 
 export interface ShareReviewResult {
   teamProject?: boolean;
+  guestsBanned?: boolean;
   inviteLink: InviteLink | null;
   confirmation: string;
   images: number;
@@ -104,7 +109,8 @@ function validInvitation(row: unknown): row is ProjectInvitation {
     item.id.length > 0 &&
     isRole(item.role) &&
     typeof item.name === "string" &&
-    typeof item.email === "string"
+    typeof item.email === "string" &&
+    (item.guest === undefined || typeof item.guest === "boolean")
   );
 }
 
@@ -116,7 +122,8 @@ function validPerson(row: unknown): row is SharePerson {
     item.id.length > 0 &&
     typeof item.email === "string" &&
     isRole(item.role) &&
-    typeof item.pending === "boolean"
+    typeof item.pending === "boolean" &&
+    (item.guest === undefined || item.guest === "requested" || item.guest === "approved" || item.guest === "active")
   );
 }
 
@@ -256,6 +263,7 @@ export async function fetchShareReview(scope: ProjectScope): Promise<ShareReview
     for (;;) {
       const raw = (await postSharing({ scope, action: "review", offset })) as {
         teamProject?: boolean;
+        guestsBanned?: boolean;
         inviteLink?: InviteLink | null;
         confirmation?: unknown;
         images?: unknown;
@@ -313,6 +321,7 @@ export async function fetchShareReview(scope: ProjectScope): Promise<ShareReview
       if (!raw.more) {
         return {
           teamProject: raw.teamProject === true,
+          guestsBanned: raw.guestsBanned === true,
           inviteLink: raw.inviteLink,
           confirmation,
           images,
@@ -342,13 +351,25 @@ export async function fetchShareReview(scope: ProjectScope): Promise<ShareReview
   throw new ShareApiError("conflict");
 }
 
+export async function fetchCollaborators(scope: ProjectScope) {
+  const people: Collaborator[] = [];
+  for (let offset = 0; ; offset += PAGE_SIZE) {
+    const page = await postSharing({ scope, action: "collaborators", offset }) as { items: Collaborator[]; more: boolean };
+    if (!Array.isArray(page?.items) || !page.items.every(person => typeof person?.email === "string" &&
+        (person.role === "owner" || isRole(person.role))) || typeof page.more !== "boolean" ||
+        (page.more && page.items.length !== PAGE_SIZE)) throw new ShareApiError("blocked");
+    people.push(...page.items);
+    if (!page.more) return people;
+  }
+}
+
 export async function sendProjectInvitation(
   scope: ProjectScope,
-  input: { email: string; role: ShareRole; confirmation: string },
+  input: { email: string; role: ShareRole; confirmation: string; guest?: boolean },
 ): Promise<void> {
   const raw = (await postSharing({
     scope,
-    action: "invite",
+    action: input.guest ? "requestGuest" : "invite",
     email: input.email.trim(),
     role: input.role,
     confirmation: input.confirmation,

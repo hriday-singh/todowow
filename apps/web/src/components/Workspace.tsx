@@ -65,6 +65,8 @@ import {
   createInviteLink,
   previewInviteLink,
   updateInvitation,
+  fetchCollaborators,
+  type Collaborator,
   fetchInvitations,
   fetchShareReview,
   leaveSharedProject,
@@ -856,6 +858,7 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
   const [focusHistoryOpen, setFocusHistoryOpen] = useState(false);
   const [imageGrant, setImageGrant] = useState<string | null>(null);
   const [sharingGrantId, setSharingGrantId] = useState<string | null>(null);
+  const [collaborators, setCollaborators] = useState<Collaborator[]>([]);
   const [shareReview, setShareReview] = useState<ShareReviewResult | null>(null);
   const [shareLoading, setShareLoading] = useState(false);
   const [shareError, setShareError] = useState<string | null>(null);
@@ -1029,18 +1032,17 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
   const sharingProjectVersion = sharingProject?.version ?? 0;
 
   useEffect(() => {
-    if (!sharingProjectId || !sharingProjectGrantId || !sharingIsOwner || !online || sharingHasUnsynced) {
+    if (!sharingProjectId || !sharingProjectGrantId || !online || (sharingIsOwner && sharingHasUnsynced)) {
       return;
     }
     let active = true;
-    void fetchShareReview({
-      ...scope,
-      projectId: sharingProjectId,
-      grantId: sharingProjectGrantId,
-    }).then(
+    const target = { ...scope, projectId: sharingProjectId, grantId: sharingProjectGrantId };
+    const request = sharingIsOwner ? fetchShareReview(target) : fetchCollaborators(target);
+    void request.then(
       result => {
         if (!active) return;
-        setShareReview(result);
+        if (Array.isArray(result)) setCollaborators(result);
+        else setShareReview(result);
         setShareError(null);
         setShareLoading(false);
       },
@@ -1074,11 +1076,13 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
     const syncedNow = online && !project.creating && project.pending.length === 0;
     setShareReview(null);
     setShareError(null);
-    setShareLoading(ownerView && syncedNow);
+    setCollaborators([]);
+    setShareLoading(ownerView ? syncedNow : online);
     setSharingGrantId(project.grantId);
   };
 
   const handleInviteMember = async (input: {
+    guest?: boolean;
     email: string;
     role: ShareRole;
     confirmation: string;
@@ -3398,6 +3402,7 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
             }
           }}
           project={sharingProject}
+          collaborators={collaborators}
           isOwner={sharingIsOwner}
           online={online}
           hasUnsyncedChanges={sharingHasUnsynced}

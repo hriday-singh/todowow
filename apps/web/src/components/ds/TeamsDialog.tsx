@@ -121,6 +121,65 @@ function ProjectAccess({ project, team, run }: { project: Team["projects"][numbe
   );
 }
 
+function GuestAccess({ team, run, back }: { team: Team; run: Action; back: () => void }) {
+  const [selection, select] = useState("");
+  const guest = team.guests.find(row => row.id === selection);
+  const status = { requested: "Needs approval", approved: "Awaiting guest acceptance", active: "Active" };
+  const active = team.guests.filter(guest => guest.status === "active").length;
+  const pending = team.guests.length - active;
+  if (selection === "ban" && !team.guestsBanned) return (
+    <>
+      <h3 className="font-semibold">Ban guests from {team.name}?</h3>
+      <p className={hint}>Remove all guest access ({active} active) and cancel pending invitations ({pending}). Guests will lose unsynced changes.</p>
+      <div className={row}>
+        <Button variant="destructive" onClick={() => void run("banGuests", { confirmation: team.guestConfirmation }).then(ok => { if (ok) select(""); })}>Confirm ban</Button>
+        <Button variant="outline" onClick={() => select("")}>Cancel</Button>
+      </div>
+    </>
+  );
+  if (guest) return (
+    <>
+      <Button variant="ghost" onClick={() => select("")}>Back</Button>
+      <h3 className="font-semibold">{guest.email}</h3>
+      <p>{guest.project ?? "Restricted project"} · {guest.role === "viewer" ? "Viewer" : "Editor"}</p>
+      <p className={hint}>Owned by {guest.owner}</p>
+      {guest.status === "requested" ? <>
+        <p className={hint}>Approval sends a project invitation. The guest must accept to get access.</p>
+        <div className={row}>
+          <Button onClick={() => run("approveGuest", { id: guest.id })}>Approve invitation</Button>
+          <Button variant="outline" onClick={() => run("removeGuest", { id: guest.id })}>Decline</Button>
+        </div>
+      </> : guest.status === "approved" ?
+        <Button variant="outline" onClick={() => run("removeGuest", { id: guest.id })}>Cancel invitation</Button> :
+        <Confirm label="Remove guest" warning="They will lose access to this project and any unsynced changes."
+          onConfirm={() => run("removeGuest", { id: guest.id })} />}
+    </>
+  );
+  return (
+    <>
+      <Button variant="ghost" onClick={back}>Back</Button>
+      <h3 className="font-semibold">Guest access</h3>
+      {team.guestsBanned ? <>
+        <p className={hint}>Guests are blocked. Allowing guests requires a fresh invitation and approval for each project.</p>
+        <Button variant="outline" onClick={() => run("allowGuests", { confirmation: team.guestConfirmation })}>Allow guests</Button>
+      </> : <>
+        {!team.guests.length && <EmptyState variant="invitations-empty" title="No guests yet"
+          description="Project owners can request guest access from Share. Review their requests here." />}
+        {team.guests.map(entry => (
+          <Button key={entry.id} variant="outline" className={item} onClick={() => select(entry.id)}>
+            <span className="grid min-w-0 gap-1">
+              <span>{entry.email}</span>
+              <span className={hint}>{entry.project ?? "Restricted project"} · {entry.role === "viewer" ? "Viewer" : "Editor"}</span>
+              <span className="text-xs">{status[entry.status]}</span>
+            </span>
+          </Button>
+        ))}
+        <Button variant="destructive" onClick={() => select("ban")}>Ban guests</Button>
+      </>}
+    </>
+  );
+}
+
 function TeamPanel({ team, actor, url, onAction, onOpen }: Pick<Props, "actor" | "url" | "onAction" | "onOpen"> & { team: Team }) {
   const [page, setPage] = useState(team.role ? "projects" : "people");
   const [selected, setSelected] = useState("");
@@ -143,6 +202,9 @@ function TeamPanel({ team, actor, url, onAction, onOpen }: Pick<Props, "actor" |
     }
     return success;
   };
+  if (page === "guests" && admin) return (
+    <GuestAccess key={team.guestConfirmation} team={team} run={run} back={() => navigate("people")} />
+  );
   const main = ["projects", "people", "invite", "defaults"].includes(page);
   return (
     <>
@@ -180,6 +242,10 @@ function TeamPanel({ team, actor, url, onAction, onOpen }: Pick<Props, "actor" |
         ))}
       </>}
       {page === "people" && <>
+        {admin && <Button className={item} variant="secondary" onClick={() => navigate("guests")}>
+          Guest access
+          <span className={hint}>{team.guestsBanned ? "Blocked" : team.guests.some(guest => guest.status === "requested") ? "Needs approval" : "Allowed"}</span>
+        </Button>}
         {team.members.map(person => (
           <Button key={person.id} className={item} variant="outline" onClick={() => navigate("person", person.id)}>
             <span className="min-w-0">{person.email}{person.id === actor && " (you)"}</span>

@@ -231,6 +231,150 @@ async function checkTeams(owner) {
   }
 }
 
+async function checkGuests(owner) {
+  const guest = await client(390);
+  const second = await client(1440);
+  const address = "other@example.test";
+  const close = async dialog => {
+    await button(dialog, "Close").last().click();
+    await dialog.waitFor({ state: "hidden" });
+  };
+  const share = owner.getByRole("dialog", { name: "Share project" });
+  const team = owner.getByRole("dialog", { name: "Studio", exact: true });
+  async function guests() {
+    await button(await navRoot(owner), "Teams").click();
+    await owner.getByRole("dialog", { name: "Teams", exact: true }).getByRole("button", { name: /Studio/ }).click();
+    await button(team, "People").click();
+    await team.getByRole("button", { name: /Guest access/ }).click();
+  }
+  async function request() {
+    await button(owner, "Share").click();
+    await button(share, "Guest").click();
+    await share.getByLabel("Email address").fill(address);
+    await share.getByRole("radio", { name: /Editor/ }).click();
+    await button(share, "Request approval").click();
+    await share.getByText("Awaiting admin").waitFor();
+    await close(share);
+  }
+  async function accept(page) {
+    await (await navRoot(page)).getByRole("button", { name: /Invitations/ }).click();
+    const dialog = page.getByRole("dialog", { name: "Project invitations" });
+    const invitation = dialog.locator("li").filter({ hasText: "Team notes" });
+    await invitation.getByText(/Guest.*Editor/).waitFor();
+    await button(invitation, "Accept").click();
+    await invitation.waitFor({ state: "hidden" });
+    await close(dialog);
+    await selectProject(page, "Team notes");
+  }
+  const approve = async () => {
+    await guests();
+    await team.getByRole("button", { name: /other@example.test.*Needs approval/ }).click();
+    await button(team, "Approve invitation").click();
+    await team.getByText("Awaiting guest acceptance").waitFor();
+    await close(team);
+  };
+  try {
+    await owner.reload();
+    await selectProject(owner, "Team notes");
+    await owner.getByLabel("New task", { exact: true }).fill("Guest brief");
+    await button(owner, "Add task").click();
+    await button(owner, "Edit Guest brief").waitFor();
+    await synced(owner);
+    await guest.goto(origin);
+    await submit(guest, address, "Sign in");
+    await request();
+    await approve();
+    await accept(guest);
+    await button(guest, "Project access").click();
+    const access = guest.getByRole("dialog", { name: "Project access" });
+    await access.getByText("Project collaborators").waitFor();
+    await access.getByText(email, { exact: true }).waitFor();
+    await fits(guest);
+    await close(access);
+    const scope = await guest.evaluate(async () => (await fetch("/api/inbox/scope")).json());
+    const grant = () => db.prepare(`SELECT grant_id FROM project_grants g JOIN projects p ON g.project_id=p.id
+      WHERE p.name='Team notes' AND g.user_id=?`).get(scope.ownerId)?.grant_id;
+    const oldGrant = grant();
+    assert.ok(oldGrant);
+    await guest.context().setOffline(true);
+    await guest.getByText(/Offline/).first().waitFor();
+    await button(guest, "Edit Guest brief").click();
+    await guest.getByLabel("Title", { exact: true }).fill("Discarded guest edit");
+    await button(guest, "Save changes").click();
+    await guest.getByLabel("New task", { exact: true }).fill("Discarded guest draft");
+    const png = await owner.evaluate(() => {
+      const c = document.createElement("canvas");
+      c.width = c.height = 32;
+      c.getContext("2d").fillRect(0, 0, 16, 16);
+      return c.toDataURL().split(",")[1];
+    });
+    await button(guest, "Project images").click();
+    const edImgPanel = guest.getByRole("region", { name: "Image attachments" });
+    await edImgPanel.evaluate((node, png) => {
+      const data = new DataTransfer();
+      data.items.add(new File([Uint8Array.from(atob(png), ch => ch.charCodeAt(0))], "guest-queue.png", { type: "image/png" }));
+      node.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+    }, png);
+    await button(guest.getByRole("dialog", { name: "Share original image?" }), "Share original").click();
+    await edImgPanel.getByText("Queued", { exact: true }).waitFor();
+    await button(guest.getByRole("dialog", { name: "Project images" }), "Close").click();
+
+    await guests();
+    await button(team, "Ban guests").click();
+    assert.equal(grant(), oldGrant);
+    await button(team, "Cancel").click();
+    await button(team, "Ban guests").click();
+    await button(team, "Confirm ban").click();
+    await button(team, "Allow guests").waitFor();
+    assert.equal(grant(), undefined);
+    await button(team, "Allow guests").click();
+    await team.getByText("No guests yet").waitFor();
+    await close(team);
+    await request();
+    await approve();
+    await second.goto(origin);
+    await submit(second, address, "Sign in");
+    await accept(second);
+    assert.ok(grant() && grant() !== oldGrant);
+    const replay = [];
+    guest.on("request", req => {
+      if (req.url().endsWith("/attachments/upload") || (req.url().endsWith("/workspace/operations") &&
+          req.postData()?.includes(oldGrant))) replay.push(req.url());
+    });
+    await guest.context().setOffline(false);
+    await focus(guest);
+    await synced(guest);
+    await selectProject(guest, "Team notes");
+    await button(guest, "Edit Guest brief").waitFor();
+    assert.equal(await guest.getByLabel("New task", { exact: true }).inputValue(), "");
+    assert.deepEqual(replay, []);
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM attachments WHERE name='guest-queue.png'").get().n, 0);
+    assert.deepEqual(await guest.evaluate(async ({ scope, oldGrant }) => {
+      const stale = [];
+      for (const [kind, store] of [["workspace", "projects"], ["attachments", "queue"]]) {
+        const name = "todowow:" + kind + ":" + JSON.stringify([scope.ownerId, scope.generation]);
+        const opened = await new Promise(resolve => {
+          const req = indexedDB.open(name);
+          req.onsuccess = () => resolve(req.result);
+        });
+        const rows = await new Promise(resolve => {
+          const req = opened.transaction(store).objectStore(store).getAll();
+          req.onsuccess = () => resolve(req.result);
+        });
+        if (rows.some(row => row.grantId === oldGrant)) stale.push(kind);
+        opened.close();
+      }
+      return stale;
+    }, { scope, oldGrant }), []);
+    await noVisibleAlerts(guest);
+    await noVisibleAlerts(owner);
+    console.log("PASS guest approval, collaborators, confirmed ban and offline edit, draft and upload purge after fresh acceptance");
+  } finally {
+    await guest.context().close();
+    await second.context().close();
+  }
+}
+
 async function checkInviteLinks(owner) {
   const recipient = await client(390);
   const signedOut = await client(1440);
@@ -1909,7 +2053,7 @@ async function checkTableAndFocus(owner, member) {
 }
 
 try {
-  for (const migration of ["001-private-inbox", "002-auth", "003-private-links", "004-projects", "005-workspace", "006-scheduling", "007-views-and-subtasks", "008-table-and-focus", "009-attachments", "010-project-sharing", "011-invitation-links", "012-team-workspaces"]) {
+  for (const migration of ["001-private-inbox", "002-auth", "003-private-links", "004-projects", "005-workspace", "006-scheduling", "007-views-and-subtasks", "008-table-and-focus", "009-attachments", "010-project-sharing", "011-invitation-links", "012-team-workspaces", "013-project-guests"]) {
     db.exec(readFileSync("migrations/" + migration + ".sql", "utf8"));
   }
   await startServer();
@@ -2016,6 +2160,7 @@ try {
   await checkProjectSharing(desktop);
   await checkInviteLinks(desktop);
   await checkTeams(desktop);
+  await checkGuests(desktop);
   assert.deepEqual(errors, []);
 } finally {
   await browser?.close();

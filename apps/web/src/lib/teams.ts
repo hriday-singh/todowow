@@ -16,6 +16,10 @@ export type Team = {
   role: TeamRole | null;
   visibility: Visibility;
   confirmation: string;
+  guestsBanned: boolean;
+  guestConfirmation: string | null;
+  guests: { id: string; email: string; role: ShareRole; status: "requested" | "approved" | "active";
+    owner: string; project: string | null }[];
   members: { id: string; email: string; role: TeamRole; defaultRole: ShareRole | null }[];
   projects: (Named & { description: string; owner: string; visibility: Visibility;
     version: number; role: ShareRole | null; ownerGrant: string | null })[];
@@ -37,13 +41,17 @@ export async function loadTeams(scope: InboxScope, teamId?: string, token?: stri
     const page = await postSharing({ scope, ...request, offset }, "teams") as (Team | Directory) & { more: boolean };
     if (!page || typeof page.more !== "boolean" || typeof page.owner !== "boolean" ||
         !Array.isArray(page.invitations) || (teamId
-          ? !("teamId" in page) || page.teamId !== teamId || !Array.isArray(page.members) || !Array.isArray(page.projects)
+          ? !("teamId" in page) || page.teamId !== teamId || !Array.isArray(page.members) || !Array.isArray(page.projects) ||
+            !Array.isArray(page.guests) || typeof page.guestsBanned !== "boolean" ||
+            (page.role === "admin" && typeof page.guestConfirmation !== "string")
           : !("teams" in page) || !Array.isArray(page.teams))) throw new ShareApiError("blocked");
     if (!view) view = page;
     else if ("teams" in view && "teams" in page) {
       view.teams.push(...page.teams);
       view.invitations.push(...page.invitations);
-    } else if ("members" in view && "members" in page && view.confirmation === page.confirmation && view.role === page.role) {
+    } else if ("members" in view && "members" in page && view.confirmation === page.confirmation &&
+        view.guestConfirmation === page.guestConfirmation && view.role === page.role) {
+      view.guests.push(...page.guests);
       view.members.push(...page.members);
       view.projects.push(...page.projects);
       view.invitations.push(...page.invitations);

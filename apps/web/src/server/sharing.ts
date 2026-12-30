@@ -48,6 +48,7 @@ type Person = {
   email: string;
   role: ShareRole;
   pending: boolean;
+  guest?: string;
 };
 
 export function hasExactKeys(record: Record<string, unknown>, expected: string[]): boolean {
@@ -209,12 +210,13 @@ function review(
   `).all(projectId);
 
   const rawPeople = db.prepare(`
-    SELECT g.grant_id AS id, u.email AS email, g.role AS role, 0 AS pending
+    SELECT g.grant_id AS id, u.email AS email, g.role AS role, 0 AS pending,
+      CASE WHEN g.guest_invite_id IS NOT NULL THEN 'active' END AS guest
     FROM project_grants g
     JOIN "user" u ON g.user_id = u.id
     WHERE g.project_id = ? AND g.user_id <> ?
     UNION ALL
-    SELECT i.id AS id, u.email AS email, i.role AS role, 1 AS pending
+    SELECT i.id AS id, u.email AS email, i.role AS role, 1 AS pending, i.guest_state AS guest
     FROM project_invitations i
     JOIN "user" u ON i.recipient = u.id
     WHERE i.project_id = ?
@@ -226,6 +228,7 @@ function review(
     email: String(row.email),
     role: row.role === "viewer" ? "viewer" : "editor",
     pending: Number(row.pending) === 1,
+    ...(row.guest ? { guest: String(row.guest) } : {}),
   }));
 
   const detachedRow = db.prepare(
@@ -363,11 +366,11 @@ function execute(
       if (!hasOnlyKeys(body, ["scope", "action", "offset"])) throw new Error("Invalid");
       const offset = parseOffset(body);
       const rows = db.prepare(`
-        SELECT i.id, i.role, p.name, u.email
+        SELECT i.id, i.role, p.name, u.email, i.guest_state
         FROM project_invitations i
         JOIN projects p ON p.id = i.project_id
         JOIN "user" u ON u.id = p.owner_id
-        WHERE i.recipient = ?
+        WHERE i.recipient = ? AND (i.guest_state IS NULL OR i.guest_state = 'approved')
         ORDER BY i.id
         LIMIT 51 OFFSET ?
       `).all(actor, offset);
@@ -378,6 +381,7 @@ function execute(
           role: (row.role === "viewer" ? "viewer" : "editor") as ShareRole,
           name: String(row.name),
           email: String(row.email),
+          ...(row.guest_state ? { guest: true } : {}),
         })),
         more: rows.length > PAGE_SIZE,
       };
@@ -388,7 +392,7 @@ function execute(
         throw new Error("Invalid");
       }
       const invite = db
-        .prepare("DELETE FROM project_invitations WHERE id = ? AND recipient = ? RETURNING project_id, role")
+        .prepare("SELECT project_id, role, guest_state FROM project_invitations WHERE id = ? AND recipient = ? AND (guest_state IS NULL OR guest_state = 'approved')")
         .get(body.id, actor);
       if (!invite) throw new Error("Conflict");
       if (action === "accept") {
@@ -397,9 +401,10 @@ function execute(
           .get(invite.project_id, actor);
         if (existingGrant) throw new Error("Conflict");
         db.prepare(
-          "INSERT INTO project_grants(project_id, user_id, grant_id, role) VALUES (?, ?, ?, ?)",
-        ).run(invite.project_id, actor, randomUUID(), invite.role);
+          "INSERT INTO project_grants(project_id, user_id, grant_id, role, guest_invite_id) VALUES (?, ?, ?, ?, ?)",
+        ).run(invite.project_id, actor, randomUUID(), invite.role, invite.guest_state ? body.id : null);
       }
+      db.prepare("DELETE FROM project_invitations WHERE id = ? AND recipient = ?").run(body.id, actor);
       return { ok: true };
     }
 
@@ -409,10 +414,22 @@ function execute(
   const { projectId, grantId } = scope;
   checkGrant(db, actor, projectId, grantId);
   const project = db
-    .prepare("SELECT owner_id, name, description, kind, version, team_id FROM projects WHERE id = ?")
+    .prepare("SELECT p.owner_id, p.name, p.description, p.kind, p.version, p.team_id, t.guests_banned FROM projects p LEFT JOIN teams t ON t.id = p.team_id WHERE p.id = ?")
     .get(projectId);
   if (!project || !["personal", "restricted", "team"].includes(String(project.kind))) {
     throw new Error("Invalid");
+  }
+
+  if (action === "collaborators") {
+    if (!hasOnlyKeys(body, ["scope", "action", "offset"])) throw new Error("Invalid");
+    const offset = parseOffset(body);
+    if (!project.team_id) return { items: [], more: false };
+    const rows = db.prepare(`
+      SELECT u.email, CASE WHEN g.user_id = ? THEN 'owner' ELSE g.role END AS role
+      FROM project_grants g JOIN user u ON u.id = g.user_id
+      WHERE g.project_id = ? AND g.user_id <> ? ORDER BY u.email COLLATE NOCASE, g.user_id LIMIT 51 OFFSET ?
+    `).all(project.owner_id, projectId, actor, offset);
+    return { items: rows.slice(0, PAGE_SIZE), more: rows.length > PAGE_SIZE };
   }
 
   if (project.owner_id !== actor) {
@@ -471,6 +488,7 @@ function execute(
     const blockedPage = page(result.blockedItems);
     return {
       teamProject: project.team_id !== null,
+      guestsBanned: Boolean(project.guests_banned),
       inviteLink: result.inviteLink,
       confirmation: result.confirmation,
       images: result.images,
@@ -484,9 +502,12 @@ function execute(
     };
   }
 
-  if (action === "invite" || action === "createLink") {
+  if (action === "invite" || action === "requestGuest" || action === "createLink") {
+    const guest = action === "requestGuest";
+    if (guest && !project.team_id) throw new Error("Invalid");
+    if (guest && project.guests_banned) throw new Error("Conflict");
     const keys = ["scope", "action", "role", "confirmation"];
-    if (action === "invite") keys.push("email");
+    if (action !== "createLink") keys.push("email");
     if (!hasExactKeys(body, keys)) throw new Error("Invalid");
     const role = body.role;
     const confirmation = body.confirmation;
@@ -518,10 +539,17 @@ function execute(
     }
     const email = parseEmail(body.email);
     const user = db.prepare('SELECT id FROM "user" WHERE email = ? COLLATE NOCASE').get(email);
-    if (!user || user.id === actor || result.people.some(row => row.email.toLowerCase() === email.toLowerCase()) ||
-        (project.team_id !== null && !db.prepare("SELECT 1 FROM team_members WHERE team_id = ? AND user_id = ?")
-          .get(project.team_id, user.id))) {
+    if (!user || user.id === actor || result.people.some(row => row.email.toLowerCase() === email.toLowerCase())) {
       throw new Error("UnavailableRecipient");
+    }
+    if (project.team_id !== null) {
+      const member = db.prepare("SELECT 1 FROM team_members WHERE team_id = ? AND user_id = ?").get(project.team_id, user.id);
+      if (guest ? member : !member) throw new Error("UnavailableRecipient");
+    }
+    if (guest) {
+      db.prepare("INSERT INTO project_invitations(id, project_id, recipient, role, guest_state) VALUES (?, ?, ?, ?, 'requested')")
+        .run(randomUUID(), projectId, user.id, role);
+      return { ok: true };
     }
     const autoAccept = db.prepare(`
       SELECT 1 FROM auto_accept_teammates a
@@ -543,7 +571,7 @@ function execute(
 }
 
 export function isSharingRead(action: unknown) {
-  return action === "review" || action === "invitations" || action === "previewLink";
+  return action === "collaborators" || action === "review" || action === "invitations" || action === "previewLink";
 }
 
 export function shareProject(

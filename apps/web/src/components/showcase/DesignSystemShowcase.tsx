@@ -1839,6 +1839,11 @@ export function DesignSystemShowcase() {
               <TeamsDialog actor="demo" busy={false} error="" message="Synthetic preview" url=""
                 view={{ teamId: "studio", name: "Design studio", role: "admin", owner: true,
                   visibility: "restricted", confirmation: "sample", invitations: [], link: null,
+                  guestsBanned: false, guestConfirmation: "sample-guests",
+                  guests: [
+                    { id: "req", email: "reviewer@example.test", project: "Artwork", role: "viewer", status: "requested", owner: "admin@example.test" },
+                    { id: "granted", email: "writer@example.test", project: "Artwork", role: "editor", status: "active", owner: "admin@example.test" },
+                  ],
                   members: [
                     { id: "demo", email: "admin@example.test", role: "admin", defaultRole: null },
                     { id: "alex", email: "alex@example.test", role: "member", defaultRole: "viewer" },
@@ -1884,7 +1889,7 @@ export function DesignSystemShowcase() {
                   grantId: "grant-synth-share",
                   role: sharingPreview === "collaborator" ? "viewer" : "editor",
                   name: "Synthetic Launch Plan",
-                  kind: sharingPreview === "collaborator" ? "restricted" : "personal",
+                  kind: sharingPreview === "owner-blocked" ? "personal" : "restricted",
                   ownerId: "owner-synth",
                   parentId: null,
                   description: "",
@@ -1893,12 +1898,14 @@ export function DesignSystemShowcase() {
                   version: 1,
                   openTaskCount: 3,
                 }}
+                collaborators={[{ email: "owner@example.test", role: "owner" }]}
                 isOwner={sharingPreview !== "collaborator"}
                 online
                 review={
                   sharingPreview === "collaborator"
                     ? null
                     : ({
+                        teamProject: sharingPreview === "owner",
                         inviteLink: sampleLink,
                         confirmation: "0".repeat(64),
                         images: 2,
@@ -1915,7 +1922,7 @@ export function DesignSystemShowcase() {
                                 },
                               ]
                             : [],
-                        detachedSubprojects: 1,
+                        detachedSubprojects: sharingPreview === "owner" ? 0 : 1,
                         people: [
                           {
                             id: "grant-member-1",

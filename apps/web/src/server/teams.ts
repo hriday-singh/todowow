@@ -18,6 +18,26 @@ function audience(db: DatabaseSync, team: string) {
   return { rows, confirmation: digest(JSON.stringify(rows)) };
 }
 
+function guestAccess(db: DatabaseSync, teamId: string, admin: string, banned: boolean) {
+  const rows = db.prepare(`
+    WITH access AS (
+      SELECT i.id, i.project_id, i.recipient AS user_id, i.role, i.guest_state AS status
+      FROM project_invitations i WHERE i.guest_state IS NOT NULL
+      UNION ALL
+      SELECT g.grant_id, g.project_id, g.user_id, g.role, 'active'
+      FROM project_grants g WHERE g.guest_invite_id IS NOT NULL
+    )
+    SELECT a.id, a.role, a.status, u.email, owner.email AS owner,
+      CASE WHEN p.kind = 'team' OR EXISTS (
+        SELECT 1 FROM project_grants WHERE project_id = p.id AND user_id = ?
+      ) THEN p.name END AS project
+    FROM access a JOIN projects p ON p.id = a.project_id
+    JOIN user u ON u.id = a.user_id JOIN user owner ON owner.id = p.owner_id
+    WHERE p.team_id = ? ORDER BY a.id
+  `).all(admin, teamId);
+  return { rows, confirmation: digest(JSON.stringify([teamId, banned, rows])) };
+}
+
 function execute(db: DatabaseSync, actor: string, owner: boolean, body: Body) {
   const { action, teamId, id, role, visibility, name, token, projectId } = body;
   function requireKeys(...keys: string[]) {
@@ -74,7 +94,7 @@ function execute(db: DatabaseSync, actor: string, owner: boolean, body: Body) {
 
   if (!isUuidV4(teamId)) throw new Error("Invalid");
   const team = db.prepare(`
-    SELECT t.name, t.visibility, m.role FROM teams t
+    SELECT t.name, t.visibility, t.guests_banned, m.role FROM teams t
     LEFT JOIN team_members m ON m.team_id = t.id AND m.user_id = ? WHERE t.id = ?
   `).get(actor, teamId);
   if (!team || (!team.role && !owner)) throw new Error("ReadOnly");
@@ -102,9 +122,12 @@ function execute(db: DatabaseSync, actor: string, owner: boolean, body: Body) {
       WHERE p.team_id = ? AND ((p.archived = 0 AND (p.kind = 'team' OR g.grant_id IS NOT NULL)) OR p.owner_id = ?)
       ORDER BY p.name, p.id LIMIT 51 OFFSET ?
     `).all(actor, actor, teamId, actor, offset) : [];
-    return { ...team, teamId, owner, link, confirmation: audience(db, teamId).confirmation,
+    const guests = admin ? guestAccess(db, teamId, actor, Boolean(team.guests_banned)) : null;
+    return { name: team.name, role: team.role, visibility: team.visibility, teamId, owner, link,
+      guests: guests?.rows.slice(offset, offset + PAGE) ?? [], guestsBanned: Boolean(team.guests_banned),
+      guestConfirmation: guests?.confirmation ?? null, confirmation: audience(db, teamId).confirmation,
       members: members.slice(0, PAGE), invitations: invitations.slice(0, PAGE), projects: projects.slice(0, PAGE),
-      more: [members, invitations, projects].some(rows => rows.length > PAGE) };
+      more: (guests?.rows.length ?? 0) > offset + PAGE || [members, invitations, projects].some(rows => rows.length > PAGE) };
   }
   if (action === "setAdmin" || action === "remove" || action === "leave" || action === "setDefault") {
     const self = action === "leave";
@@ -204,7 +227,27 @@ function execute(db: DatabaseSync, actor: string, owner: boolean, body: Body) {
     return { ok: true };
   }
   if (!admin) throw new Error("ReadOnly");
-  if (action === "setVisibilityDefault") {
+  if (action === "banGuests" || action === "allowGuests") {
+    requireKeys("teamId", "confirmation");
+    const ban = action === "banGuests";
+    if (Boolean(team.guests_banned) === ban || guestAccess(db, teamId, actor, Boolean(team.guests_banned)).confirmation !== body.confirmation) {
+      throw new Error("Conflict");
+    }
+    db.prepare("UPDATE teams SET guests_banned = ? WHERE id = ?").run(Number(ban), teamId);
+  } else if (action === "approveGuest" || action === "removeGuest") {
+    requireKeys("teamId", "id");
+    if (!isUuidV4(id)) throw new Error("Invalid");
+    if (team.guests_banned) throw new Error("Conflict");
+    const changed = action === "approveGuest"
+      ? db.prepare(`UPDATE project_invitations SET guest_state = 'approved'
+          WHERE id = ? AND guest_state = 'requested' AND project_id IN (SELECT id FROM projects WHERE team_id = ?)`)
+          .run(id, teamId).changes
+      : db.prepare(`DELETE FROM project_invitations WHERE id = ? AND guest_state IS NOT NULL
+          AND project_id IN (SELECT id FROM projects WHERE team_id = ?)`).run(id, teamId).changes ||
+        db.prepare(`DELETE FROM project_grants WHERE grant_id = ? AND guest_invite_id IS NOT NULL
+          AND project_id IN (SELECT id FROM projects WHERE team_id = ?)`).run(id, teamId).changes;
+    if (!changed) throw new Error("Conflict");
+  } else if (action === "setVisibilityDefault") {
     requireKeys("teamId", "visibility");
     if (!validVisibility(visibility)) throw new Error("Invalid");
     db.prepare("UPDATE teams SET visibility = ? WHERE id = ?").run(visibility, teamId);

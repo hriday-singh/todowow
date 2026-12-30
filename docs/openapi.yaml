@@ -333,10 +333,11 @@ paths:
         default: { $ref: '#/components/responses/Error' }
   /api/workspace/teams:
     post:
-      summary: Manage team membership, visibility, defaults, previews and project access
+      summary: Manage team membership, visibility, defaults, previews, guests and project access
       description: |
         List and detail page each collection by 50 with the same offset. Only the installation owner creates teams and appoints admins.
         Project creation and whole-team invitations require the current detail confirmation. Owner actions also require the current project grant and version.
+        Admins approve or remove project guests and confirm team-wide guest bans or reinstatements using the current guestConfirmation digest.
         A link preview grants no access. Team membership and project access are separate.
       requestBody:
         required: true
@@ -388,6 +389,7 @@ paths:
                 - { $ref: '#/components/schemas/SharingInvitationsRequest' }
                 - { $ref: '#/components/schemas/SharingRespondRequest' }
                 - { $ref: '#/components/schemas/SharingReviewRequest' }
+                - { $ref: '#/components/schemas/SharingCollaboratorsRequest' }
                 - { $ref: '#/components/schemas/SharingInviteRequest' }
                 - { $ref: '#/components/schemas/CreateLinkRequest' }
                 - { $ref: '#/components/schemas/UseLinkRequest' }
@@ -403,6 +405,7 @@ paths:
                 oneOf:
                   - { $ref: '#/components/schemas/SharingInvitationsResponse' }
                   - { $ref: '#/components/schemas/SharingReviewResponse' }
+                  - { $ref: '#/components/schemas/SharingCollaboratorsResponse' }
                   - { $ref: '#/components/schemas/SharingOkResponse' }
                   - type: object
                     required: [id, token]
@@ -970,6 +973,16 @@ components:
             version: { type: integer, minimum: 1 }
             confirmation: { type: string, pattern: '^[a-f0-9]{64}$' }
             role: { enum: [viewer, editor] }
+        - required: [teamId, confirmation]
+          properties:
+            action: { enum: [banGuests, allowGuests] }
+            teamId: { type: string, format: uuid }
+            confirmation: { type: string, pattern: '^[a-f0-9]{64}$' }
+        - required: [teamId, id]
+          properties:
+            action: { enum: [approveGuest, removeGuest] }
+            teamId: { type: string, format: uuid }
+            id: { type: string, format: uuid }
     TeamDirectory:
       type: object
       required: [owner, teams, invitations, more]
@@ -997,7 +1010,7 @@ components:
               name: { type: string }
     TeamDetail:
       type: object
-      required: [teamId, name, owner, role, visibility, confirmation, members, projects, invitations, link, more]
+      required: [teamId, name, owner, role, visibility, confirmation, guestsBanned, guestConfirmation, guests, members, projects, invitations, link, more]
       properties:
         teamId: { type: string, format: uuid }
         name: { type: string }
@@ -1005,7 +1018,22 @@ components:
         role: { enum: [admin, member, null] }
         visibility: { enum: [restricted, team] }
         confirmation: { type: string, pattern: '^[a-f0-9]{64}$' }
+        guestsBanned: { type: boolean }
+        guestConfirmation: { type: [string, 'null'], pattern: '^[a-f0-9]{64}$' }
         more: { type: boolean }
+        guests:
+          type: array
+          maxItems: 50
+          items:
+            type: object
+            required: [id, email, role, status, owner, project]
+            properties:
+              id: { type: string, format: uuid }
+              email: { type: string, format: email }
+              role: { $ref: '#/components/schemas/ShareRole' }
+              status: { enum: [requested, approved, active] }
+              owner: { type: string, format: email }
+              project: { type: [string, 'null'] }
         members:
           type: array
           maxItems: 50
@@ -1071,13 +1099,21 @@ components:
         scope: { $ref: '#/components/schemas/ProjectScope' }
         action: { const: review }
         offset: { type: integer, minimum: 0 }
+    SharingCollaboratorsRequest:
+      type: object
+      additionalProperties: false
+      required: [scope, action]
+      properties:
+        scope: { $ref: '#/components/schemas/ProjectScope' }
+        action: { const: collaborators }
+        offset: { type: integer, minimum: 0 }
     SharingInviteRequest:
       type: object
       additionalProperties: false
       required: [scope, action, email, role, confirmation]
       properties:
         scope: { $ref: '#/components/schemas/ProjectScope' }
-        action: { const: invite }
+        action: { enum: [invite, requestGuest] }
         email: { type: string, format: email, maxLength: 254 }
         role: { $ref: '#/components/schemas/ShareRole' }
         confirmation: { type: string, pattern: '^[a-f0-9]{64}$' }
@@ -1145,12 +1181,28 @@ components:
               role: { $ref: '#/components/schemas/ShareRole' }
               name: { type: string }
               email: { type: string, format: email }
+              guest: { type: boolean }
+        more: { type: boolean }
+    SharingCollaboratorsResponse:
+      type: object
+      required: [items, more]
+      properties:
+        items:
+          type: array
+          maxItems: 50
+          items:
+            type: object
+            required: [email, role]
+            properties:
+              email: { type: string, format: email }
+              role: { enum: [owner, viewer, editor] }
         more: { type: boolean }
     SharingReviewResponse:
       type: object
-      required: [teamProject, confirmation, inviteLink, images, blocked, blockedItems, detachedSubprojects, people, edits, links, more]
+      required: [teamProject, guestsBanned, confirmation, inviteLink, images, blocked, blockedItems, detachedSubprojects, people, edits, links, more]
       properties:
         teamProject: { type: boolean }
+        guestsBanned: { type: boolean }
         inviteLink:
           type: [object, 'null']
           required: [id, role, expiresAt]
@@ -1185,6 +1237,7 @@ components:
               email: { type: string, format: email }
               role: { $ref: '#/components/schemas/ShareRole' }
               pending: { type: boolean }
+              guest: { enum: [requested, approved, active] }
         edits:
           type: array
           maxItems: 50
