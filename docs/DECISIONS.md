@@ -140,3 +140,17 @@ I approve the [database and sync design](ARCHITECTURE.md) and all four recommend
 | Where do the images live? | Store files on the home server with SQLite records. Use Sharp and a local HEIC decoder for previews. | Keep photos off external services. |
 
 TodoWow remains a private quick build with full design review. On 29 December 2026 the owner reviewed and approved the finished D05 showcase and asked to start website work. Use the approved components for application pages and show any additions in the showcase first. The installed PWA follows the website, then the Windows Rust app. The [research review](research/12-planning-review.md) separates proposals from approved scope. See the [release plan](RELEASE.md) for proposed tests and unresolved choices.
+
+## 2026-12-30 · Team workspaces
+
+I approved the recommended defaults and the W02b through W02g sequence in the [tracker](TRACKER.md).
+
+| Question | Owner decision | Why |
+| --- | --- | --- |
+| How do invitation links work? | Existing signed-in accounts can reuse a link for seven days. Let me revoke or regenerate it. Default project links to Viewer and offer Editor. Always ask before joining through a link. | Keep registration separate and show people the access they will receive. |
+| When can someone join automatically? | Leave automatic acceptance off by default. Let each person opt in for direct project invitations from current teammates. | Keep unrelated invitations manual. |
+| Who manages teams? | Support several teams. Only the app owner creates teams and appoints admins. Members and admins can create projects. Creators manage project access. Transfer team projects before leaving and keep at least one admin. | Keep ownership clear when membership changes. |
+| What does team visibility mean? | Preview the name, description and owner. Join as Editor before seeing tasks or files. A whole-team invitation targets current members. Apply admin-selected default collaborators and roles only to new projects. | Keep discovery separate from access and existing audiences stable. |
+| How do guests work? | Require admin approval. Show guests only their projects and those collaborators. Hide directories, other projects, reports and templates. Confirming a guest ban cancels pending guest invitations and immediately removes existing guests. Removing members revokes all team projects. Guest access requires a fresh invitation. | Prevent indirect access after removal. |
+| Who can report on what? | Members and admins see only currently accessible team projects. Retain activity and support 7, 30 and 90 days and custom ranges. Include assigned, overdue, upcoming, completed and unassigned work, hours, missing estimates and task drill-downs. Exclude private Focus and Stash data. | Every total must reconcile with work the viewer can open. |
+| How is health calculated? | Show a local score out of 100 with 50% progress, 30% overdue work and 20% postponements. Show insufficient data until five tasks have meaningful activity. | Make changes easy to explain. |
