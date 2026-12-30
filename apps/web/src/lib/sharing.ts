@@ -35,7 +35,14 @@ export interface ShareBlockedItem {
   reason: string;
 }
 
+export interface InviteLink {
+  id: string;
+  role: ShareRole;
+  expiresAt: string;
+}
+
 export interface ShareReviewResult {
+  inviteLink: InviteLink | null;
   confirmation: string;
   images: number;
   blocked: string;
@@ -188,17 +195,19 @@ async function postSharing(body: object): Promise<unknown> {
   }
 }
 
-export async function fetchInvitations(scope: InboxScope): Promise<ProjectInvitation[]> {
+export async function fetchInvitations(scope: InboxScope) {
   const items: ProjectInvitation[] = [];
   let offset = 0;
   for (;;) {
     const raw = (await postSharing({ scope, action: "invitations", offset })) as {
+      autoAccept?: boolean;
       items?: unknown;
       more?: unknown;
     };
     if (
       !raw ||
       typeof raw !== "object" ||
+      typeof raw.autoAccept !== "boolean" ||
       !Array.isArray(raw.items) ||
       !raw.items.every(validInvitation) ||
       typeof raw.more !== "boolean" ||
@@ -207,7 +216,7 @@ export async function fetchInvitations(scope: InboxScope): Promise<ProjectInvita
       throw new ShareApiError("blocked");
     }
     items.push(...raw.items);
-    if (!raw.more) return items;
+    if (!raw.more) return { items, autoAccept: raw.autoAccept };
     offset += PAGE_SIZE;
   }
 }
@@ -238,6 +247,7 @@ export async function fetchShareReview(scope: ProjectScope): Promise<ShareReview
 
     for (;;) {
       const raw = (await postSharing({ scope, action: "review", offset })) as {
+        inviteLink?: InviteLink | null;
         confirmation?: unknown;
         images?: unknown;
         blocked?: unknown;
@@ -251,6 +261,9 @@ export async function fetchShareReview(scope: ProjectScope): Promise<ShareReview
       if (
         !raw ||
         typeof raw !== "object" ||
+        (raw.inviteLink !== null && (!raw.inviteLink ||
+          typeof raw.inviteLink.id !== "string" || !isRole(raw.inviteLink.role) ||
+          typeof raw.inviteLink.expiresAt !== "string" || !Number.isFinite(Date.parse(raw.inviteLink.expiresAt)))) ||
         typeof raw.confirmation !== "string" ||
         !HEX_64.test(raw.confirmation) ||
         typeof raw.images !== "number" ||
@@ -290,6 +303,7 @@ export async function fetchShareReview(scope: ProjectScope): Promise<ShareReview
 
       if (!raw.more) {
         return {
+          inviteLink: raw.inviteLink,
           confirmation,
           images,
           blocked,
@@ -346,4 +360,31 @@ export async function leaveSharedProject(scope: ProjectScope): Promise<void> {
   if (!raw || typeof raw !== "object" || raw.ok !== true) {
     throw new ShareApiError("blocked");
   }
+}
+
+export async function createInviteLink(scope: ProjectScope, role: ShareRole, confirmation: string) {
+  const raw = await postSharing({ scope, action: "createLink", role, confirmation }) as {
+    id?: unknown; token?: unknown;
+  };
+  if (!raw || typeof raw.id !== "string" || typeof raw.token !== "string" || !HEX_64.test(raw.token)) {
+    throw new ShareApiError("blocked");
+  }
+  return { id: raw.id, url: location.origin + "/#projectInvite=" + raw.token };
+}
+
+export async function previewInviteLink(scope: InboxScope, token: string) {
+  const raw = await postSharing({ scope, action: "previewLink", token }) as {
+    name?: unknown; role?: unknown;
+  };
+  if (!raw || typeof raw.name !== "string" || !isRole(raw.role)) throw new ShareApiError("blocked");
+  return { name: raw.name, role: raw.role };
+}
+
+export async function updateInvitation(input:
+  | { scope: ProjectScope; action: "revokeLink"; id: string }
+  | { scope: InboxScope; action: "joinLink"; token: string }
+  | { scope: InboxScope; action: "setAutoAccept"; enabled: boolean }
+) {
+  const raw = await postSharing(input) as { ok?: boolean };
+  if (raw?.ok !== true) throw new ShareApiError("blocked");
 }

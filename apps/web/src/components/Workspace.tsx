@@ -62,6 +62,9 @@ import { AttachmentPanel } from "./ds/AttachmentPanel";
 import { visibleWorkspaceTasks, type LocalWorkspaceProject } from "@/lib/workspace";
 import { syncQueuedAttachments } from "@/lib/attachments";
 import {
+  createInviteLink,
+  previewInviteLink,
+  updateInvitation,
   fetchInvitations,
   fetchShareReview,
   leaveSharedProject,
@@ -79,6 +82,7 @@ import {
   CalendarView,
   FocusTimerStrip,
   InvitationsDialog,
+  JoinProjectDialog,
   ProjectSharingDialog,
   TableView,
   WorkspaceViewBar,
@@ -701,6 +705,49 @@ function Images({ scope, project, taskId }: {
   );
 }
 
+function ProjectLink({ token, scope, onClose, onJoined, onSignedOut }: {
+  token: string;
+  scope: InboxScope;
+  onClose: () => void;
+  onJoined: () => void;
+  onSignedOut: () => void;
+}) {
+  const [preview, setPreview] = useState<{ name: string; role: ShareRole } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const fail = useCallback((error: unknown) => {
+    if (error instanceof ShareApiError && error.kind === "session") {
+      onSignedOut();
+      return;
+    }
+    setPreview(null);
+    setError(error instanceof ShareApiError && error.kind === "offline"
+      ? error.message
+      : "You may already have access, or the link is unavailable. Check your projects or ask for a new link.");
+  }, [onSignedOut]);
+  useEffect(() => {
+    let active = true;
+    void previewInviteLink(scope, token).then(
+      result => { if (active) setPreview(result); },
+      error => { if (active) fail(error); },
+    );
+    return () => { active = false; };
+  }, [attempt, fail, scope, token]);
+  return <JoinProjectDialog preview={preview} busy={busy} error={error} onClose={onClose}
+    onRetry={() => { setError(null); setAttempt(value => value + 1); }}
+    onJoin={async () => {
+      setBusy(true);
+      try {
+        await updateInvitation({ scope, action: "joinLink", token });
+        onJoined();
+      } catch (error) {
+        fail(error);
+        setBusy(false);
+      }
+    }} />;
+}
+
 export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
   const isMobile = useIsMobile();
   const {
@@ -752,6 +799,8 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
   const [shareReview, setShareReview] = useState<ShareReviewResult | null>(null);
   const [shareLoading, setShareLoading] = useState(false);
   const [shareError, setShareError] = useState<string | null>(null);
+  const [autoAccept, setAutoAccept] = useState(false);
+  const [linkToken, setLinkToken] = useState("");
   const [invitationsOpen, setInvitationsOpen] = useState(false);
   const [invitations, setInvitations] = useState<ProjectInvitation[] | null>(null);
   const [invitationsLoading, setInvitationsLoading] = useState(false);
@@ -784,12 +833,25 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
     };
   }, []);
 
+  useEffect(() => {
+    function readLink() {
+      const token = new URLSearchParams(location.hash.slice(1)).get("projectInvite");
+      if (token === null) return;
+      history.replaceState(history.state, "", location.pathname + location.search);
+      setLinkToken(token || "invalid");
+    }
+    readLink();
+    window.addEventListener("hashchange", readLink);
+    return () => window.removeEventListener("hashchange", readLink);
+  }, []);
+
   const loadInvitations = useCallback(async () => {
     if (typeof navigator !== "undefined" && !navigator.onLine) return;
     setInvitationsLoading(true);
     setInvitationsError(null);
     try {
-      const items = await fetchInvitations(scope);
+      const { items, autoAccept } = await fetchInvitations(scope);
+      setAutoAccept(autoAccept);
       setInvitations(items);
     } catch (caught) {
       if (caught instanceof ShareApiError && caught.kind === "session") {
@@ -811,8 +873,9 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
     const refresh = () => {
       if (typeof navigator !== "undefined" && !navigator.onLine) return;
       void fetchInvitations(scope).then(
-        items => {
+        ({ items, autoAccept }) => {
           if (!active) return;
+          setAutoAccept(autoAccept);
           setInvitations(items);
           setInvitationsError(null);
         },
@@ -3267,13 +3330,45 @@ export function Workspace({ scope, onSignedOut, signOut }: WorkspaceProps) {
           onRetry={() => {
             if (sharingProject) void loadShareReview(sharingProject);
           }}
+          onCreateLink={async (role, confirmation) => {
+            const target = { ...scope, projectId: sharingProject.projectId, grantId: sharingProject.grantId };
+            try {
+              const link = await createInviteLink(target, role, confirmation);
+              retry();
+              return link;
+            } finally {
+              await loadShareReview(sharingProject);
+            }
+          }}
+          onRevokeLink={async id => {
+            const target = { ...scope, projectId: sharingProject.projectId, grantId: sharingProject.grantId };
+            try {
+              await updateInvitation({ scope: target, action: "revokeLink", id });
+            } finally {
+              await loadShareReview(sharingProject);
+            }
+          }}
           onInvite={handleInviteMember}
           onRemove={handleRemoveMember}
           onLeave={handleLeaveSharedProject}
         />
       )}
 
+      {linkToken && (
+        <ProjectLink key={linkToken} token={linkToken} scope={scope} onSignedOut={onSignedOut}
+          onClose={() => setLinkToken("")}
+          onJoined={() => {
+            setLinkToken("");
+            retry();
+            void loadInvitations();
+          }} />
+      )}
       <InvitationsDialog
+        autoAccept={autoAccept}
+        onAutoAccept={async enabled => {
+          await updateInvitation({ scope, action: "setAutoAccept", enabled });
+          setAutoAccept(enabled);
+        }}
         open={invitationsOpen}
         onOpenChange={setInvitationsOpen}
         online={online}

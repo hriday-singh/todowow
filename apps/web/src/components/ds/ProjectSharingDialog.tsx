@@ -9,6 +9,7 @@ import {
   Eye,
   Loader2,
   Lock,
+  Link2,
   Mail,
   Pencil,
   UserMinus,
@@ -26,6 +27,7 @@ import { ReactiveIcon } from "@/components/icons";
 import { Badge } from "@/components/reui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { EmptyState } from "./EmptyState";
@@ -71,6 +73,8 @@ export interface ProjectSharingDialogProps {
   loading?: boolean;
   error?: string | null;
   onRetry?: () => void;
+  onCreateLink: (role: ShareRole, confirmation: string) => Promise<{ id: string; url: string }>;
+  onRevokeLink: (id: string) => Promise<void>;
   onInvite: (input: { email: string; role: ShareRole; confirmation: string }) => Promise<void>;
   onRemove: (id: string) => Promise<void>;
   onLeave: () => Promise<void>;
@@ -84,6 +88,8 @@ interface OwnerSharingContentProps {
   loading: boolean;
   error: string | null;
   onRetry?: () => void;
+  onCreateLink: ProjectSharingDialogProps["onCreateLink"];
+  onRevokeLink: ProjectSharingDialogProps["onRevokeLink"];
   onInvite: ProjectSharingDialogProps["onInvite"];
   onRemove: ProjectSharingDialogProps["onRemove"];
 }
@@ -95,11 +101,16 @@ function OwnerSharingContent({
   loading,
   error,
   onRetry,
+  onCreateLink,
+  onRevokeLink,
   onInvite,
   onRemove,
 }: OwnerSharingContentProps) {
   const emailId = useId();
   const emailErrorId = useId();
+  const [byLink, setByLink] = useState(false);
+  const [created, setCreated] = useState<{ id: string; url: string } | null>(null);
+  const [copyStatus, setCopyStatus] = useState("");
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<ShareRole>("editor");
   const [emailError, setEmailError] = useState<string | null>(null);
@@ -110,10 +121,11 @@ function OwnerSharingContent({
   const [removingId, setRemovingId] = useState<string | null>(null);
   const [removeError, setRemoveError] = useState<string | null>(null);
 
+  const showingLink = byLink && created !== null && created.id === review?.inviteLink?.id;
   const editsConfirmed = Boolean(review && review.edits.length > 0 && confirmedHash === review.confirmation);
   const needsLinkConfirmation = Boolean(review && review.edits.length > 0);
   const isBlocked = Boolean(review && review.blockedItems.length > 0);
-  const actionsDisabled = !online || hasUnsyncedChanges || inviting || removingId !== null;
+  const actionsDisabled = !online || hasUnsyncedChanges || loading || inviting || removingId !== null;
 
   const validateEmail = (value: string): string | null => {
     const trimmed = value.trim();
@@ -126,16 +138,21 @@ function OwnerSharingContent({
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!review || actionsDisabled || isBlocked || (needsLinkConfirmation && !editsConfirmed)) {
+    if (showingLink || !review || actionsDisabled || isBlocked || (needsLinkConfirmation && !editsConfirmed)) {
       return;
     }
-    const validationError = validateEmail(email);
+    const validationError = byLink ? null : validateEmail(email);
     setEmailError(validationError);
     setSubmitError(null);
     if (validationError) return;
 
     setInviting(true);
     try {
+      if (byLink) {
+        setCopyStatus("");
+        setCreated(await onCreateLink(role, review.confirmation));
+        return;
+      }
       await onInvite({
         email: email.trim(),
         role,
@@ -473,6 +490,22 @@ function OwnerSharingContent({
               <span>Invite an existing account</span>
             </h3>
 
+            <div className="flex gap-1 rounded-lg bg-muted p-1" role="group" aria-label="Invitation method">
+              {[false, true].map(link => (
+                <Button type="button" key={String(link)} variant={link === byLink ? "outline" : "ghost"}
+                  className="min-h-11 flex-1 sm:min-h-9" aria-pressed={link === byLink} disabled={inviting}
+                  onClick={() => {
+                    if (byLink === link) return;
+                    setByLink(link);
+                    setRole(link ? "viewer" : "editor");
+                    setSubmitError(null);
+                  }}>
+                  {link && <ReactiveIcon icon={Link2} iconName="Link2" className="size-4" />}
+                  {link ? "Invite link" : "Email"}
+                </Button>
+              ))}
+            </div>
+
             {submitError && (
               <div
                 role="alert"
@@ -490,95 +523,146 @@ function OwnerSharingContent({
               </div>
             )}
 
-            <div className="space-y-1.5">
-              <label htmlFor={emailId} className="block text-sm font-medium text-foreground">
-                Email address
-              </label>
-              <Input
-                id={emailId}
-                type="email"
-                autoComplete="off"
-                value={email}
-                readOnly={inviting}
-                aria-invalid={Boolean(emailError) || undefined}
-                aria-describedby={emailError ? emailErrorId : undefined}
-                onBlur={() => {
-                  if (email.trim().length > 0) setEmailError(validateEmail(email));
-                }}
-                onChange={event => {
-                  setEmail(event.target.value);
-                  if (emailError) setEmailError(null);
-                  if (submitError) setSubmitError(null);
-                }}
-                placeholder="person@example.test"
-                className="min-h-11 bg-background"
-              />
-              {emailError && (
-                <p id={emailErrorId} role="alert" className="text-xs text-destructive">
-                  {emailError}
-                </p>
-              )}
-            </div>
-
-            <div className="space-y-1.5">
-              <span className="block text-sm font-medium text-foreground">Access level</span>
-              <div role="radiogroup" aria-label="Invitation access level" className="grid gap-2 sm:grid-cols-2">
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={role === "editor"}
-                  disabled={inviting}
-                  onClick={() => setRole("editor")}
-                  className={cn(
-                    "flex min-h-11 items-start gap-2.5 rounded-lg border px-3 py-2.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-50",
-                    role === "editor"
-                      ? "border-primary bg-accent text-accent-foreground"
-                      : "border-border bg-background text-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted",
-                  )}
-                >
-                  <Pencil className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-                  <span className="min-w-0">
-                    <span className="block text-sm font-medium">Editor</span>
-                    <span className="block text-xs text-muted-foreground">
-                      Edit tasks and images.
-                    </span>
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={role === "viewer"}
-                  disabled={inviting}
-                  onClick={() => setRole("viewer")}
-                  className={cn(
-                    "flex min-h-11 items-start gap-2.5 rounded-lg border px-3 py-2.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-50",
-                    role === "viewer"
-                      ? "border-primary bg-accent text-accent-foreground"
-                      : "border-border bg-background text-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted",
-                  )}
-                >
-                  <Eye className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-                  <span className="min-w-0">
-                    <span className="block text-sm font-medium">Viewer</span>
-                    <span className="block text-xs text-muted-foreground">
-                      Read tasks and download originals.
-                    </span>
-                  </span>
-                </button>
+            {byLink ? (
+              <div className="space-y-2 text-xs leading-relaxed text-muted-foreground">
+                <p>Anyone with a TodoWow account can use this link for seven days.</p>
+                {review.inviteLink && (
+                  <div className="space-y-2 border-y border-border py-3">
+                    <p className="font-medium text-foreground">
+                      {review.inviteLink.role === "viewer" ? "Viewer" : "Editor"} link expires {new Date(review.inviteLink.expiresAt).toLocaleString()}
+                    </p>
+                    {showingLink && (
+                      <>
+                        <Textarea readOnly aria-label="Project invitation link" value={created.url}
+                          spellCheck={false} onFocus={event => event.target.select()}
+                          className="resize-none break-all font-mono" />
+                        <Button type="button" className="min-h-11 w-full sm:w-auto"
+                          onClick={async () => {
+                            try {
+                              await navigator.clipboard.writeText(created.url);
+                              setCopyStatus("Link copied.");
+                            } catch {
+                              setCopyStatus("Select the link above and copy it manually.");
+                            }
+                          }}>Copy link</Button>
+                        <p role="status">{copyStatus || "Copy the link before closing this window."}</p>
+                      </>
+                    )}
+                    <p>{showingLink ? "Revoking the link keeps current members." : "Replacing or revoking the link keeps current members."}</p>
+                    <Button type="button" variant="outline" className="min-h-11 w-full text-destructive sm:w-auto"
+                      disabled={!online || inviting || loading || removingId !== null}
+                      onClick={async () => {
+                        if (!review.inviteLink) return;
+                        setRemovingId(review.inviteLink.id);
+                        setSubmitError(null);
+                        try {
+                          await onRevokeLink(review.inviteLink.id);
+                          setCreated(null);
+                        } catch (error) {
+                          setSubmitError(error instanceof Error ? error.message : "Could not revoke the link.");
+                        } finally {
+                          setRemovingId(null);
+                        }
+                      }}>Revoke link</Button>
+                  </div>
+                )}
               </div>
-            </div>
+            ) : (
+              <div className="space-y-1.5">
+                <label htmlFor={emailId} className="block text-sm font-medium text-foreground">
+                  Email address
+                </label>
+                <Input
+                  id={emailId}
+                  type="email"
+                  autoComplete="off"
+                  value={email}
+                  readOnly={inviting}
+                  aria-invalid={Boolean(emailError) || undefined}
+                  aria-describedby={emailError ? emailErrorId : undefined}
+                  onBlur={() => {
+                    if (email.trim().length > 0) setEmailError(validateEmail(email));
+                  }}
+                  onChange={event => {
+                    setEmail(event.target.value);
+                    if (emailError) setEmailError(null);
+                    if (submitError) setSubmitError(null);
+                  }}
+                  placeholder="person@example.test"
+                  className="min-h-11 bg-background"
+                />
+                {emailError && (
+                  <p id={emailErrorId} role="alert" className="text-xs text-destructive">
+                    {emailError}
+                  </p>
+                )}
+              </div>
+            )}
+            {!showingLink && (
+              <>
+                <div className="space-y-1.5">
+                  <span className="block text-sm font-medium text-foreground">Access level</span>
+                  <div role="radiogroup" aria-label="Invitation access level" className="grid gap-2 sm:grid-cols-2">
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={role === "editor"}
+                      disabled={inviting}
+                      onClick={() => setRole("editor")}
+                      className={cn(
+                        "flex min-h-11 items-start gap-2.5 rounded-lg border px-3 py-2.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-50",
+                        role === "editor"
+                          ? "border-primary bg-accent text-accent-foreground"
+                          : "border-border bg-background text-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted",
+                      )}
+                    >
+                      <Pencil className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                      <span className="min-w-0">
+                        <span className="block text-sm font-medium">Editor</span>
+                        <span className="block text-xs text-muted-foreground">
+                          Edit tasks and images.
+                        </span>
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={role === "viewer"}
+                      disabled={inviting}
+                      onClick={() => setRole("viewer")}
+                      className={cn(
+                        "flex min-h-11 items-start gap-2.5 rounded-lg border px-3 py-2.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-50",
+                        role === "viewer"
+                          ? "border-primary bg-accent text-accent-foreground"
+                          : "border-border bg-background text-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted",
+                      )}
+                    >
+                      <Eye className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                      <span className="min-w-0">
+                        <span className="block text-sm font-medium">Viewer</span>
+                        <span className="block text-xs text-muted-foreground">
+                          Read tasks and download originals.
+                        </span>
+                      </span>
+                    </button>
+                  </div>
+                </div>
 
-            <Button
-              type="submit"
-              disabled={!canSubmit}
-              aria-busy={inviting || undefined}
-              className="min-h-11 w-full sm:w-auto"
-            >
-              {inviting && (
-                <ReactiveIcon icon={Loader2} preset="spin-sync" syncing className="size-4" />
-              )}
-              <span>{inviting ? "Sending invitation" : "Send invitation"}</span>
-            </Button>
+                <Button
+                  type="submit"
+                  disabled={!canSubmit}
+                  aria-busy={inviting || undefined}
+                  className="min-h-11 w-full sm:w-auto"
+                >
+                  {inviting && (
+                    <ReactiveIcon icon={Loader2} preset="spin-sync" syncing className="size-4" />
+                  )}
+                  <span>{byLink
+                    ? inviting ? "Creating link" : review.inviteLink ? "Replace link" : "Create link"
+                    : inviting ? "Sending invitation" : "Send invitation"}</span>
+                </Button>
+              </>
+            )}
           </form>
 
           <section aria-label="People with access" className="space-y-2.5">
@@ -727,7 +811,7 @@ function OwnerSharingContent({
                       href={url}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex min-h-11 w-full items-start gap-2 rounded-lg border border-border bg-background px-3 py-2 text-xs leading-5 text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                      className="inline-flex min-h-11 w-full items-start gap-2 rounded-lg border border-border bg-background px-3 py-[11px] text-xs leading-5 text-foreground transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                     >
                       <ExternalLink className="my-[3px] size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                       <span className="min-w-0 flex-1 font-mono underline underline-offset-2 [overflow-wrap:anywhere]">
@@ -875,6 +959,8 @@ export function ProjectSharingDialog({
   loading = false,
   error = null,
   onRetry,
+  onCreateLink,
+  onRevokeLink,
   onInvite,
   onRemove,
   onLeave,
@@ -908,6 +994,8 @@ export function ProjectSharingDialog({
           loading={loading}
           error={error}
           onRetry={onRetry}
+          onCreateLink={onCreateLink}
+          onRevokeLink={onRevokeLink}
           onInvite={onInvite}
           onRemove={onRemove}
         />
@@ -931,6 +1019,8 @@ export interface InvitationsDialogProps {
   loading?: boolean;
   error?: string | null;
   onRetry?: () => void;
+  autoAccept: boolean;
+  onAutoAccept: (enabled: boolean) => Promise<void>;
   onRespond: (id: string, action: "accept" | "decline") => Promise<void>;
 }
 
@@ -943,6 +1033,8 @@ function InvitationsDialogBody({
   loading,
   error,
   onRetry,
+  autoAccept,
+  onAutoAccept,
   onRespond,
 }: Omit<InvitationsDialogProps, "open" | "onOpenChange">) {
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -1019,6 +1111,27 @@ function InvitationsDialogBody({
           </div>
         )}
 
+        {invitations !== null && (
+          <Button type="button" role="switch" aria-checked={autoAccept} variant="outline"
+            className="min-h-11 h-auto w-full justify-between gap-3 whitespace-normal py-2 text-left"
+            disabled={!online || busyId !== null || loading}
+            onClick={async () => {
+              setBusyId("preference");
+              setActionError(null);
+              try {
+                await onAutoAccept(!autoAccept);
+              } catch (error) {
+                setActionError(error instanceof Error ? error.message : "Could not save your preference.");
+              } finally {
+                setBusyId(null);
+              }
+            }}>
+            Auto-accept direct invites from teammates
+            <span aria-hidden className={cn("rounded-full px-2 py-1 text-xs", autoAccept ? "bg-primary text-primary-foreground" : "bg-muted")}>
+              {autoAccept ? "On" : "Off"}
+            </span>
+          </Button>
+        )}
         {actionError && (
           <p role="alert" className="text-xs text-destructive [overflow-wrap:anywhere]">
             {actionError}
@@ -1121,6 +1234,8 @@ export function InvitationsDialog({
   loading = false,
   error = null,
   onRetry,
+  autoAccept,
+  onAutoAccept,
   onRespond,
 }: InvitationsDialogProps) {
   return (
@@ -1149,8 +1264,52 @@ export function InvitationsDialog({
         loading={loading}
         error={error}
         onRetry={onRetry}
+        autoAccept={autoAccept}
+        onAutoAccept={onAutoAccept}
         onRespond={onRespond}
       />
+    </ResponsiveDialog>
+  );
+}
+
+export function JoinProjectDialog({ preview, error, busy, onJoin, onClose, onRetry }: {
+  preview: { name: string; role: ShareRole } | null;
+  error: string | null;
+  busy: boolean;
+  onJoin: () => void;
+  onClose: () => void;
+  onRetry?: () => void;
+}) {
+  return (
+    <ResponsiveDialog open onOpenChange={open => { if (!open) onClose(); }}
+      title="Project invitation" className="max-w-md" nonDismissible={busy}
+      footer={
+        <>
+          <Button variant="outline" className="min-h-11 w-full sm:w-auto" disabled={busy} onClick={onClose}>
+            {preview ? "Cancel" : "Close"}
+          </Button>
+          {preview && (
+            <Button className="min-h-11 w-full sm:w-auto" disabled={busy} onClick={onJoin}>
+              {busy ? "Joining" : "Join project"}
+            </Button>
+          )}
+        </>
+      }>
+      {error ? (
+        <EmptyState variant="sync-error" title="Could not open invitation" description={error}
+          actionLabel={onRetry ? "Try again" : undefined} onAction={onRetry} />
+      ) : preview ? (
+        <div className="space-y-2">
+          <h3 className="text-base font-semibold [overflow-wrap:anywhere]">{preview.name}</h3>
+          <p className="text-sm leading-relaxed text-muted-foreground">
+            {preview.role === "viewer"
+              ? "As a Viewer, you can read tasks and download original images."
+              : "As an Editor, you can edit tasks and sections, upload images and download originals."}
+          </p>
+        </div>
+      ) : (
+        <div role="status" aria-label="Checking invitation"><Skeleton className="h-20 rounded-lg" /></div>
+      )}
     </ResponsiveDialog>
   );
 }

@@ -1,6 +1,6 @@
 # Local website setup
 
-Use Node 24 and pnpm. Work from apps/web. No migration runs on startup. The owner applies [001](../apps/web/migrations/001-private-inbox.sql), [002](../apps/web/migrations/002-auth.sql), [003](../apps/web/migrations/003-private-links.sql), [004](../apps/web/migrations/004-projects.sql), [005](../apps/web/migrations/005-workspace.sql), [006](../apps/web/migrations/006-scheduling.sql), [007](../apps/web/migrations/007-views-and-subtasks.sql), [008](../apps/web/migrations/008-table-and-focus.sql), [009](../apps/web/migrations/009-attachments.sql), and [010](../apps/web/migrations/010-project-sharing.sql) in order to a local SQLite file outside the checkout. Use a fresh disposable database for development. Never put an account database in a public directory.
+Use Node 24 and pnpm. Work from apps/web. No migration runs on startup. The owner applies [001](../apps/web/migrations/001-private-inbox.sql), [002](../apps/web/migrations/002-auth.sql), [003](../apps/web/migrations/003-private-links.sql), [004](../apps/web/migrations/004-projects.sql), [005](../apps/web/migrations/005-workspace.sql), [006](../apps/web/migrations/006-scheduling.sql), [007](../apps/web/migrations/007-views-and-subtasks.sql), [008](../apps/web/migrations/008-table-and-focus.sql), [009](../apps/web/migrations/009-attachments.sql), [010](../apps/web/migrations/010-project-sharing.sql), and [011](../apps/web/migrations/011-invitation-links.sql) in order to a local SQLite file outside the checkout. Use a fresh disposable database for development. Never put an account database in a public directory.
 
 Copy [.env.example](../apps/web/.env.example) to .env.local. Set the absolute database path, the exact site origin without a trailing slash and a unique random secret. Use HTTPS outside loopback. Run `pnpm dev` locally. The showcase remains at /design-system.
 
@@ -25,6 +25,14 @@ Authentication uses a fixed Better Auth session lifetime. Sign-out revokes the s
 Migration 010 adds Viewer and Editor grant roles, pending project invitations, and owner-only private links extracted from project and section descriptions. Open a personal or owned restricted project and select **Share** while online and synced. TodoWow checks project descriptions, section descriptions, and open task titles and descriptions for links. If an item contains a link that cannot be separated automatically or exceeds shared limits, edit that item before sending an invitation. If existing links can be moved, review the proposed shared text and confirm moving those links to your private links. Existing nested personal sub-projects stay private at the top level when the first invitation is sent. TodoWow warns when existing images are present because both Viewers and Editors can download original files containing location and camera details.
 
 Invite an existing TodoWow account by email address and choose **Editor** or **Viewer** access. Recipients open **Invitations** in navigation to accept or decline manually. Viewers can read tasks, start private focus sessions, and download original images, without editing tasks or uploading or removing images. Collaborators open **Project access** to view their role or leave the project. Owners remove active members or cancel pending invitations from **Share**. Leaving or losing access clears local cached project data, unsent changes, queued images, and links to private focus sessions on reconnect.
+
+### Invitation links
+
+Open **Share**, select **Invite link**, check the audience and choose Viewer (the default) or Editor. Complete the same private URL review as for email. **Create link** makes the project restricted, even before anyone joins. Copy the link before closing. Only the digest is saved, so reopen **Invite link** and choose **Replace link** if you need a new copy. Anyone with a TodoWow account and the link can join for seven days. Keep it private. Opening it prompts for sign-in if needed, then shows the project name and role. Only **Join project** adds the project.
+
+**Revoke link** and **Replace link** invalidate the previous link immediately. Neither removes people who joined. Remove them separately. A collaborator who leaves or loses access cannot reuse that link.
+
+In **Invitations**, automatic acceptance starts off. Turning it on applies to future direct invitations from people who currently share a team with you. Project links always require confirmation. Managing teams in the app follows in W02c.
 
 ## Restricted projects
 

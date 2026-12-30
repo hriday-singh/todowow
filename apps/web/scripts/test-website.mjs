@@ -130,6 +130,98 @@ async function editTitleViaPanel(page, before, after) {
   await button(page, "Edit " + after).waitFor();
 }
 
+async function checkInviteLinks(owner) {
+  const recipient = await client(390);
+  const signedOut = await client(1440);
+  try {
+    await enroll(recipient, "link@example.test");
+    await owner.reload();
+    await synced(owner);
+    await button(owner, "Add project").click();
+    await owner.getByLabel("Project name", { exact: true }).fill("Link review");
+    await button(owner, "Create project").click();
+    await owner.getByRole("heading", { name: "Link review", exact: true }).waitFor();
+    await synced(owner);
+    await owner.setViewportSize({ width: 390, height: 844 });
+    await button(owner, "Share").click();
+    const share = owner.getByRole("dialog", { name: "Share project" });
+    await button(share, "Invite link").click();
+    assert.equal(await share.getByRole("radio", { name: /Viewer/ }).getAttribute("aria-checked"), "true");
+    await button(share, "Create link").click();
+    const field = share.getByLabel("Project invitation link");
+    await field.waitFor();
+    assert.ok(await field.evaluate(el => el.scrollWidth <= el.clientWidth));
+    const first = await field.inputValue();
+    assert.ok(first.startsWith(origin + "/#projectInvite="));
+    // Keep the synthetic invitation off the system clipboard.
+    await owner.evaluate(() => {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { writeText: async value => { window.copiedInvitation = value; } },
+      });
+    });
+    await button(share, "Copy link").click();
+    await share.getByText("Link copied.").waitFor();
+    assert.ok(await owner.evaluate(url => window.copiedInvitation === url, first));
+    await owner.evaluate(() => {
+      delete window.copiedInvitation;
+      delete navigator.clipboard;
+    });
+    await fits(owner);
+    await recipient.goto(first);
+    const join = recipient.getByRole("dialog", { name: "Project invitation", exact: true });
+    await join.getByText(/As a Viewer/).waitFor();
+    await fits(recipient);
+    assert.equal(new URL(recipient.url()).hash, "");
+    await button(join, "Cancel").click();
+    await join.waitFor({ state: "hidden" });
+    await button(share, "Close").last().click();
+    await share.waitFor({ state: "hidden" });
+    await owner.setViewportSize({ width: 1440, height: 844 });
+    await synced(owner);
+    await button(owner, "Share").click();
+    await button(share, "Invite link").click();
+    await share.getByRole("radio", { name: /Editor/ }).click();
+    await button(share, "Replace link").click();
+    await field.waitFor();
+    const second = await field.inputValue();
+    assert.ok(second !== first);
+    await recipient.goto(first);
+    await join.getByText("Could not open invitation").waitFor();
+    await button(join, "Close").last().click();
+    await join.waitFor({ state: "hidden" });
+    await recipient.goto(second);
+    await join.getByText(/As an Editor/).waitFor();
+    await button(join, "Join project").click();
+    await join.waitFor({ state: "hidden" });
+    await selectProject(recipient, "Link review");
+    const nav = await navRoot(recipient);
+    await nav.getByRole("button", { name: /Invitations/ }).click();
+    const pref = recipient.getByRole("switch", { name: /Auto-accept/ });
+    await pref.click();
+    await recipient.getByRole("switch", { checked: true, name: /Auto-accept/ }).waitFor();
+    await signedOut.goto(second);
+    await submit(signedOut, "viewer@example.test", "Sign in");
+    const desktopJoin = signedOut.getByRole("dialog", { name: "Project invitation", exact: true });
+    await desktopJoin.getByText(/As an Editor/).waitFor();
+    await button(share, "Revoke link").click();
+    await button(share, "Create link").waitFor();
+    await button(desktopJoin, "Join project").click();
+    await desktopJoin.getByText("Could not open invitation").waitFor();
+    await fits(signedOut);
+    await recipient.reload();
+    await synced(recipient);
+    await selectProject(recipient, "Link review");
+    await (await navRoot(recipient)).getByRole("button", { name: /Invitations/ }).click();
+    await recipient.getByRole("switch", { checked: true, name: /Auto-accept/ }).waitFor();
+    await button(share, "Close").last().click();
+    console.log("PASS reusable invitation links, explicit join, sign-in, rotation, revocation and preference persistence");
+  } finally {
+    await recipient.context().close();
+    await signedOut.context().close();
+  }
+}
+
 async function checkProjectSharing(owner) {
   const viewer = await client(390);
   const editor = await client(1440);
@@ -1716,7 +1808,7 @@ async function checkTableAndFocus(owner, member) {
 }
 
 try {
-  for (const migration of ["001-private-inbox", "002-auth", "003-private-links", "004-projects", "005-workspace", "006-scheduling", "007-views-and-subtasks", "008-table-and-focus", "009-attachments", "010-project-sharing"]) {
+  for (const migration of ["001-private-inbox", "002-auth", "003-private-links", "004-projects", "005-workspace", "006-scheduling", "007-views-and-subtasks", "008-table-and-focus", "009-attachments", "010-project-sharing", "011-invitation-links"]) {
     db.exec(readFileSync("migrations/" + migration + ".sql", "utf8"));
   }
   server = spawn(
@@ -1832,6 +1924,7 @@ try {
   await checkTableAndFocus(desktop, phone);
   await checkAttachments(desktop, phone);
   await checkProjectSharing(desktop);
+  await checkInviteLinks(desktop);
   assert.deepEqual(errors, []);
 } finally {
   await browser?.close();

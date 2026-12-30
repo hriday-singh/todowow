@@ -344,6 +344,9 @@ paths:
                 - { $ref: '#/components/schemas/SharingRespondRequest' }
                 - { $ref: '#/components/schemas/SharingReviewRequest' }
                 - { $ref: '#/components/schemas/SharingInviteRequest' }
+                - { $ref: '#/components/schemas/CreateLinkRequest' }
+                - { $ref: '#/components/schemas/UseLinkRequest' }
+                - { $ref: '#/components/schemas/AutoAcceptRequest' }
                 - { $ref: '#/components/schemas/SharingRemoveRequest' }
                 - { $ref: '#/components/schemas/SharingLeaveRequest' }
       responses:
@@ -356,6 +359,16 @@ paths:
                   - { $ref: '#/components/schemas/SharingInvitationsResponse' }
                   - { $ref: '#/components/schemas/SharingReviewResponse' }
                   - { $ref: '#/components/schemas/SharingOkResponse' }
+                  - type: object
+                    required: [id, token]
+                    properties:
+                      id: { type: string, format: uuid }
+                      token: { type: string, pattern: '^[a-f0-9]{64}$' }
+                  - type: object
+                    required: [name, role]
+                    properties:
+                      name: { type: string }
+                      role: { $ref: '#/components/schemas/ShareRole' }
         '403':
           description: Revoked grant (error revoked) or non-owner write attempt (error forbidden)
           content:
@@ -843,13 +856,41 @@ components:
         email: { type: string, format: email, maxLength: 254 }
         role: { $ref: '#/components/schemas/ShareRole' }
         confirmation: { type: string, pattern: '^[a-f0-9]{64}$' }
+    CreateLinkRequest:
+      description: Replace the previous project link with a seven-day link. The token is returned only once.
+      type: object
+      additionalProperties: false
+      required: [scope, action, role, confirmation]
+      properties:
+        scope: { $ref: '#/components/schemas/ProjectScope' }
+        action: { const: createLink }
+        role: { $ref: '#/components/schemas/ShareRole' }
+        confirmation: { type: string, pattern: '^[a-f0-9]{64}$' }
+    UseLinkRequest:
+      description: Preview returns only the name and role. Join requires explicit confirmation and a current link.
+      type: object
+      additionalProperties: false
+      required: [scope, action, token]
+      properties:
+        scope: { $ref: '#/components/schemas/Scope' }
+        action: { enum: [previewLink, joinLink] }
+        token: { type: string, pattern: '^[a-f0-9]{64}$' }
+    AutoAcceptRequest:
+      description: Opt into future direct project invitations from current teammates. Links always require confirmation.
+      type: object
+      additionalProperties: false
+      required: [scope, action, enabled]
+      properties:
+        scope: { $ref: '#/components/schemas/Scope' }
+        action: { const: setAutoAccept }
+        enabled: { type: boolean }
     SharingRemoveRequest:
       type: object
       additionalProperties: false
       required: [scope, action, id]
       properties:
         scope: { $ref: '#/components/schemas/ProjectScope' }
-        action: { const: remove }
+        action: { enum: [remove, revokeLink] }
         id: { type: string, format: uuid }
     SharingLeaveRequest:
       type: object
@@ -865,8 +906,9 @@ components:
         ok: { const: true }
     SharingInvitationsResponse:
       type: object
-      required: [items, more]
+      required: [items, more, autoAccept]
       properties:
+        autoAccept: { type: boolean }
         items:
           type: array
           maxItems: 50
@@ -881,8 +923,15 @@ components:
         more: { type: boolean }
     SharingReviewResponse:
       type: object
-      required: [confirmation, images, blocked, blockedItems, detachedSubprojects, people, edits, links, more]
+      required: [confirmation, inviteLink, images, blocked, blockedItems, detachedSubprojects, people, edits, links, more]
       properties:
+        inviteLink:
+          type: [object, 'null']
+          required: [id, role, expiresAt]
+          properties:
+            id: { type: string, format: uuid }
+            role: { $ref: '#/components/schemas/ShareRole' }
+            expiresAt: { type: string, format: date-time }
         confirmation: { type: string, pattern: '^[a-f0-9]{64}$' }
         images: { type: integer, minimum: 0 }
         blocked: { type: string }

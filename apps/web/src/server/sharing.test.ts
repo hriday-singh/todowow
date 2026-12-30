@@ -24,7 +24,7 @@ const MIGRATIONS = [
   "007-views-and-subtasks",
   "008-table-and-focus",
   "009-attachments",
-  "010-project-sharing",
+  "010-project-sharing", "011-invitation-links",
 ];
 
 function post(path: string, body: unknown, cookie = "", source = ORIGIN) {
@@ -551,3 +551,84 @@ it("paginates more than 50 invitations and review rows cleanly", async () => {
     rmSync(dir, { recursive: true, force: true });
   }
 }, 30000);
+
+it("requires current seven-day links, preserves existing grants and excludes removed accounts", async () => {
+  const { dir, service, createSession } = await setupEnv();
+  try {
+    const { db } = service;
+    const owner = await createSession("owner@example.test", "StrongPass!123");
+    const a = await createSession("a@example.test", "StrongPass!456");
+    const b = await createSession("b@example.test", "StrongPass!789");
+    const projectId = randomUUID();
+    const scope = { ...owner.scope, projectId, grantId: randomUUID() };
+    db.prepare("INSERT INTO projects (id, name, owner_id, kind, description) VALUES (?, 'Launch', ?, 'personal', ?)")
+      .run(projectId, owner.userId, "Reference https://example.test/private");
+    db.prepare("INSERT INTO project_grants(project_id, user_id, grant_id) VALUES (?, ?, ?)")
+      .run(projectId, owner.userId, scope.grantId);
+    const call = (user: typeof owner, action: string, args = {}) =>
+      workspaceRequest(service, post("workspace/sharing", { scope: user.scope, action, ...args }, user.cookie));
+    const review = async () => (await call(owner, "review", { scope })).json();
+    const create = async () => (await call(owner, "createLink", {
+      scope, role: "viewer", confirmation: (await review()).confirmation,
+    })).json();
+    const grant = (id: string) => db.prepare("SELECT grant_id, role FROM project_grants WHERE project_id=? AND user_id=?")
+      .get(projectId, id);
+    const initial = await review();
+    expect(initial.edits).toHaveLength(1);
+    const first = await create();
+    expect(first.token).toMatch(/^[0-9a-f]{64}$/);
+    const current = await review();
+    expect(current.edits).toHaveLength(0);
+    expect(JSON.stringify(current)).not.toContain(first.token);
+    expect(Date.parse(current.inviteLink.expiresAt) - Date.now()).toBeCloseTo(604800000, -4);
+    expect(db.prepare("SELECT digest FROM project_invite_links").get()?.digest).not.toBe(first.token);
+    expect((await call(owner, "createLink", { scope, role: "editor", confirmation: initial.confirmation })).status).toBe(409);
+    const token = { token: first.token };
+    expect((await call({ ...a, cookie: "" }, "previewLink", token)).status).toBe(401);
+    expect((await call(a, "previewLink", { token: "x" })).status).toBe(400);
+    expect(await (await call(a, "previewLink", token)).json()).toEqual({ name: "Launch", role: "viewer" });
+    expect(grant(a.userId)).toBeUndefined();
+    expect((await call(a, "joinLink", { ...token, role: "editor" })).status).toBe(400);
+    expect((await call(a, "joinLink", token)).status).toBe(200);
+    expect((await call(b, "joinLink", token)).status).toBe(200);
+    expect(grant(a.userId)?.role).toBe("viewer");
+    const aScope = { ...a.scope, projectId, grantId: grant(a.userId)?.grant_id };
+    expect((await call(a, "revokeLink", { scope: aScope, id: first.id })).status).toBe(403);
+    expect((await call(owner, "remove", { scope, id: aScope.grantId })).status).toBe(200);
+    expect((await call(a, "joinLink", token)).status).toBe(409);
+    const second = await create();
+    expect((await call(a, "previewLink", token)).status).toBe(409);
+    expect((await call(owner, "revokeLink", { scope, id: first.id })).status).toBe(409);
+    expect((await call(a, "previewLink", { token: second.token })).status).toBe(200);
+    db.exec("UPDATE project_invite_links SET expires_at = unixepoch()");
+    expect((await call(a, "joinLink", { token: second.token })).status).toBe(409);
+    const third = await create();
+    expect((await call(owner, "revokeLink", { scope, id: third.id })).status).toBe(200);
+    expect((await call(a, "joinLink", { token: third.token })).status).toBe(409);
+    expect(grant(b.userId)?.role).toBe("viewer");
+
+    const invite = async () => call(owner, "invite", {
+      scope, email: "a@example.test", role: "editor", confirmation: (await review()).confirmation,
+    });
+    expect((await (await call(a, "invitations")).json()).autoAccept).toBe(false);
+    expect((await call(a, "setAutoAccept", { enabled: true })).status).toBe(200);
+    expect((await invite()).status).toBe(200);
+    expect(grant(a.userId)).toBeUndefined();
+    const pending = await (await call(a, "invitations")).json();
+    expect(pending.autoAccept).toBe(true);
+    expect((await call(a, "decline", { id: pending.items[0].id })).status).toBe(200);
+    db.exec("INSERT INTO teams VALUES ('studio', 'Studio')");
+    db.prepare("INSERT INTO team_members VALUES ('studio', ?, 'admin'), ('studio', ?, 'member')")
+      .run(owner.userId, a.userId);
+    expect((await invite()).status).toBe(200);
+    expect(grant(a.userId)?.role).toBe("editor");
+    expect(grant(a.userId)?.grant_id).not.toBe(aScope.grantId);
+    expect((await call(owner, "remove", { scope, id: grant(a.userId)?.grant_id })).status).toBe(200);
+    expect((await call(a, "setAutoAccept", { enabled: false })).status).toBe(200);
+    expect((await invite()).status).toBe(200);
+    expect(grant(a.userId)).toBeUndefined();
+  } finally {
+    service.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

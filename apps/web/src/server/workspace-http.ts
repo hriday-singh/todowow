@@ -1,7 +1,7 @@
 import type { InboxScope, ProjectScope } from "@todowow/shared";
 import { actor } from "./auth";
 import { allowed, json, reply } from "./http";
-import { shareProject } from "./sharing";
+import { isSharingRead, shareProject } from "./sharing";
 import type { Service } from "./service";
 import {
   applyWorkspaceOperation,
@@ -75,7 +75,7 @@ export async function workspaceRequest(service: Service, request: Request) {
   try {
     if (path === "/api/workspace/sharing") {
       const scope = parseProjectScope(rawScope) ?? parseAccountScope(rawScope);
-      const isRead = body.action === "invitations" || body.action === "review";
+      const isRead = isSharingRead(body.action);
       if (!scope || !allowed(service, isRead ? "sharing-read" : "sharing", isRead ? 600 : 120)) {
         return reply(scope ? 429 : 400);
       }

@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
   extractUrlsFromText,
@@ -234,6 +234,15 @@ function review(
   const detachedSubprojects = kind === "personal" ? Number(detachedRow?.count ?? 0) : 0;
 
   const blocked = blockedItems[0]?.label ?? "";
+  const row = db.prepare(`
+    SELECT id, role, expires_at FROM project_invite_links
+    WHERE project_id = ? AND expires_at > unixepoch()
+  `).get(projectId);
+  const inviteLink = row ? {
+    id: String(row.id),
+    role: String(row.role),
+    expiresAt: new Date(Number(row.expires_at) * 1000).toISOString(),
+  } : null;
   const confirmation = createHash("sha256")
     .update(
       JSON.stringify([
@@ -245,6 +254,7 @@ function review(
         blockedItems,
         images.map(row => String(row.id)),
         people,
+        inviteLink,
         detachedSubprojects,
       ]),
     )
@@ -254,6 +264,7 @@ function review(
     edits,
     blocked,
     blockedItems,
+    inviteLink,
     images: images.length,
     people,
     detachedSubprojects,
@@ -315,6 +326,36 @@ function execute(
   if (typeof action !== "string") throw new Error("Invalid");
 
   if (!("projectId" in scope)) {
+    if (action === "setAutoAccept") {
+      if (!hasExactKeys(body, ["scope", "action", "enabled"]) || typeof body.enabled !== "boolean") {
+        throw new Error("Invalid");
+      }
+      db.prepare(body.enabled
+        ? "INSERT OR IGNORE INTO auto_accept_teammates(user_id) VALUES (?)"
+        : "DELETE FROM auto_accept_teammates WHERE user_id = ?").run(actor);
+      return { ok: true };
+    }
+
+    if (action === "previewLink" || action === "joinLink") {
+      if (!hasExactKeys(body, ["scope", "action", "token"]) ||
+          typeof body.token !== "string" || !HEX_64.test(body.token)) throw new Error("Invalid");
+      const link = db.prepare(`
+        SELECT l.project_id, l.role, p.name FROM project_invite_links l
+        JOIN projects p ON p.id = l.project_id
+        WHERE l.digest = ? AND l.expires_at > unixepoch() AND p.kind = 'restricted'
+          AND p.archived = 0 AND p.owner_id <> ?
+          AND NOT EXISTS (SELECT 1 FROM project_grants WHERE project_id = p.id AND user_id = ?)
+          AND NOT EXISTS (SELECT 1 FROM excluded_link_users WHERE link_id = l.id AND user_id = ?)
+      `).get(createHash("sha256").update(body.token).digest("hex"), actor, actor, actor);
+      if (!link) throw new Error("Conflict");
+      if (action === "previewLink") return { name: String(link.name), role: String(link.role) };
+      db.prepare("INSERT INTO project_grants(project_id, user_id, grant_id, role) VALUES (?, ?, ?, ?)")
+        .run(link.project_id, actor, randomUUID(), link.role);
+      db.prepare("DELETE FROM project_invitations WHERE project_id = ? AND recipient = ?")
+        .run(link.project_id, actor);
+      return { ok: true };
+    }
+
     if (action === "invitations") {
       if (!hasOnlyKeys(body, ["scope", "action", "offset"])) throw new Error("Invalid");
       const offset = parseOffset(body);
@@ -328,6 +369,7 @@ function execute(
         LIMIT 51 OFFSET ?
       `).all(actor, offset);
       return {
+        autoAccept: Boolean(db.prepare("SELECT 1 FROM auto_accept_teammates WHERE user_id = ?").get(actor)),
         items: rows.slice(0, PAGE_SIZE).map(row => ({
           id: String(row.id),
           role: (row.role === "viewer" ? "viewer" : "editor") as ShareRole,
@@ -385,6 +427,13 @@ function execute(
     throw new Error("Invalid");
   }
 
+  if (action === "revokeLink") {
+    if (!hasExactKeys(body, ["scope", "action", "id"]) || !isUuidV4(body.id)) throw new Error("Invalid");
+    if (!db.prepare("DELETE FROM project_invite_links WHERE id = ? AND project_id = ?")
+      .run(body.id, projectId).changes) throw new Error("Conflict");
+    return { ok: true };
+  }
+
   if (action === "remove") {
     if (!hasExactKeys(body, ["scope", "action", "id"]) || !isUuidV4(body.id)) {
       throw new Error("Invalid");
@@ -418,6 +467,7 @@ function execute(
     const editsPage = page(result.edits);
     const blockedPage = page(result.blockedItems);
     return {
+      inviteLink: result.inviteLink,
       confirmation: result.confirmation,
       images: result.images,
       blocked: result.blocked,
@@ -430,11 +480,10 @@ function execute(
     };
   }
 
-  if (action === "invite") {
-    if (!hasExactKeys(body, ["scope", "action", "email", "role", "confirmation"])) {
-      throw new Error("Invalid");
-    }
-    const email = parseEmail(body.email);
+  if (action === "invite" || action === "createLink") {
+    const keys = ["scope", "action", "role", "confirmation"];
+    if (action === "invite") keys.push("email");
+    if (!hasExactKeys(body, keys)) throw new Error("Invalid");
     const role = body.role;
     const confirmation = body.confirmation;
     if ((role !== "viewer" && role !== "editor") || typeof confirmation !== "string" || !HEX_64.test(confirmation)) {
@@ -443,14 +492,6 @@ function execute(
     const result = review(db, scope, name, description, kind, version);
     if (result.blocked || result.confirmation !== confirmation) {
       throw new Error("Conflict");
-    }
-    const user = db.prepare('SELECT id FROM "user" WHERE email = ? COLLATE NOCASE').get(email);
-    if (
-      !user ||
-      String(user.id) === actor ||
-      result.people.some(row => row.email.toLowerCase() === email.toLowerCase())
-    ) {
-      throw new Error("UnavailableRecipient");
     }
     privatize(db, scope, result.edits);
     if (kind === "personal") {
@@ -461,13 +502,42 @@ function execute(
         "UPDATE projects SET kind = 'restricted', parent_id = NULL, version = version + 1 WHERE id = ? AND kind = 'personal'",
       ).run(projectId);
     }
-    db.prepare(
-      "INSERT INTO project_invitations (id, project_id, recipient, role) VALUES (?, ?, ?, ?)",
-    ).run(randomUUID(), projectId, String(user.id), role);
+    if (action === "createLink") {
+      const token = randomBytes(32).toString("hex");
+      const id = randomUUID();
+      db.prepare("DELETE FROM project_invite_links WHERE project_id = ?").run(projectId);
+      db.prepare(`
+        INSERT INTO project_invite_links(id, project_id, digest, role, expires_at)
+        VALUES (?, ?, ?, ?, unixepoch() + 604800)
+      `).run(id, projectId, createHash("sha256").update(token).digest("hex"), role);
+      return { id, token };
+    }
+    const email = parseEmail(body.email);
+    const user = db.prepare('SELECT id FROM "user" WHERE email = ? COLLATE NOCASE').get(email);
+    if (!user || user.id === actor || result.people.some(row => row.email.toLowerCase() === email.toLowerCase())) {
+      throw new Error("UnavailableRecipient");
+    }
+    const autoAccept = db.prepare(`
+      SELECT 1 FROM auto_accept_teammates a
+      JOIN team_members recipient ON recipient.user_id = a.user_id
+      JOIN team_members sender ON sender.team_id = recipient.team_id
+      WHERE a.user_id = ? AND sender.user_id = ?
+    `).get(user.id, actor);
+    if (autoAccept) {
+      db.prepare("INSERT INTO project_grants(project_id, user_id, grant_id, role) VALUES (?, ?, ?, ?)")
+        .run(projectId, user.id, randomUUID(), role);
+    } else {
+      db.prepare("INSERT INTO project_invitations (id, project_id, recipient, role) VALUES (?, ?, ?, ?)")
+        .run(randomUUID(), projectId, user.id, role);
+    }
     return { ok: true };
   }
 
   throw new Error("Invalid");
+}
+
+export function isSharingRead(action: unknown) {
+  return action === "review" || action === "invitations" || action === "previewLink";
 }
 
 export function shareProject(
@@ -476,7 +546,7 @@ export function shareProject(
   scope: InboxScope | ProjectScope,
   body: Record<string, unknown>,
 ) {
-  db.exec(body.action === "review" || body.action === "invitations" ? "BEGIN" : "BEGIN IMMEDIATE");
+  db.exec(isSharingRead(body.action) ? "BEGIN" : "BEGIN IMMEDIATE");
   try {
     checkInboxScope(db, actor, scope);
     const result = execute(db, actor, scope, body);

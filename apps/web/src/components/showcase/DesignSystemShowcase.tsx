@@ -42,6 +42,7 @@ import {
   EmptyState,
   FocusTimerStrip,
   InvitationsDialog,
+  JoinProjectDialog,
   ProjectDialog,
   ProjectSharingDialog,
   ProjectTree,
@@ -69,6 +70,7 @@ import {
   type AttachmentControls,
   type AttachmentItem,
 } from "@/lib/attachment-types";
+import { Button } from "@/components/ui/button";
 import type { ProjectInvitation, ShareReviewResult } from "@/lib/sharing";
 import { Badge } from "@/components/reui/badge";
 import { cn } from "@/lib/utils";
@@ -394,8 +396,10 @@ export function DesignSystemShowcase() {
   const [attachmentExtraLoaded, setAttachmentExtraLoaded] = useState(false);
   // Section 11: ProjectSharingDialog and InvitationsDialog synthetic preview state
   const [sharingPreview, setSharingPreview] = useState<
-    "owner" | "owner-blocked" | "collaborator" | "invitations" | "invitations-empty" | null
+    "owner" | "owner-blocked" | "collaborator" | "invitations" | "invitations-empty" | "join" | null
   >(null);
+  const [sampleLink, setSampleLink] = useState<ShareReviewResult["inviteLink"]>(null);
+  const [sampleAutoAccept, setSampleAutoAccept] = useState(false);
   const [section11Status, setSection11Status] = useState<string | null>(null);
   const [attachmentFilesById] = useState<Map<string, Blob>>(() => new Map());
   const [attachmentItems, setAttachmentItems] = useState<AttachmentItem[]>(() => [
@@ -1822,8 +1826,19 @@ export function DesignSystemShowcase() {
               >
                 Empty invitations
               </button>
+              <Button variant="outline" className="min-h-11" onClick={() => setSharingPreview("join")}>
+                Open invitation link
+              </Button>
             </div>
 
+            {sharingPreview === "join" && (
+              <JoinProjectDialog preview={{ name: "Synthetic Launch Plan", role: "viewer" }}
+                busy={false} error={null} onClose={() => setSharingPreview(null)}
+                onJoin={() => {
+                  setSection11Status("Joined Synthetic Launch Plan as Viewer.");
+                  setSharingPreview(null);
+                }} />
+            )}
             {section11Status && (
               <p className="text-xs text-muted-foreground" role="status">
                 {section11Status}
@@ -1858,6 +1873,7 @@ export function DesignSystemShowcase() {
                   sharingPreview === "collaborator"
                     ? null
                     : ({
+                        inviteLink: sampleLink,
                         confirmation: "0".repeat(64),
                         images: 2,
                         blocked: sharingPreview === "owner-blocked" ? "Draft vendor note" : "",
@@ -1903,6 +1919,12 @@ export function DesignSystemShowcase() {
                         links: ["https://example.test/project-doc"],
                       } satisfies ShareReviewResult)
                 }
+                onCreateLink={async role => {
+                  const id = crypto.randomUUID();
+                  setSampleLink({ id, role, expiresAt: new Date(Date.now() + 604800000).toISOString() });
+                  return { id, url: "https://example.test/#projectInvite=" + id };
+                }}
+                onRevokeLink={async () => setSampleLink(null)}
                 onInvite={async ({ email, role }) => {
                   setSection11Status(`Invited ${email} as ${role} (synthetic preview).`);
                 }}
@@ -1941,6 +1963,8 @@ export function DesignSystemShowcase() {
                         },
                       ] satisfies ProjectInvitation[])
                 }
+                autoAccept={sampleAutoAccept}
+                onAutoAccept={async enabled => setSampleAutoAccept(enabled)}
                 onRespond={async (id, action) => {
                   setSection11Status(`Marked invitation ${id} as ${action} (synthetic preview).`);
                 }}

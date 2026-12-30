@@ -27,6 +27,7 @@ const VIEWER_PROJECT: WorkspaceProjectGrant = {
 };
 
 const BASE_REVIEW: ShareReviewResult = {
+  inviteLink: null,
   confirmation: "a".repeat(64),
   images: 0,
   blocked: "",
@@ -54,6 +55,8 @@ describe("ProjectSharingDialog", () => {
         online
         review={null}
         loading
+        onCreateLink={vi.fn()}
+        onRevokeLink={vi.fn()}
         onInvite={onInvite}
         onRemove={onRemove}
         onLeave={onLeave}
@@ -71,6 +74,8 @@ describe("ProjectSharingDialog", () => {
         review={null}
         error="Temporary failure."
         onRetry={onRetry}
+        onCreateLink={vi.fn()}
+        onRevokeLink={vi.fn()}
         onInvite={onInvite}
         onRemove={onRemove}
         onLeave={onLeave}
@@ -87,6 +92,8 @@ describe("ProjectSharingDialog", () => {
         isOwner
         online
         review={BASE_REVIEW}
+        onCreateLink={vi.fn()}
+        onRevokeLink={vi.fn()}
         onInvite={onInvite}
         onRemove={onRemove}
         onLeave={onLeave}
@@ -139,6 +146,8 @@ describe("ProjectSharingDialog", () => {
         isOwner
         online
         review={reviewWithLinks}
+        onCreateLink={vi.fn()}
+        onRevokeLink={vi.fn()}
         onInvite={onInvite}
         onRemove={vi.fn()}
         onLeave={vi.fn()}
@@ -174,6 +183,8 @@ describe("ProjectSharingDialog", () => {
             },
           ],
         }}
+        onCreateLink={vi.fn()}
+        onRevokeLink={vi.fn()}
         onInvite={onInvite}
         onRemove={vi.fn()}
         onLeave={vi.fn()}
@@ -199,6 +210,8 @@ describe("ProjectSharingDialog", () => {
           ...BASE_REVIEW,
           people: [{ id: "g-1", email: "member@example.test", role: "editor", pending: false }],
         }}
+        onCreateLink={vi.fn()}
+        onRevokeLink={vi.fn()}
         onInvite={vi.fn()}
         onRemove={onRemove}
         onLeave={onLeave}
@@ -217,6 +230,8 @@ describe("ProjectSharingDialog", () => {
         isOwner={false}
         online
         review={null}
+        onCreateLink={vi.fn()}
+        onRevokeLink={vi.fn()}
         onInvite={vi.fn()}
         onRemove={onRemove}
         onLeave={onLeave}
@@ -242,6 +257,8 @@ describe("InvitationsDialog", () => {
         onOpenChange={vi.fn()}
         online
         invitations={[]}
+        autoAccept={false}
+        onAutoAccept={vi.fn()}
         onRespond={onRespond}
       />,
     );
@@ -255,6 +272,8 @@ describe("InvitationsDialog", () => {
         invitations={null}
         error="Offline error."
         onRetry={onRetry}
+        autoAccept={false}
+        onAutoAccept={vi.fn()}
         onRespond={onRespond}
       />,
     );
@@ -270,6 +289,8 @@ describe("InvitationsDialog", () => {
         onOpenChange={vi.fn()}
         online
         invitations={items}
+        autoAccept={false}
+        onAutoAccept={vi.fn()}
         onRespond={onRespond}
       />,
     );

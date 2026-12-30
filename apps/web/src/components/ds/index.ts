@@ -19,6 +19,7 @@ export { TaskDetailPanel, type TaskDetailPanelProps } from "./TaskDetailPanel";
 export { ProjectDialog, type ProjectDialogProps } from "./ProjectDialog";
 export {
   InvitationsDialog,
+  JoinProjectDialog,
   ProjectSharingDialog,
   type InvitationsDialogProps,
   type ProjectSharingDialogProps,
