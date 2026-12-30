@@ -1,5 +1,7 @@
 # Checked tasks
 
+- [x] W02c · P0 [AUTO] 30 Dec 2026 · 648d5e2 · Added team roles, manual invitations, membership revocation, project previews, joining, defaults, whole-team invitations and ownership transfer. Passed 228 tests, 27 production Chrome checks, typecheck, lint, build, migration integrity and scoped Better Design checks. See the [team workspace handover](handovers/2026-12-30-team-workspaces.md).
+
 - [x] W02b · P0 [AUTO] 30 Dec 2026 · b18eb17 · Added seven-day project links, explicit join, revocation, replacement and teammate opt-in. Passed 226 tests, 26 production Chrome checks, typecheck, lint, build, migration integrity and scoped Better Design checks. See the [invitation links handover](handovers/2026-12-30-invitation-links.md).
 
 - [x] W02a · P0 [AUTO] 30 Dec 2026 · 72e0774 · Added in-app personal project sharing, Viewer and Editor roles, private URL review and privatization, manual email invitations, leaving, removal, offline revocation purging, and [migration 010](../apps/web/migrations/010-project-sharing.sql). Passed 225 tests in 28 files, lint, typecheck, production build, 25 Chrome checks, and Better Design comprehension and spacing reviews. See the [project sharing handover](handovers/2026-12-30-project-sharing.md).
