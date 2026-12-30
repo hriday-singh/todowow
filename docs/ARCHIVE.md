@@ -1,5 +1,7 @@
 # Checked tasks
 
+- [x] W02d · P0 [AUTO] 30 Dec 2026 · cf079e7 · Added admin-approved project guests, collaborator listing, project isolation, individual removal, confirmed team-wide guest bans and [migration 013](../apps/web/migrations/013-project-guests.sql). Passed 229 tests in 28 files, 28 production Chrome checks, typecheck, lint, build, OpenAPI check, synthetic 012-to-013 migration upgrade and scoped Better Design checks. See the [guest access handover](handovers/2026-12-30-guest-access.md).
+
 - [x] W02c · P0 [AUTO] 30 Dec 2026 · 648d5e2 · Added team roles, manual invitations, membership revocation, project previews, joining, defaults, whole-team invitations and ownership transfer. Passed 228 tests, 27 production Chrome checks, typecheck, lint, build, migration integrity and scoped Better Design checks. See the [team workspace handover](handovers/2026-12-30-team-workspaces.md).
 
 - [x] W02b · P0 [AUTO] 30 Dec 2026 · b18eb17 · Added seven-day project links, explicit join, revocation, replacement and teammate opt-in. Passed 226 tests, 26 production Chrome checks, typecheck, lint, build, migration integrity and scoped Better Design checks. See the [invitation links handover](handovers/2026-12-30-invitation-links.md).

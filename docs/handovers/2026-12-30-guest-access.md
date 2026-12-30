@@ -1,0 +1,27 @@
+# TodoWow handover, 30 December 2026 (W02d project guests)
+
+## Right now
+
+Start with Git status and recent commits. W02d is complete in `cf079e7`. W02e is next. Keep the untracked `apps/web/AGENTS.md` untouched. Use synthetic data only. Do not push, deploy, apply live migrations or repeat the private account walkthrough.
+
+Read the [project instructions](../../AGENTS.md), [team decisions](../DECISIONS.md#2026-12-30--team-workspaces), [tracker](../TRACKER.md), [archive](../ARCHIVE.md), [release checks](../RELEASE.md), [architecture](../ARCHITECTURE.md), [setup](../WEBSITE.md#project-guests) and [contract](../openapi.yaml). Check global decision notes before proposing any new defaults.
+
+## What changed
+
+- [Migration 013](../../apps/web/migrations/013-project-guests.sql) adds `guests_banned` on `teams`, `guest_state` (`requested` or `approved`) on `project_invitations`, and `guest_invite_id` on `project_grants` with the unique partial index `guest_invite_once`. Trigger `require_team_access` replaces `require_team_member` to allow non-member access only when guests are allowed and a matching approved invitation exists. Triggers `revoke_guests` and `convert_guest_membership` clear guest access on ban and convert guest grants when a user joins the team.
+- [Team actions](../../apps/web/src/server/teams.ts) add `approveGuest`, `removeGuest`, `banGuests` and `allowGuests` for team admins, returning `guests`, `guestsBanned` and `guestConfirmation` in `detail`. Restricted project names stay null for admins without a project grant. The `guestConfirmation` digest includes the team ID, current `guests_banned` flag and guest rows so empty-list bans rotate confirmation cleanly.
+- [Sharing](../../apps/web/src/server/sharing.ts) adds `requestGuest` for team project owners and `collaborators` for current project participants with case-insensitive deterministic pagination. Unapproved requests stay hidden from recipient `invitations`, automatic acceptance never applies to guests, and team project invitation links and ownership transfer remain closed to guests.
+- [Project sharing dialog](../../apps/web/src/components/ds/ProjectSharingDialog.tsx) adds the **Guest** tab (falling back cleanly to **Email** if guests become banned while open), guest status badges and **Project collaborators** under **Project access**. [Teams dialog](../../apps/web/src/components/ds/TeamsDialog.tsx) adds **Guest access** with separate detail approval and team-wide ban confirmation views that reset selection on completion. [Workspace](../../apps/web/src/components/Workspace.tsx), the [sharing client](../../apps/web/src/lib/sharing.ts) and the [team client](../../apps/web/src/lib/teams.ts) wire and validate the new fields. Section 11 of the [showcase](../../apps/web/src/components/showcase/DesignSystemShowcase.tsx) shows synthetic guest states. [OpenAPI](../openapi.yaml) documents the updated team and sharing contracts.
+
+## Next step
+
+Start W02e: add task assignments (one responsible person with current project access), comments, mentions and directed reminders. Check recipients before delivery, including removal before delivery and guest versus member boundaries. Follow with W02f (shared layouts, filters, activity, workload and health) and W02g (folders, templates, project transfers and deletion) before W04.
+
+## Checks and limits
+
+- `pnpm typecheck`, `pnpm lint`, `pnpm build` and all 229 tests across 28 files passed (`@todowow/shared`: 37 tests in 4 files; `@todowow/web`: 192 tests in 24 files), including expanded [guest API and trigger tests](../../apps/web/src/server/sharing.test.ts). Existing Vite configuration, jsdom `scrollTo`, HEIC invalid-fixture stderr and React `act(...)` test warnings remain.
+- All 28 [production Chrome checks](../../apps/web/scripts/test-website.mjs) passed, including guest request, admin approval, collaborator list, confirmed ban cancellation and confirmation, fresh re-invitation after ban, and offline edit, draft and queued image purge without replay on reconnect.
+- Structural validation of [openapi.yaml](../openapi.yaml) checked 23 paths and resolved 108 references with zero tabs and zero missing references. (No YAML parser package is installed in this checkout.)
+- Upgraded a populated in-memory SQLite database from migration 012 to 013. `integrity_check` returned `ok`, `foreign_key_check` returned zero rows, pre-existing grants and invitations stayed intact, outsider and unapproved direct inserts failed `require_team_access`, approved guest insertion succeeded, and setting `guests_banned = 1` revoked guest invitations and grants while preserving member and personal grants.
+- Better Design `check-comprehension` passed on all six guest panels (Project access collaborators matched its earlier passing wording as a repeat check). Scoped `inspect-spacing` across `guests`, `guestDetail`, `ban`, `request` and `people` at 390, 1440 and 1728 px (15 captures) reported zero critical or serious findings and 51 moderate findings total (13 at 390 px, 19 at 1440 px, 19 at 1728 px), mostly shared dialog and button padding tokens. Screenshots at 390 and 1440 px were inspected directly, and the temporary capture folder was removed.
+- Before existing data is used, back up the database and images, apply migrations 009 through 013 in order after 008, and configure `TODOWOW_OWNER_ID`. No live data, external MCP client, physical phone, backup restore or deployment was tested. No change to release parity counts.
